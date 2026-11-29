@@ -33,7 +33,7 @@ type OpenResult struct {
 // open says how the main session — the commander — is to be started on the
 // platform and with the model its row names. It starts nothing itself: the
 // command line replaces itself with the main session, or reports the refusal.
-func (e *Entry) open(ctx context.Context, req EntryRequest, out *entryWriter) {
+func (e *Entry) open(ctx context.Context, req EntryRequest, out replyWriter) {
 	res := OpenResult{Command: CmdOpen, Status: StatusRefused}
 	refuse := func(reason string) { res.Reason = reason; _ = out.result(res) }
 

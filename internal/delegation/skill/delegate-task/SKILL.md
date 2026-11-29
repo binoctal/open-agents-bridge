@@ -71,7 +71,7 @@ description: 把编码工作委托出去时使用（open-agents-bridge delegate 
 
 ## 在这个工具里怎么跑命令
 
-v1 只写 Claude Code 的做法。委托命令都不会代你启动 bridge。
+v1 写 Claude Code 的做法，以及被用户授权线上指挥时云端会话里的做法（最后一小节）。委托命令都不会代你启动 bridge。
 
 七条子命令，都要带 `open-agents-bridge delegate` 前缀：
 
@@ -109,3 +109,54 @@ open-agents-bridge delegate send --id dl-a1b2c3 --role reviewer --message - <<'M
 （评审请求：任务书、改了哪些文件、请它重点看的地方）
 MSG
 ```
+
+### 在云端会话里（线上指挥）
+
+用户不在电脑前时，可以在网页上授权一个云端会话替他指挥本机委托。你会先收到一条启动消息（"You are now authorized to steer my local delegation…"）；从它开始，这一小节的用法才可用。授权默认 8 小时，被收回、到期或被顶替后，命令会被拒绝。
+
+这里不跑命令行，走平台接口。你的环境里已经备好两个变量：`$API_BASE_URL`（平台接口基址）和 `$SESSION_TOKEN`（你的会话凭据）。
+
+```bash
+curl -sS -X POST "$API_BASE_URL/api/delegations/command" \
+  -H "Authorization: Bearer $SESSION_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"machineId":"<启动消息里的 machine>","command":"status","args":{},"requestId":"<自造>"}'
+```
+
+（容器里没有 curl 就用 node 的 fetch，同一形状。）
+
+- `machineId` 用启动消息里那台。
+- 要指名委托的命令，把 `delegationId` 放在 `args.delegationId`。
+- `requestId` 自己造，8–64 位、只含字母数字 `-_`；**重试同一条命令必须带同一个**——`start`/`send` 靠它折叠成同一轮，换一个就真是又一轮了。
+- `message` 是字符串字段，注意 JSON 转义，别用 heredoc 拼 shell。
+
+| command | args | 回什么 |
+|---------|------|--------|
+| `status` | `{}`，或 `{delegationId}` | 不带编号：这台电脑的就绪情况和委托列表；带编号：这个委托的快照（当前轮次、轮次表） |
+| `init` | `{repo}`（本机绝对路径）新建；`{delegationId}` 补装 | 建委托的结果——但装依赖以分钟计，线上等不到回执，见下面「超时」 |
+| `start` | `{delegationId, message}` | 受理回执：编号、第几轮、`running`/`queued`，不等这一轮跑完 |
+| `send` | `{delegationId, role, message}`（implementer 可加 `fresh`） | 同上 |
+| `log` | `{delegationId, run?}` | 那一轮的状态、答复、改动文件、被拒命令、验收判定，外加最后几十行事件 |
+| `cancel` | `{delegationId}` | 取消在跑或排队的那一轮 |
+
+`open` 没有线上形式——它开的是用户电脑上的终端。
+
+**节奏与超时**：
+
+- 每条命令最多等 10 秒。`status`/`log`/`cancel` 都够快；`start`/`send` 只受理、立刻回。
+- `init` 线上一定回 `COMMAND_TIMEOUT`（504）：命令还在用户电脑上继续跑。别原样重发——重发一个新的 init 会再建一个工作区。过一两分钟用不带 `delegationId` 的 `status` 查列表，拿到编号后看它的结局；工作区建好但依赖没装完的，用 `{delegationId}` 补装。
+- 一轮可以跑一两个钟头。轮询 `status`（带 `delegationId`）每 30–60 秒一次就够；两次之间做别的或等着。
+- 断线不取消：你这边网络断、重连，都不影响在跑的轮次；要停就明确发 `cancel`。
+- 线上拿到的是截断版（答复、事件行都有上限，截断处有标记）；完整记录在用户电脑上，`log` 回执里带本机路径。
+
+**被拒**（HTTP 状态 + `error.code`）：
+
+| code | HTTP | 怎么办 |
+|------|------|--------|
+| `STEERING_NOT_AUTHORIZED` | 403 | 授权没了（到期/收回/被顶替）：告诉用户，别重试 |
+| `MACHINE_OFFLINE` | 409 | 用户的电脑离线：告诉用户 |
+| `BRIDGE_UPGRADE_REQUIRED` | 409 | 那台电脑的 bridge 要升级：告诉用户 |
+| `COMMANDER_ON_EXECUTOR_PLATFORM` | 403 | 你连的模型平台就是那台电脑上执行者用的平台：告诉用户，请他调整后再接管 |
+| `COMMAND_TIMEOUT` | 504 | 见上：用 `status` 查结局，别原样重发 |
+
+其余做法（分工、原话、每轮汇报、验收后提交）和本地一致。

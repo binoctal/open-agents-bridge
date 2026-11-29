@@ -31,11 +31,14 @@ var toolOnly = []string{
 var forbidden = []string{"ANTHROPIC_", "CLAUDE_CODE_", "claude-config", "{{message}}", "你是这一轮的"}
 
 // credentialLooking matches an assignment to an upper-case name, a key, or a
-// bearer header: nothing in the skill should look like any of them.
+// bearer header: nothing in the skill should look like any of them. The
+// bearer pattern wants a literal token shape — an env-var placeholder such as
+// "$SESSION_TOKEN" is documentation the cloud-session section must show, not a
+// credential; a leaked value never starts with a dollar.
 var credentialLooking = []*regexp.Regexp{
 	regexp.MustCompile(`[A-Z][A-Z0-9_]{2,}\s*=\s*\S+`),
 	regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{8,}`),
-	regexp.MustCompile(`(?i)\bbearer\s+\S+`),
+	regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9_-]{8,}`),
 }
 
 // subcommands are the seven delegation sub-commands the tool part explains.

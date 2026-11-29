@@ -104,6 +104,14 @@ func buildCapabilityReport(version, probeResult, probeDetail string, e2ee bool) 
 		// version 1). A bridge without the key cannot run a delegation, and
 		// the local entry reports that instead of failing late.
 		"delegation": 1,
+		// delegation_remote: this bridge accepts delegation:command over the
+		// server WebSocket, i.e. the online-steering entry
+		// (add-delegation-online-steering, version 1). Separate key on
+		// purpose: `delegation` says the local entry exists, this one says
+		// the remote entry is wired. The API refuses steering for a bridge
+		// without the key (BRIDGE_UPGRADE_REQUIRED) because an old bridge
+		// silently ignores unknown message types — refusing beats a 10s hang.
+		"delegation_remote": 1,
 		// os: host operating system (runtime.GOOS) so the web machine
 		// insights can group by real platform instead of guessing from
 		// user-chosen machine names.

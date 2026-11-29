@@ -583,7 +583,7 @@ func (e *Entry) watchClient(conn net.Conn, reader *bufio.Reader, cancel context.
 	buf.abort()
 }
 
-func (e *Entry) dispatch(ctx context.Context, req EntryRequest, out *entryWriter, buf *lineBuffer) {
+func (e *Entry) dispatch(ctx context.Context, req EntryRequest, out replyWriter, buf *lineBuffer) {
 	switch req.Command {
 	case CmdStart, CmdSend:
 		e.round(ctx, req, out, buf)
@@ -626,6 +626,17 @@ func encodeLine(v any) ([]byte, error) {
 // entryWriter writes the reply lines of one connection.
 type entryWriter struct {
 	conn net.Conn
+}
+
+// replyWriter is the answering side of an entry command: the socket
+// connection for a local command, a capturing buffer for an online one
+// (remote.go). Every line a command can say goes through these four, so the
+// handlers serve both doors verbatim.
+type replyWriter interface {
+	event(line string) error
+	delegation(id string) error
+	errorReply(code, message string) error
+	result(v any) error
 }
 
 func (o *entryWriter) write(r EntryReply) error {

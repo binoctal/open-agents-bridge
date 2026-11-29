@@ -46,7 +46,7 @@ type InitInstall struct {
 // The config is pulled first: a delegation is not made for an account that
 // has none. The command's connection bounds the installing — a command that
 // goes away stops it, and the workspace stays for a second run with --id.
-func (e *Entry) init(ctx context.Context, req EntryRequest, out *entryWriter) {
+func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 	res := InitResult{Command: CmdInit, Notices: []string{}}
 	fail := func(reason string) {
 		res.Status, res.Reason = StatusFailed, reason

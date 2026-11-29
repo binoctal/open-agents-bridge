@@ -27,7 +27,11 @@ func TestBuildCapabilityReportPinsTheWireFields(t *testing.T) {
 		"missionDelivery":     1,
 		"localComposePreview": 1,
 		"delegation":          1,
-		"os":                  runtime.GOOS,
+		// Separate key from `delegation`: this one says the remote entry
+		// (delegation:command over the server WS) is wired, not just that
+		// the local entry exists. The API's steering gate keys on it.
+		"delegation_remote": 1,
+		"os":                runtime.GOOS,
 	}
 	if len(report) != len(want) {
 		t.Fatalf("report has %d fields, want %d: %+v", len(report), len(want), report)

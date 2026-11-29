@@ -1579,6 +1579,13 @@ func (b *Bridge) handleMessage(msg Message) {
 		// Read-only filesystem probe with no ordering needs: never queue it
 		// behind a slow handler, the web side gives up after 30s.
 		go b.handleListDir(msg)
+	case "delegation:command":
+		// add-delegation-online-steering: an online-steering command relayed
+		// by the server. Its own goroutine for the same reason as listDir —
+		// init installs dependencies for minutes, and the read loop must
+		// keep serving everything else meanwhile. The reply carries the
+		// correlationId, so ordering with other traffic does not matter.
+		go b.handleDelegationCommand(msg)
 	default:
 		b.logDebug("[%s] Unknown message type: %s", logger.ModBridge, msg.Type)
 	}

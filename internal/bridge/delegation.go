@@ -2,7 +2,9 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"os"
+	"time"
 
 	"github.com/binoctal/open-agents-bridge/internal/agents"
 	"github.com/binoctal/open-agents-bridge/internal/config"
@@ -175,4 +177,56 @@ func (b *Bridge) withoutDelegated(ids []string) []string {
 		}
 	}
 	return kept
+}
+
+// remoteCommandTimeout bounds one online-steering command on this side. The
+// long leg is init, whose dependency install takes minutes; the API on the
+// other end waits ten seconds for the reply and then gives up — the command
+// still runs to its end here, and the session reads the outcome with status.
+const remoteCommandTimeout = 10 * time.Minute
+
+// handleDelegationCommand serves one delegation:command that the server
+// relayed from an authorized cloud session (add-delegation-online-steering).
+// The authorization itself was checked API-side — a bridge trusts the server
+// WS the way the local entry trusts the socket's peer credentials — so this
+// side only runs the command and answers with the same machinery the local
+// entry serves. It runs on its own goroutine (see the dispatch case).
+func (b *Bridge) handleDelegationCommand(msg Message) {
+	payload, _ := msg.Payload.(map[string]interface{})
+	if payload == nil {
+		b.logWarn("[%s] A delegation:command arrived without a payload", modDelegation)
+		return
+	}
+	blob, err := json.Marshal(payload)
+	if err != nil {
+		b.logWarn("[%s] A delegation:command could not be read back: %v", modDelegation, err)
+		return
+	}
+	cmd, err := delegation.DecodeRemoteCommand(blob)
+	if err != nil {
+		b.logWarn("[%s] A delegation:command is not a command: %v", modDelegation, err)
+		return
+	}
+
+	var reply delegation.RemoteReply
+	if b.delegationEntry == nil {
+		// The delegation side is off for this run (wiring failed, or the
+		// entry is not listening): say so instead of dropping the frame.
+		reply = delegation.RemoteReply{
+			CorrelationID: cmd.CorrelationID, OK: false,
+			Refusal: "INTERNAL: this bridge run has no delegation side",
+		}
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), remoteCommandTimeout)
+		reply = b.delegationEntry.ServeRemote(ctx, blob)
+		cancel()
+	}
+	if err := b.sendMessage(Message{
+		Type:      "delegation:command_result",
+		Payload:   reply,
+		Timestamp: time.Now().UnixMilli(),
+	}); err != nil {
+		b.logWarn("[%s] The answer to delegation:command %s could not be sent: %v",
+			modDelegation, cmd.CorrelationID, err)
+	}
 }

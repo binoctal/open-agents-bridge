@@ -120,6 +120,9 @@ type Request struct {
 	KeepRunning bool
 	// RequestID is minted by the caller; the same id gets the same round.
 	RequestID string
+	// Source is set when the command came in online — the cloud session and
+	// the steering grant behind it. A local round keeps it nil.
+	Source *Source
 	// CommanderHost is the interface host the main session inherited from
 	// its environment, "" when it inherited none.
 	CommanderHost string
@@ -186,11 +189,12 @@ func (t *Ticket) Release(keepRunning bool) {
 
 // CurrentRound is the round that is running at the moment of a snapshot.
 type CurrentRound struct {
-	Run       int    `json:"run"`
-	Role      string `json:"role"`
-	Status    string `json:"status"`
-	ElapsedMs int64  `json:"elapsedMs"`
-	LimitMs   int64  `json:"limitMs"`
+	Run       int     `json:"run"`
+	Role      string  `json:"role"`
+	Status    string  `json:"status"`
+	Source    *Source `json:"source,omitempty"`
+	ElapsedMs int64   `json:"elapsedMs"`
+	LimitMs   int64   `json:"limitMs"`
 }
 
 // RoundRow is one round of the history a snapshot carries.
@@ -198,6 +202,7 @@ type RoundRow struct {
 	Run               int     `json:"run"`
 	Role              string  `json:"role"`
 	Status            string  `json:"status"`
+	Source            *Source `json:"source,omitempty"`
 	ElapsedMs         int64   `json:"elapsedMs"`
 	Verdict           *string `json:"verdict"`
 	FilesChangedCount int     `json:"filesChangedCount"`
@@ -559,6 +564,7 @@ func (m *Manager) Snapshot(delegationID string) (Snapshot, error) {
 			Run:               run.Number,
 			Role:              run.Role,
 			Status:            run.Status,
+			Source:            run.Source,
 			ElapsedMs:         run.ElapsedMs,
 			Verdict:           run.Verdict,
 			FilesChangedCount: atLeast(run.FilesChangedCount, len(run.FilesChanged)),
@@ -567,7 +573,7 @@ func (m *Manager) Snapshot(delegationID string) (Snapshot, error) {
 	}
 	if j != nil {
 		snap.Current = &CurrentRound{
-			Run: j.number, Role: j.req.Role, Status: view.status,
+			Run: j.number, Role: j.req.Role, Status: view.status, Source: j.req.Source,
 			ElapsedMs: time.Since(view.started).Milliseconds(), LimitMs: view.limitMs,
 		}
 		snap.RecentEvents = orEmptyList(view.recent)
@@ -886,6 +892,7 @@ func (m *Manager) resultOf(run Run) Result {
 		CommandsDenied:          orEmptyDenied(run.CommandsDenied),
 		CommandsDeniedCount:     atLeast(run.CommandsDeniedCount, len(run.CommandsDenied)),
 		CommandsDeniedTruncated: run.CommandsDeniedCount > len(run.CommandsDenied),
+		Source:                  run.Source,
 		Usage:                   run.Usage,
 		Verdict:                 run.Verdict,
 		Reason:                  run.Reason,
@@ -1010,6 +1017,7 @@ func (j *job) row(status, reason string) Run {
 		Role:                 j.req.Role,
 		Status:               status,
 		RequestID:            j.req.RequestID,
+		Source:               j.req.Source,
 		Reason:               reason,
 		AuthKind:             nil,
 		FilesChanged:         []string{},

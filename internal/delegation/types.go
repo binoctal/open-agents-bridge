@@ -197,6 +197,25 @@ type DeniedCommand struct {
 	Reason  string `json:"reason"`
 }
 
+// SourceKindCloudSession marks a round whose command came in online: a cloud
+// session steering this machine's delegations under a grant
+// (add-delegation-online-steering). The local terminal needs no kind — a
+// round commanded from it carries no Source at all.
+const SourceKindCloudSession = "cloud-session"
+
+// Source says where a round's command came from. A round commanded online
+// carries the cloud session that sent it and the steering grant that
+// authorized the session. Ids only: a source never holds anything a
+// credential could be read from, so it survives every redaction and every
+// hand-off unchanged, and a grant that was replaced does not rewrite the
+// history of the rounds it authorized — the row keeps the ids it was run
+// under.
+type Source struct {
+	Kind      string `json:"kind"`
+	SessionID string `json:"sessionId"`
+	GrantID   string `json:"grantId"`
+}
+
 // Usage is what a round consumed, as the engine reported it.
 type Usage struct {
 	InputTokens   int `json:"inputTokens"`
@@ -243,6 +262,9 @@ type Run struct {
 	// RequestID is the id the caller minted; a retry with the same id gets
 	// this round's result instead of a second run.
 	RequestID string `json:"requestId,omitempty"`
+	// Source is set when the command came in online; a local round keeps it
+	// nil. It is a receipt only: nothing later reads it back to decide.
+	Source *Source `json:"source,omitempty"`
 	// Session is "fresh" or "continued" once a session was taken.
 	Session         string `json:"session,omitempty"`
 	Model           string `json:"model,omitempty"`
@@ -291,11 +313,15 @@ type Result struct {
 	// at its cap.
 	CommandsDeniedCount     int     `json:"commandsDeniedCount"`
 	CommandsDeniedTruncated bool    `json:"commandsDeniedTruncated"`
-	Usage                   *Usage  `json:"usage"`
-	Verdict                 *string `json:"verdict"`
-	Reason                  string  `json:"reason,omitempty"`
-	Record                  string  `json:"record"`
-	ElapsedMs               int64   `json:"elapsedMs"`
+	// Source is set when the round was commanded online (cloud session +
+	// steering grant); the remote caller and the web both read it to label
+	// the round's origin.
+	Source    *Source `json:"source,omitempty"`
+	Usage     *Usage  `json:"usage"`
+	Verdict   *string `json:"verdict"`
+	Reason    string  `json:"reason,omitempty"`
+	Record    string  `json:"record"`
+	ElapsedMs int64   `json:"elapsedMs"`
 }
 
 var idPattern = regexp.MustCompile(`^dl-[a-z0-9]{6}$`)

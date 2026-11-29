@@ -18,7 +18,7 @@ const (
 // round runs one round for a command: it streams the lines as they come and
 // ends with the result. A command that goes away before the end cancels the
 // round, unless the round was asked to keep running.
-func (e *Entry) round(ctx context.Context, req EntryRequest, out *entryWriter, buf *lineBuffer) {
+func (e *Entry) round(ctx context.Context, req EntryRequest, out replyWriter, buf *lineBuffer) {
 	role := req.Role
 	if req.Command == CmdStart {
 		role = RoleImplementer
@@ -113,7 +113,7 @@ type StatusResult struct {
 	Snapshot
 }
 
-func (e *Entry) status(ctx context.Context, req EntryRequest, out *entryWriter) {
+func (e *Entry) status(ctx context.Context, req EntryRequest, out replyWriter) {
 	if req.DelegationID == "" {
 		_ = out.result(e.readiness(ctx, req))
 		return
@@ -150,7 +150,7 @@ type LogResult struct {
 // log prints what a round showed, then its result. Without --follow the lines
 // are the ones the record keeps. With --follow, while the round runs, the
 // lines are the round's live ones and the answer waits for the end.
-func (e *Entry) log(req EntryRequest, out *entryWriter, buf *lineBuffer) {
+func (e *Entry) log(req EntryRequest, out replyWriter, buf *lineBuffer) {
 	res := LogResult{
 		Command:              CmdLog,
 		DelegationID:         req.DelegationID,
@@ -292,7 +292,7 @@ type CancelResult struct {
 	Reason       string `json:"reason,omitempty"`
 }
 
-func (e *Entry) cancel(req EntryRequest, out *entryWriter) {
+func (e *Entry) cancel(req EntryRequest, out replyWriter) {
 	res := CancelResult{Command: CmdCancel, DelegationID: req.DelegationID, Status: "ok", Cancelled: []int{}}
 	if _, err := e.opt.Records.Load(req.DelegationID); err != nil {
 		res.Status, res.Reason = StatusFailed, err.Error()
