@@ -160,10 +160,10 @@ func TestNormalizeArch(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"amd64", "amd64"},
 		{"arm64", "arm64"},
-		{"", "amd64"},           // field omitted by the API or old API skew
-		{"riscv64", "amd64"},    // abnormal registry value
-		{"AMD64", "amd64"},      // case-sensitive: no accidental matches
-		{"amd64;rm", "amd64"},   // injection attempt degrades
+		{"", "amd64"},         // field omitted by the API or old API skew
+		{"riscv64", "amd64"},  // abnormal registry value
+		{"AMD64", "amd64"},    // case-sensitive: no accidental matches
+		{"amd64;rm", "amd64"}, // injection attempt degrades
 	}
 	for _, c := range cases {
 		if got := normalizeArch(c.in); got != c.want {

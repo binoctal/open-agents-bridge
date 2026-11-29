@@ -45,9 +45,9 @@ type TaskResult struct {
 // CallbackConfig holds configuration for the callback mechanism
 type CallbackConfig struct {
 	APIURL          string        // Base URL for the API (ws://wss:// schemes normalized to http://https://)
-	MachineID        string        // Machine ID for identification
+	MachineID       string        // Machine ID for identification
 	UserID          string        // Mission owner; sent as payload.userId (internal routes have no JWT context)
-	MachineToken     string        // Credential for the API's /internal/* routes; the server reads the acting user from it
+	MachineToken    string        // Credential for the API's /internal/* routes; the server reads the acting user from it
 	Timeout         time.Duration // Task execution timeout (default 30min)
 	MaxRetries      int           // Max retry attempts for callback (default 3)
 	CacheDir        string        // Directory for caching failed callbacks

@@ -152,4 +152,3 @@ func TestEnsureCaddyPrefersPath(t *testing.T) {
 		t.Fatalf("ensureCaddy returned %q, want %q", got, fake)
 	}
 }
-

@@ -368,9 +368,9 @@ func TestSessionStartPayload(t *testing.T) {
 func TestPermissionResponseWirePayload(t *testing.T) {
 	// This is the payload the frontend sends for permission:response
 	payload := map[string]interface{}{
-		"id":       "perm_1",
+		"id":        "perm_1",
 		"machineId": "dev_1",
-		"approved": true,
+		"approved":  true,
 	}
 
 	data, err := json.Marshal(payload)

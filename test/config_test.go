@@ -11,12 +11,12 @@ import (
 
 func TestConfigStruct(t *testing.T) {
 	cfg := &config.Config{
-		UserID:      "user_123",
+		UserID:       "user_123",
 		MachineID:    "machine_456",
 		MachineToken: "token_789",
-		ServerURL:   "wss://test.example.com",
-		PublicKey:   "pubkey_base64",
-		PrivateKey:  "privkey_base64",
+		ServerURL:    "wss://test.example.com",
+		PublicKey:    "pubkey_base64",
+		PrivateKey:   "privkey_base64",
 	}
 
 	// Test JSON marshaling

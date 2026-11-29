@@ -29,7 +29,7 @@ func TestSessionStartExpandsTildeWorkDir(t *testing.T) {
 		Type: "session:start",
 		Payload: map[string]interface{}{
 			"sessionId": "sess-tilde",
-			"machineId":  "dev-recreate",
+			"machineId": "dev-recreate",
 			"cliType":   "replay",
 			"workDir":   "~",
 		},
@@ -122,4 +122,3 @@ func TestSessionStartTildeSubpathAndMissingHome(t *testing.T) {
 		t.Error("session must not exist after failed start")
 	}
 }
-

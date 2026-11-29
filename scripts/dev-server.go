@@ -27,7 +27,7 @@ type Client struct {
 	conn       *websocket.Conn
 	userID     string
 	clientType string // "web" or "bridge"
-	machineID   string
+	machineID  string
 }
 
 type Hub struct {
@@ -102,7 +102,7 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 		conn:       conn,
 		userID:     userID,
 		clientType: clientType,
-		machineID:   machineID,
+		machineID:  machineID,
 	}
 
 	hub.register(client)
@@ -137,10 +137,10 @@ func handlePair(w http.ResponseWriter, r *http.Request) {
 
 	// Mock pairing response
 	resp := map[string]interface{}{
-		"userId":      "dev_user_123",
+		"userId":       "dev_user_123",
 		"machineId":    fmt.Sprintf("dev_machine_%s", req.Code),
 		"machineToken": fmt.Sprintf("token_%s", req.Code),
-		"serverUrl":   "ws://localhost:8787",
+		"serverUrl":    "ws://localhost:8787",
 	}
 
 	w.Header().Set("Content-Type", "application/json")

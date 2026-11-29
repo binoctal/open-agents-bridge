@@ -55,7 +55,7 @@ func (b *Bridge) handleWorkflowDeliver(msg Message) {
 	out := map[string]interface{}{
 		"missionId": missionId,
 		"jobId":     getString(payload, "jobId"),
-		"machineId":  b.config.MachineID,
+		"machineId": b.config.MachineID,
 		"action":    action,
 		"ok":        res.OK,
 	}

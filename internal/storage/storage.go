@@ -20,7 +20,7 @@ type Message struct {
 // SessionHistory stores messages for a session
 type SessionHistory struct {
 	SessionID string    `json:"sessionId"`
-	MachineID  string    `json:"machineId"`
+	MachineID string    `json:"machineId"`
 	CLIType   string    `json:"cliType"`
 	WorkDir   string    `json:"workDir"`
 	Messages  []Message `json:"messages"`
@@ -55,7 +55,7 @@ func (s *Store) CreateSession(sessionID, machineID, cliType, workDir string) *Se
 
 	h := &SessionHistory{
 		SessionID: sessionID,
-		MachineID:  machineID,
+		MachineID: machineID,
 		CLIType:   cliType,
 		WorkDir:   workDir,
 		Messages:  []Message{},

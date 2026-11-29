@@ -151,9 +151,9 @@ func joinComposeAbs(repoRoot, composeRel string) string {
 // composePsEntry is the slice of `docker compose ps --format json` we care
 // about (compose v2 shape; extra members ignored by the decoder).
 type composePsEntry struct {
-	Service     string `json:"Service"`
-	Name        string `json:"Name"`
-	Publishers  []struct {
+	Service    string `json:"Service"`
+	Name       string `json:"Name"`
+	Publishers []struct {
 		URL           string `json:"URL"`
 		TargetPort    int    `json:"TargetPort"`
 		PublishedPort int    `json:"PublishedPort"`

@@ -15,13 +15,13 @@ import (
 // Config represents a single machine's configuration.
 // Used by bridge.go at runtime.
 type Config struct {
-	UserID      string `json:"userId"`
+	UserID       string `json:"userId"`
 	MachineID    string `json:"machineId"`
 	MachineToken string `json:"machineToken"`
-	ServerURL   string `json:"serverUrl"`
-	PublicKey   string `json:"publicKey,omitempty"`
-	PrivateKey  string `json:"privateKey,omitempty"`
-	WebPubKey   string `json:"webPubKey,omitempty"`
+	ServerURL    string `json:"serverUrl"`
+	PublicKey    string `json:"publicKey,omitempty"`
+	PrivateKey   string `json:"privateKey,omitempty"`
+	WebPubKey    string `json:"webPubKey,omitempty"`
 	// MachinePrivateKey is the base64 Ed25519 private key (bridge-abuse-
 	// hardening 4b): the token alone is not enough to connect once the
 	// server has the matching public half. Stored here rather than an OS

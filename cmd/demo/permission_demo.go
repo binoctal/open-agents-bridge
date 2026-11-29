@@ -43,7 +43,7 @@ func main() {
 		Type: "permission:request",
 		Payload: map[string]interface{}{
 			"id":             "perm_test_" + fmt.Sprint(time.Now().Unix()),
-			"machineId":       cfg.MachineID,
+			"machineId":      cfg.MachineID,
 			"sessionId":      "session_test",
 			"permissionType": "file:write",
 			"description":    "Write to file: /tmp/test.txt",

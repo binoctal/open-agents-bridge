@@ -24,13 +24,13 @@ import (
 
 // Config for demo
 type DemoConfig struct {
-	ServerURL   string
+	ServerURL    string
 	MachineID    string
-	UserID      string
+	UserID       string
 	MachineToken string
-	WorkDir     string
-	Command     string
-	Args        []string
+	WorkDir      string
+	Command      string
+	Args         []string
 }
 
 // Message represents a WebSocket message
@@ -43,7 +43,7 @@ type Message struct {
 // WebForwarder handles forwarding messages to Web UI via WebSocket
 type WebForwarder struct {
 	conn      *websocket.Conn
-	machineID  string
+	machineID string
 	sessionID string
 	pending   map[string]chan bool // permission ID -> response channel
 	mu        sync.Mutex
@@ -62,9 +62,9 @@ func NewWebForwarder(serverURL, machineID, userID, machineToken string) (*WebFor
 	}
 
 	f := &WebForwarder{
-		conn:     conn,
+		conn:      conn,
 		machineID: machineID,
-		pending:  make(map[string]chan bool),
+		pending:   make(map[string]chan bool),
 	}
 
 	go f.readLoop()
@@ -140,7 +140,7 @@ func (f *WebForwarder) ForwardPermission(permReq protocol.PermissionRequest) boo
 		Type: "permission:request",
 		Payload: map[string]interface{}{
 			"sessionId":   f.sessionID,
-			"machineId":    f.machineID,
+			"machineId":   f.machineID,
 			"id":          id,
 			"toolName":    permReq.ToolName,
 			"toolInput":   permReq.ToolInput,
@@ -211,12 +211,12 @@ func main() {
 	flag.Parse()
 
 	config := &DemoConfig{
-		ServerURL:   *serverURL,
+		ServerURL:    *serverURL,
 		MachineID:    *machineID,
-		UserID:      *userID,
+		UserID:       *userID,
 		MachineToken: *machineToken,
-		WorkDir:     *workDir,
-		Command:     *cliType,
+		WorkDir:      *workDir,
+		Command:      *cliType,
 	}
 
 	// Create protocol manager
@@ -251,7 +251,7 @@ func main() {
 			if forwarder != nil {
 				forwarder.SendMessage("chat:response", map[string]interface{}{
 					"sessionId": sessionID,
-					"machineId":  config.MachineID,
+					"machineId": config.MachineID,
 					"content":   content,
 					"protocol":  manager.GetProtocolName(),
 				})
@@ -263,7 +263,7 @@ func main() {
 			if forwarder != nil {
 				forwarder.SendMessage("chat:thought", map[string]interface{}{
 					"sessionId": sessionID,
-					"machineId":  config.MachineID,
+					"machineId": config.MachineID,
 					"content":   thought,
 					"protocol":  manager.GetProtocolName(),
 				})
@@ -285,7 +285,7 @@ func main() {
 			if forwarder != nil {
 				forwarder.SendMessage("tool:call", map[string]interface{}{
 					"sessionId": sessionID,
-					"machineId":  config.MachineID,
+					"machineId": config.MachineID,
 					"toolCall":  toolCall,
 					"protocol":  manager.GetProtocolName(),
 				})
@@ -345,7 +345,7 @@ func main() {
 			if forwarder != nil {
 				forwarder.SendMessage("agent:status", map[string]interface{}{
 					"sessionId": sessionID,
-					"machineId":  config.MachineID,
+					"machineId": config.MachineID,
 					"status":    status,
 					"protocol":  manager.GetProtocolName(),
 				})
@@ -357,7 +357,7 @@ func main() {
 				if forwarder != nil {
 					forwarder.SendMessage("session:usage", map[string]interface{}{
 						"sessionId": sessionID,
-						"machineId":  config.MachineID,
+						"machineId": config.MachineID,
 						"usage": map[string]interface{}{
 							"inputTokens":   usage.InputTokens,
 							"outputTokens":  usage.OutputTokens,
@@ -375,7 +375,7 @@ func main() {
 			if forwarder != nil {
 				forwarder.SendMessage("session:error", map[string]interface{}{
 					"sessionId": sessionID,
-					"machineId":  config.MachineID,
+					"machineId": config.MachineID,
 					"error":     msg.Content,
 					"protocol":  manager.GetProtocolName(),
 				})
@@ -417,7 +417,7 @@ func main() {
 	if forwarder != nil {
 		forwarder.SendMessage("session:started", map[string]interface{}{
 			"sessionId": sessionID,
-			"machineId":  config.MachineID,
+			"machineId": config.MachineID,
 			"cliType":   config.Command,
 			"workDir":   config.WorkDir,
 		})
@@ -448,7 +448,7 @@ func main() {
 			if forwarder != nil {
 				forwarder.SendMessage("chat:send", map[string]interface{}{
 					"sessionId": sessionID,
-					"machineId":  config.MachineID,
+					"machineId": config.MachineID,
 					"content":   input,
 				})
 			}
@@ -466,7 +466,7 @@ func main() {
 	if forwarder != nil {
 		forwarder.SendMessage("session:stopped", map[string]interface{}{
 			"sessionId": sessionID,
-			"machineId":  config.MachineID,
+			"machineId": config.MachineID,
 		})
 	}
 

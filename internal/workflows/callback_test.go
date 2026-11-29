@@ -182,9 +182,9 @@ func (rs *recordingServer) nextBody(t *testing.T) map[string]any {
 func newBatchingManager(rs *recordingServer, t *testing.T) *CallbackManager {
 	t.Helper()
 	return NewCallbackManager(CallbackConfig{
-		APIURL:  rs.srv.URL,
+		APIURL:    rs.srv.URL,
 		MachineID: "dev-batch",
-		CacheDir: t.TempDir(),
+		CacheDir:  t.TempDir(),
 	})
 }
 
@@ -315,9 +315,9 @@ func TestRetryCachedEventsSendsAndRemoves(t *testing.T) {
 	defer rs.closing()
 	dir := t.TempDir()
 	cm := NewCallbackManager(CallbackConfig{
-		APIURL:   rs.srv.URL,
+		APIURL:    rs.srv.URL,
 		MachineID: "dev-cache",
-		CacheDir: dir,
+		CacheDir:  dir,
 	})
 
 	cached := map[string]any{

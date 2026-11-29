@@ -12,11 +12,11 @@ import (
 // plays the role of the machine token on the WS URL and every Bearer call
 // (the API recognises the prefix and binds it to exactly one session).
 const (
-	envSessionToken = "SESSION_TOKEN"
-	envSessionID    = "SESSION_ID"
-	envUserID       = "USER_ID"
+	envSessionToken  = "SESSION_TOKEN"
+	envSessionID     = "SESSION_ID"
+	envUserID        = "USER_ID"
 	envShadowMachine = "SHADOW_MACHINE_ID"
-	envAPIBaseURL   = "API_BASE_URL"
+	envAPIBaseURL    = "API_BASE_URL"
 	// envModel is the catalog model the platform picked for this session. The
 	// gateway refuses any model outside its catalog, and Claude Code's own
 	// defaults (opus/sonnet/haiku names) are not in it.
@@ -87,10 +87,10 @@ func FromSessionEnv() (*Config, error) {
 	_ = os.Setenv("DISABLE_ERROR_REPORTING", "1")
 
 	return &Config{
-		UserID:      userID,
+		UserID:       userID,
 		MachineID:    machineID,
 		MachineToken: token,
-		ServerURL:   wsBaseURL(apiBase),
+		ServerURL:    wsBaseURL(apiBase),
 		MachineName:  "cloud-session",
 	}, nil
 }

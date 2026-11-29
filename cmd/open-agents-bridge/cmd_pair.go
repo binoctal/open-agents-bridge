@@ -11,10 +11,10 @@ import (
 	"strings"
 
 	"github.com/binoctal/open-agents-bridge/internal/config"
-	"github.com/binoctal/open-agents-bridge/internal/serverproof"
 	"github.com/binoctal/open-agents-bridge/internal/crypto"
-	"github.com/binoctal/open-agents-bridge/internal/machinekey"
 	"github.com/binoctal/open-agents-bridge/internal/fingerprint"
+	"github.com/binoctal/open-agents-bridge/internal/machinekey"
+	"github.com/binoctal/open-agents-bridge/internal/serverproof"
 	"github.com/spf13/cobra"
 )
 
@@ -25,7 +25,7 @@ var (
 	pairStagingMode bool
 	pairDevEmail    string
 	pairDevPassword string
-	pairMachineName  string
+	pairMachineName string
 	pairUnsafe      bool
 )
 
@@ -303,13 +303,13 @@ func init() {
 }
 
 type PairResponse struct {
-	Success     bool   `json:"success"`
-	UserID      string `json:"userId"`
+	Success      bool   `json:"success"`
+	UserID       string `json:"userId"`
 	MachineID    string `json:"machineId"`
 	MachineName  string `json:"machineName"`
 	MachineToken string `json:"machineToken"`
-	ServerURL   string `json:"serverUrl"`
-	WebPubKey   string `json:"webPubKey,omitempty"`
+	ServerURL    string `json:"serverUrl"`
+	WebPubKey    string `json:"webPubKey,omitempty"`
 	// DuplicateFingerprint is the server's hint that this machine looks already
 	// paired (machine-model-ia D3). Informational only.
 	DuplicateFingerprint bool           `json:"duplicate_fingerprint,omitempty"`
@@ -333,8 +333,8 @@ func pairMachine(code string, keyPair *crypto.KeyPair) (*config.Config, error) {
 	}
 
 	body := map[string]string{
-		"pairCode":        code,
-		"fingerprint":     fingerprint.Compute(),
+		"pairCode":         code,
+		"fingerprint":      fingerprint.Compute(),
 		"machinePublicKey": machinePubB64,
 	}
 	bodyJSON, _ := json.Marshal(body)
@@ -371,15 +371,15 @@ func pairMachine(code string, keyPair *crypto.KeyPair) (*config.Config, error) {
 	}
 
 	return &config.Config{
-		UserID:           result.UserID,
-		MachineID:        result.MachineID,
-		MachineName:      result.MachineName,
-		MachineToken:     result.MachineToken,
-		ServerURL:        result.ServerURL,
-		PublicKey:        keyPair.PublicKeyBase64(),
-		PrivateKey:       base64.StdEncoding.EncodeToString(keyPair.PrivateKey[:]),
+		UserID:            result.UserID,
+		MachineID:         result.MachineID,
+		MachineName:       result.MachineName,
+		MachineToken:      result.MachineToken,
+		ServerURL:         result.ServerURL,
+		PublicKey:         keyPair.PublicKeyBase64(),
+		PrivateKey:        base64.StdEncoding.EncodeToString(keyPair.PrivateKey[:]),
 		MachinePrivateKey: machinePrivB64,
-		WebPubKey:        result.WebPubKey,
+		WebPubKey:         result.WebPubKey,
 	}, nil
 }
 
@@ -397,10 +397,10 @@ type DevSetupResponse struct {
 		Token string `json:"token"`
 	} `json:"machine"`
 	Config struct {
-		UserID      string `json:"userId"`
+		UserID       string `json:"userId"`
 		MachineID    string `json:"machineId"`
 		MachineToken string `json:"machineToken"`
-		ServerURL   string `json:"serverUrl"`
+		ServerURL    string `json:"serverUrl"`
 	} `json:"config"`
 	Error *ErrorResponse `json:"error,omitempty"`
 }
@@ -444,7 +444,7 @@ func devSetup(email, password string) (*config.Config, error) {
 	}
 
 	return &config.Config{
-		UserID:      result.Config.UserID,
+		UserID:       result.Config.UserID,
 		MachineID:    result.Config.MachineID,
 		MachineToken: result.Config.MachineToken,
 	}, nil

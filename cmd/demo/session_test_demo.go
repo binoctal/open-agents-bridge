@@ -43,9 +43,9 @@ func main() {
 		Type: "session:start",
 		Payload: map[string]interface{}{
 			"machineId": cfg.MachineID,
-			"cliType":  "claude",
-			"workDir":  ".",
-			"command":  "chat \"Hello, what's 2+2?\"",
+			"cliType":   "claude",
+			"workDir":   ".",
+			"command":   "chat \"Hello, what's 2+2?\"",
 		},
 		Timestamp: time.Now().UnixMilli(),
 	}

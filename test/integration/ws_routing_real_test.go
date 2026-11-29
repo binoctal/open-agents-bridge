@@ -27,7 +27,7 @@ type devSetupResponse struct {
 		ID    string `json:"id"`
 		Token string `json:"token"`
 	} `json:"machine"`
-	UserID   string `json:"userId"`
+	UserID    string `json:"userId"`
 	MachineID string `json:"machineId"`
 }
 
@@ -247,7 +247,7 @@ func TestMessageRoutingsessionOutput(t *testing.T) {
 		Type: "session:output",
 		Payload: map[string]interface{}{
 			"sessionId":  "sess_go_1",
-			"machineId":   machineID,
+			"machineId":  machineID,
 			"outputType": "stdout",
 			"content":    "Hello from Go bridge",
 		},
@@ -302,7 +302,7 @@ func TestPermissionRoundTrip(t *testing.T) {
 		Payload: map[string]interface{}{
 			"id":          "perm_go_1",
 			"sessionId":   "sess_perm",
-			"machineId":    machineID,
+			"machineId":   machineID,
 			"toolName":    "Bash",
 			"description": "Run bash command",
 			"risk":        "high",
@@ -319,9 +319,9 @@ func TestPermissionRoundTrip(t *testing.T) {
 	respMsg := wsMessage{
 		Type: "permission:response",
 		Payload: map[string]interface{}{
-			"id":       "perm_go_1",
+			"id":        "perm_go_1",
 			"machineId": machineID,
-			"approved": true,
+			"approved":  true,
 		},
 		Timestamp: time.Now().UnixMilli(),
 	}

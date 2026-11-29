@@ -131,7 +131,7 @@ func TestClient_CreatePreview(t *testing.T) {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
 		var body struct {
-			Files []PreviewFile      `json:"files"`
+			Files []PreviewFile       `json:"files"`
 			Meta  *DeclarePreviewMeta `json:"meta"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {

@@ -26,7 +26,7 @@ Examples:
 	Run: func(cmd *cobra.Command, args []string) {
 		type machineInfo struct {
 			Name        string `json:"name"`
-			MachineID    string `json:"machineId"`
+			MachineID   string `json:"machineId"`
 			ServerURL   string `json:"serverUrl"`
 			Environment string `json:"environment"`
 		}
@@ -52,7 +52,7 @@ Examples:
 			}
 			machines = append(machines, machineInfo{
 				Name:        name,
-				MachineID:    cfg.MachineID,
+				MachineID:   cfg.MachineID,
 				ServerURL:   cfg.ServerURL,
 				Environment: cfg.GetEnvironment(),
 			})
