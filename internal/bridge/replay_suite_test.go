@@ -2,6 +2,11 @@ package bridge
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -488,4 +493,219 @@ func TestReplayAttemptBindingAcrossRedispatch(t *testing.T) {
 	if terminals != 2 {
 		t.Fatalf("expected exactly 2 terminal callbacks (one per dispatch generation), got %d", terminals)
 	}
+}
+
+// TestReplayTaskStoppedWhileStartingReportsOnce pins the window between
+// "the task session is registered" and "its engine has started". A session
+// is visible — and stoppable — from the instant it is registered, while
+// Connect() is still running: a cancel landing there (slow handshake, cold
+// npx), or an engine dying at startup, must still yield exactly one terminal
+// for the dispatch, and must not hand the task back to the launch path once
+// the engine finishes starting. The shim is held inside its handshake so
+// the stop lands in that window every time. This is the window
+// TestReplayAttemptBindingAcrossRedispatch caught once under -race, as a
+// second terminal that never came.
+//
+// The engine is told apart from every other replay shim by the hold file in
+// its environment. Other tests of this package start shims of their own, and
+// on a loaded machine those are still exiting while this test already
+// asserts: "no replay engine is running" was a statement about the machine,
+// not about this engine, and counting all of them failed a full-suite run
+// with eight of them mid-exit.
+func TestReplayTaskStoppedWhileStartingReportsOnce(t *testing.T) {
+	sink := newReplaySink(t)
+	b := startReplayBridge(t, sink, fixtureScript(t, "hang.script.jsonl"), 1)
+	release := filepath.Join(t.TempDir(), "release")
+	t.Setenv("OA_REPLAY_HOLD_UNTIL", release)
+	const taskID = "task-stopped-while-starting"
+
+	sink.sendTaskAssign("job-stopped-while-starting", taskID, "replay", 2)
+	waitForTaskReady(t, b, taskID)
+	// Registered, engine inside its handshake. The engine is also the probe's
+	// own positive control: a count that cannot see it now could not prove
+	// anything about it later.
+	held, countable := waitHeldReplayEngine(t, 5*time.Second, release, "the held engine to be running")
+
+	if err := b.sessions.StopWithExitCode(taskID, 0); err != nil {
+		t.Fatalf("stop %s while its engine is starting: %v", taskID, err)
+	}
+	terminal := sink.waitFor(20*time.Second, "terminal callback for a task stopped while its engine was starting",
+		func(ev sinkEvent) bool { return isTerminalCallback(ev, taskID) })
+	if terminal.Type != "workflow:task_result" {
+		t.Fatalf("a stop with exit 0 must report workflow:task_result, got %s (%s)", terminal.Type, terminal.Payload)
+	}
+	if got := payloadInt(t, terminal, "attempt"); got != 2 {
+		t.Fatalf("terminal carries attempt = %d, want 2", got)
+	}
+
+	// Let the engine finish starting, after its task is already reported.
+	if err := os.WriteFile(release, nil, 0o644); err != nil {
+		t.Fatalf("release the held engine: %v", err)
+	}
+	// It must be disconnected, not left running a task nobody tracks …
+	if countable {
+		waitReplayEngineGone(t, 5*time.Second, held, "the released engine to be disconnected")
+	}
+	// … and the launch path must not run for it: no start signals after the
+	// terminal, and no second terminal. Nothing signals "launch path gave
+	// up", so the negative checks wait a moment first.
+	time.Sleep(300 * time.Millisecond)
+	if starts := sink.countMatching(func(ev sinkEvent) bool {
+		return ev.Channel == sinkChannelWS && isTaskEvent(ev, "workflow:task_started", taskID)
+	}); starts != 0 {
+		t.Fatalf("a task stopped while starting was launched anyway: %d workflow:task_started after its terminal", starts)
+	}
+	if terminals := sink.countMatching(func(ev sinkEvent) bool { return isTerminalCallback(ev, taskID) }); terminals != 1 {
+		t.Fatalf("expected exactly 1 terminal callback, got %d", terminals)
+	}
+}
+
+// waitHeldReplayEngine waits until the replay shim parked on the hold file
+// is running as a child of this test process, and returns its PID. The shim
+// is found by the hold file in its environment, which only this test's
+// engine carries.
+// The second result is false where the running system cannot list a
+// process's children, in which case no PID was found.
+func waitHeldReplayEngine(t *testing.T, timeout time.Duration, hold, desc string) (int, bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		pids, ok := replayEnginePIDs()
+		if !ok {
+			t.Log("this system cannot list child processes; the engine is not checked")
+			return 0, false
+		}
+		for pid := range pids {
+			if processStartedWithEnv(pid, "OA_REPLAY_HOLD_UNTIL="+hold) {
+				return pid, true
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s: none of the running replay engines names the hold file; running: %s",
+				desc, describeReplayEngines(pids))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// waitReplayEngineGone waits until the replay engine with this PID is no
+// longer running as a child of this test process.
+func waitReplayEngineGone(t *testing.T, timeout time.Duration, pid int, desc string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		pids, ok := replayEnginePIDs()
+		if !ok {
+			t.Log("this system cannot list child processes; the engine is not checked")
+			return
+		}
+		if !pids[pid] {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s; it is still running (%s); running: %s",
+				desc, describeProcess(pid), describeReplayEngines(pids))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// replayEnginePIDs returns the PIDs of the replay shims running as direct
+// children of this process (this binary started with
+// -test.run=TestReplayAgentHelper).
+// Go starts children from any thread, so every thread's child list is read.
+// The second result is false where the running system cannot list a
+// process's children, in which case the set is meaningless.
+func replayEnginePIDs() (map[int]bool, bool) {
+	taskDir := "/proc/self/task"
+	threads, err := os.ReadDir(taskDir)
+	if err != nil {
+		return nil, false
+	}
+	pids, listed := map[int]bool{}, false
+	seen := map[int]bool{}
+	for _, thread := range threads {
+		raw, err := os.ReadFile(filepath.Join(taskDir, thread.Name(), "children"))
+		if err != nil {
+			continue
+		}
+		listed = true
+		for _, field := range strings.Fields(string(raw)) {
+			pid, err := strconv.Atoi(field)
+			if err != nil || seen[pid] {
+				continue
+			}
+			seen[pid] = true
+			cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
+			if err == nil && strings.Contains(string(cmdline), "-test.run=TestReplayAgentHelper") {
+				pids[pid] = true
+			}
+		}
+	}
+	return pids, listed
+}
+
+// processStartedWithEnv reports whether the process was started with this
+// NAME=VALUE entry in its environment.
+func processStartedWithEnv(pid int, entry string) bool {
+	raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "environ"))
+	if err != nil {
+		return false
+	}
+	// Entries are NUL-separated and the last one is NUL-terminated too.
+	return strings.Contains("\x00"+string(raw), "\x00"+entry+"\x00")
+}
+
+// describeReplayEngines lists replay shims for a timeout message, lowest PID
+// first.
+func describeReplayEngines(pids map[int]bool) string {
+	list := make([]int, 0, len(pids))
+	for pid := range pids {
+		list = append(list, pid)
+	}
+	sort.Ints(list)
+	if len(list) == 0 {
+		return "none"
+	}
+	parts := make([]string, 0, len(list))
+	for _, pid := range list {
+		parts = append(parts, describeProcess(pid))
+	}
+	return fmt.Sprintf("%d (%s)", len(list), strings.Join(parts, "; "))
+}
+
+// describeProcess gives a process's state and age for a timeout message. On a
+// loaded machine "still running" alone cannot tell an engine nobody stopped
+// from one that was signalled and has not been scheduled out yet.
+func describeProcess(pid int) string {
+	stat, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return fmt.Sprintf("pid %d: gone", pid)
+	}
+	// comm sits in parentheses and may contain spaces, so the fields are
+	// counted from the closing one.
+	raw := string(stat)
+	i := strings.LastIndex(raw, ") ")
+	if i < 0 {
+		return fmt.Sprintf("pid %d", pid)
+	}
+	fields := strings.Fields(raw[i+2:])
+	state := "?"
+	if len(fields) > 0 {
+		state = fields[0]
+	}
+	age := "age unknown"
+	// The start time is the 20th field, in clock ticks since boot
+	// (USER_HZ, 100 on the architectures this suite runs on). A diagnostic
+	// only: it tolerates being wrong.
+	if len(fields) > 19 {
+		if start, err := strconv.ParseFloat(fields[19], 64); err == nil {
+			if uptime, err := os.ReadFile("/proc/uptime"); err == nil {
+				if up, err := strconv.ParseFloat(strings.Fields(string(uptime))[0], 64); err == nil {
+					age = fmt.Sprintf("%.1fs old", up-start/100.0)
+				}
+			}
+		}
+	}
+	return fmt.Sprintf("pid %d state %s, %s", pid, state, age)
 }

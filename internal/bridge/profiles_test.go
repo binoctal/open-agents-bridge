@@ -53,6 +53,9 @@ func TestProfileStoreDropCacheOnReconnect(t *testing.T) {
 }
 
 func TestConfigSyncDoesNotTouchProcessEnv(t *testing.T) {
+	// handleConfigSync saves the config it was given: keep that write out of
+	// the developer's real config file.
+	t.Setenv("HOME", t.TempDir())
 	b := &Bridge{config: &config.Config{MachineID: "dev-1"}}
 	t.Setenv("OA_PROFILE_PROBE", "")
 	os.Unsetenv("OA_PROFILE_PROBE")

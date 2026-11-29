@@ -1,9 +1,11 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
+	"github.com/binoctal/open-agents-bridge/internal/delegation"
 	"github.com/spf13/cobra"
 )
 
@@ -18,14 +20,57 @@ collaboration across multiple machines.`,
 }
 
 func main() {
-	if err := rootCmd.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+	os.Exit(run())
+}
+
+// run performs the command line and says how a failed one ended.
+func run() int {
+	cmd, err := rootCmd.ExecuteC()
+	if err != nil {
+		return exitCode(cmd, err)
 	}
+	return 0
+}
+
+// exitCode is the code a failed command line ends with, after its reason is
+// said on the standard error.
+//
+// A delegation command chooses its own code (design D7 of
+// add-local-delegation), and its usage is said as well when the code is 2.
+// What the command line library complains about on a delegation command — a
+// flag that does not exist, a word too many — is a wrong command line in the
+// same way. Every other error is said as before and ends the process with 1.
+func exitCode(cmd *cobra.Command, err error) int {
+	var ended interface{ ExitCode() int }
+	if errors.As(err, &ended) {
+		cmd.PrintErrln("Error:", err.Error())
+		if ended.ExitCode() == delegation.ExitUsage {
+			cmd.PrintErrln(cmd.UsageString())
+		}
+		return ended.ExitCode()
+	}
+	if !underDelegate(cmd) {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	cmd.PrintErrln("Error:", err.Error())
+	cmd.PrintErrln(cmd.UsageString())
+	return delegation.ExitUsage
+}
+
+// underDelegate says whether a command is `delegate` or one of its commands.
+func underDelegate(cmd *cobra.Command) bool {
+	for c := cmd; c != nil; c = c.Parent() {
+		if c == delegateCmd {
+			return true
+		}
+	}
+	return false
 }
 
 func init() {
 	rootCmd.AddCommand(startCmd)
+	rootCmd.AddCommand(delegateCmd)
 	rootCmd.AddCommand(pairCmd)
 	rootCmd.AddCommand(machinesCmd)
 	rootCmd.AddCommand(statusCmd)

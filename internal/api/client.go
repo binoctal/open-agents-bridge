@@ -61,6 +61,40 @@ func (c *Client) requestWithStatus(method, path string, body interface{}) ([]byt
 	return c.requestClient(c.httpClient, method, path, body)
 }
 
+// maxStatusBody bounds what is read of an answer that is handed back with
+// its status: the body is parsed by the caller, so it must not be trusted to
+// be small.
+const maxStatusBody = 4 << 20
+
+// GetWithStatusTimeout performs one GET with the machine token and hands back
+// the status together with the raw body — for an error status too. A caller
+// that must tell error codes apart (the delegation config) reads the body
+// itself instead of a wrapped error text. The deadline is the caller's, so an
+// interactive command never waits out the 30s heartbeat budget. The body is
+// read up to a fixed limit; past it the status comes back with an error and
+// no body.
+func (c *Client) GetWithStatusTimeout(path string, timeout time.Duration) ([]byte, int, error) {
+	req, err := http.NewRequest(http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.machineToken)
+	client := &http.Client{Timeout: timeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxStatusBody+1))
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	if len(body) > maxStatusBody {
+		return nil, resp.StatusCode, fmt.Errorf("response over %d bytes", maxStatusBody)
+	}
+	return body, resp.StatusCode, nil
+}
+
 // requestClient is requestWithStatus against an explicit client, so the fat
 // source-upload calls (declare/complete) can take the slowClient deadline.
 func (c *Client) requestClient(client *http.Client, method, path string, body interface{}) ([]byte, int, error) {

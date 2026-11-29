@@ -208,6 +208,12 @@ func (b *Bridge) sendStatusLabel(sessionID, protocolName, label string) {
 // handleCredentialHealth maps the creation-time credential verdict (D3) to an
 // auth_required pre-warning via credentialHealthDetail.
 func (b *Bridge) handleCredentialHealth(sessionID string, h session.CredentialHealth) {
+	// add-local-delegation 5.6: a delegated session has no outlet to the
+	// cloud, so it reports no status — the session manager never asks for a
+	// local-only session, and this keeps the outlet closed on its own.
+	if b.sessions != nil && b.sessions.IsLocalOnly(sessionID) {
+		return
+	}
 	detail, emit := credentialHealthDetail(h)
 	if !emit {
 		return
@@ -252,7 +258,7 @@ func (b *Bridge) sendStatus(sessionID, protocolName string, status protocol.Agen
 func statusPayload(machineID, sessionID, protocolName string, status protocol.AgentStatus, detail, code string) map[string]interface{} {
 	payload := map[string]interface{}{
 		"sessionId": sessionID,
-		"machineId":  machineID,
+		"machineId": machineID,
 		"status":    status,
 		"protocol":  protocolName,
 	}

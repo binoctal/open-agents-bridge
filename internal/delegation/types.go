@@ -1,0 +1,305 @@
+// Package delegation runs delegated sessions on this machine: the main
+// session plans, other sessions implement, review and accept. The settings
+// come from the cloud; everything a delegation produces — prompts, answers,
+// events, records — stays on the device.
+//
+// The package knows no engine detail (see the engine package); everything
+// that depends on one engine lives behind that interface.
+package delegation
+
+import (
+	"regexp"
+	"time"
+)
+
+// Roles. The commander is the main session the user talks to; the other three
+// run as delegated sessions.
+const (
+	RoleCommander   = "commander"
+	RoleImplementer = "implementer"
+	RoleReviewer    = "reviewer"
+	RoleAcceptor    = "acceptor"
+)
+
+// DelegatedRoles are the roles that run as delegated sessions.
+var DelegatedRoles = []string{RoleImplementer, RoleReviewer, RoleAcceptor}
+
+// IsDelegatedRole tells whether a role runs as a delegated session.
+func IsDelegatedRole(role string) bool {
+	return role == RoleImplementer || role == RoleReviewer || role == RoleAcceptor
+}
+
+// RoleName is what the event lines call a role.
+func RoleName(role string) string {
+	switch role {
+	case RoleCommander:
+		return "指挥者"
+	case RoleImplementer:
+		return "执行者"
+	case RoleReviewer:
+		return "评审者"
+	case RoleAcceptor:
+		return "验收者"
+	}
+	return role
+}
+
+// Kinds of identity a role can be bound to. The host login exists for the
+// commander only: a delegated session never uses whoever is logged in on
+// this machine.
+const (
+	IdentityHostLogin = "host-login"
+	IdentityProfile   = "profile"
+)
+
+// Presets of the implementer permission. Reviewer and acceptor are always
+// read-only.
+const (
+	PresetStandard = "standard"
+	PresetReadonly = "readonly"
+)
+
+// Limits of the settings, the same the cloud enforces when they are saved.
+const (
+	MinTimeoutMinutes = 5
+	MaxTimeoutMinutes = 120
+	MaxModelLength    = 120
+	MaxInstallCommand = 500
+	MaxTemplateLength = 20000
+	// QueueLimit is how many rounds may wait for the one running round.
+	QueueLimit = 8
+)
+
+// ProbeTimeout is how long a first-use probe of a role may take. A variable
+// so a test can shorten it.
+var ProbeTimeout = 90 * time.Second
+
+// HeartbeatAfter is the silence after which the event lines repeat the last
+// event. A variable so a test can shorten it.
+var HeartbeatAfter = 2 * time.Minute
+
+// Limits of what a round keeps and reports. Anything longer is cut and
+// marked; the full answer stays in the record file.
+const (
+	MaxFinalMessageChars = 6000
+	MaxFilesChanged      = 200
+	MaxDeniedCommands    = 50
+	// MaxResultBytes keeps the result JSON inside the inline limit of a
+	// main session's shell tool.
+	MaxResultBytes = 20000
+	// MaxModelsListed is how many models a readiness check lists per role.
+	MaxModelsListed = 50
+)
+
+// Identity binds a role to who it acts as.
+type Identity struct {
+	Kind      string `json:"kind"`
+	ProfileID string `json:"profileId,omitempty"`
+}
+
+// RoleConfig is one row of the card: engine, identity and model. All four
+// roles have the same shape.
+type RoleConfig struct {
+	Engine   string   `json:"engine"`
+	Identity Identity `json:"identity"`
+	Model    string   `json:"model"`
+}
+
+// Templates are the three prompts the cloud holds. Each must carry exactly
+// one {{message}}.
+type Templates struct {
+	Task       string `json:"task"`
+	Review     string `json:"review"`
+	Acceptance string `json:"acceptance"`
+}
+
+// Settings is what the user saved on the card, shared by web, cloud and
+// bridge. It never holds a credential: a profile is a number here.
+type Settings struct {
+	Roles                 map[string]RoleConfig `json:"roles"`
+	TimeoutMinutes        int                   `json:"timeoutMinutes"`
+	ImplementerPermission string                `json:"implementerPermission"`
+	InstallCommand        string                `json:"installCommand"`
+	Templates             Templates             `json:"templates"`
+}
+
+// Role returns one role's row; ok is false when the row is missing.
+func (s Settings) Role(role string) (RoleConfig, bool) {
+	r, ok := s.Roles[role]
+	return r, ok
+}
+
+// Profile is one identity profile with its variables in plaintext. It exists
+// in memory only: nothing may log it or write it to a record.
+type Profile struct {
+	ID   string            `json:"id"`
+	Name string            `json:"name"`
+	Env  map[string]string `json:"env"`
+}
+
+// Config is one pull of the cloud: the settings plus the plaintext variables
+// of the profiles the roles selected.
+type Config struct {
+	Settings Settings           `json:"settings"`
+	Profiles map[string]Profile `json:"profiles"`
+}
+
+// Statuses of a round.
+const (
+	StatusQueued      = "queued"
+	StatusRunning     = "running"
+	StatusCompleted   = "completed"
+	StatusRefused     = "refused"
+	StatusFailed      = "failed"
+	StatusCancelled   = "cancelled"
+	StatusTimedOut    = "timed_out"
+	StatusStalled     = "stalled"
+	StatusInterrupted = "interrupted"
+)
+
+// IsTerminal tells whether a round in this status is over.
+func IsTerminal(status string) bool {
+	switch status {
+	case StatusCompleted, StatusRefused, StatusFailed, StatusCancelled, StatusTimedOut, StatusStalled, StatusInterrupted:
+		return true
+	}
+	return false
+}
+
+// StatusName is what the event lines call a status.
+func StatusName(status string) string {
+	switch status {
+	case StatusCompleted:
+		return "完成"
+	case StatusRefused:
+		return "已拒绝"
+	case StatusFailed:
+		return "失败"
+	case StatusCancelled:
+		return "已取消"
+	case StatusTimedOut:
+		return "超时"
+	case StatusStalled:
+		return "卡死"
+	case StatusInterrupted:
+		return "中断"
+	case StatusQueued:
+		return "排队中"
+	case StatusRunning:
+		return "进行中"
+	}
+	return status
+}
+
+// DeniedCommand is a command the local policy refused.
+type DeniedCommand struct {
+	Command string `json:"command"`
+	Reason  string `json:"reason"`
+}
+
+// Usage is what a round consumed, as the engine reported it.
+type Usage struct {
+	InputTokens   int `json:"inputTokens"`
+	OutputTokens  int `json:"outputTokens"`
+	CacheCreation int `json:"cacheCreation"`
+	CacheRead     int `json:"cacheRead"`
+	ContextSize   int `json:"contextSize"`
+}
+
+// Verdict values of an acceptance round.
+const (
+	VerdictPass    = "PASS"
+	VerdictFail    = "FAIL"
+	VerdictUnknown = "unknown"
+)
+
+// Schema is the layout version of the records on disk.
+const Schema = 1
+
+// Delegation is the record of one delegation: delegations/<id>/delegation.json.
+type Delegation struct {
+	Schema     int    `json:"schema"`
+	ID         string `json:"delegationId"`
+	Name       string `json:"name"`
+	RepoKey    string `json:"repoKey"`
+	SourceRepo string `json:"sourceRepo"`
+	Workspace  string `json:"workspace"`
+	Branch     string `json:"branch"`
+	BaseCommit string `json:"baseCommit"`
+	// MaxRun is the number of the last round; round numbers only grow.
+	MaxRun    int       `json:"maxRun"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// Run is the record of one round: delegations/<id>/runs/<n>-<role>.json.
+// Paths in FilesChanged are relative to the workspace; FilesChangedAbsolute
+// holds the complete paths. No environment value is ever written here.
+type Run struct {
+	Schema       int    `json:"schema"`
+	DelegationID string `json:"delegationId"`
+	Number       int    `json:"run"`
+	Role         string `json:"role"`
+	Status       string `json:"status"`
+	// RequestID is the id the caller minted; a retry with the same id gets
+	// this round's result instead of a second run.
+	RequestID string `json:"requestId,omitempty"`
+	// Session is "fresh" or "continued" once a session was taken.
+	Session         string `json:"session,omitempty"`
+	Model           string `json:"model,omitempty"`
+	ConfiguredModel string `json:"configuredModel,omitempty"`
+	// AuthKind is the identity the session reported for itself; null when it
+	// reported none. It is kept as a receipt, never used to refuse.
+	AuthKind              *string         `json:"authKind"`
+	StartedAt             *time.Time      `json:"startedAt,omitempty"`
+	EndedAt               *time.Time      `json:"endedAt,omitempty"`
+	ElapsedMs             int64           `json:"elapsedMs"`
+	LimitMs               int64           `json:"limitMs"`
+	FinalMessage          string          `json:"finalMessage"`
+	FinalMessageLen       int             `json:"finalMessageLength"`
+	FilesChanged          []string        `json:"filesChanged"`
+	FilesChangedAbsolute  []string        `json:"filesChangedAbsolute"`
+	FilesChangedTruncated bool            `json:"filesChangedTruncated"`
+	CommandsDenied        []DeniedCommand `json:"commandsDenied"`
+	// FilesChangedCount and CommandsDeniedCount are the true numbers behind
+	// the two lists, which are cut at their caps.
+	FilesChangedCount   int     `json:"filesChangedCount"`
+	CommandsDeniedCount int     `json:"commandsDeniedCount"`
+	Usage               *Usage  `json:"usage,omitempty"`
+	Verdict             *string `json:"verdict,omitempty"`
+	// Reason says why the round ended in a status other than completed.
+	Reason string `json:"reason,omitempty"`
+	// Finished is the "over" mark: nothing that arrives later is recorded.
+	Finished bool `json:"finished"`
+}
+
+// Result is the compact JSON a command prints as its last stdout line.
+type Result struct {
+	DelegationID          string          `json:"delegationId"`
+	Run                   int             `json:"run"`
+	Role                  string          `json:"role"`
+	Status                string          `json:"status"`
+	Model                 *string         `json:"model"`
+	AuthKind              *string         `json:"authKind"`
+	Session               string          `json:"session"`
+	FinalMessage          string          `json:"finalMessage"`
+	FinalMessageTruncated bool            `json:"finalMessageTruncated"`
+	FilesChanged          []string        `json:"filesChanged"`
+	FilesChangedCount     int             `json:"filesChangedCount"`
+	FilesChangedTruncated bool            `json:"filesChangedTruncated"`
+	CommandsDenied        []DeniedCommand `json:"commandsDenied"`
+	// CommandsDeniedCount is the true number behind the list, which is cut
+	// at its cap.
+	CommandsDeniedCount     int     `json:"commandsDeniedCount"`
+	CommandsDeniedTruncated bool    `json:"commandsDeniedTruncated"`
+	Usage                   *Usage  `json:"usage"`
+	Verdict                 *string `json:"verdict"`
+	Reason                  string  `json:"reason,omitempty"`
+	Record                  string  `json:"record"`
+	ElapsedMs               int64   `json:"elapsedMs"`
+}
+
+var idPattern = regexp.MustCompile(`^dl-[a-z0-9]{6}$`)
+
+// ValidID tells whether s is a well-formed delegation id. Ids arrive from the
+// command line and become path components, so nothing else is accepted.
+func ValidID(s string) bool { return idPattern.MatchString(s) }

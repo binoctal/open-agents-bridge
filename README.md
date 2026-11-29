@@ -13,6 +13,7 @@ Local Bridge CLI that connects AI coding tools with the OpenAgents cloud platfor
 - Multi-session management
 - **Multi-machine support** — run multiple bridge instances on one machine
 - **I/O logging** — record user input and AI responses for debugging
+- **Delegation** — a local Claude Code session hands work to other models; the settings come from the cloud, the work stays on the machine
 - Cross-platform: Windows, Linux, macOS
 
 ## Install
@@ -74,6 +75,59 @@ open-agents-bridge service stop      # Stop service
 open-agents-bridge service uninstall # Uninstall service
 ```
 
+### Delegate: hand work to other models
+
+`open-agents-bridge delegate …` lets a Claude Code main session on this machine give a task to another model — one implements, others review and accept. Who does what (the engine, the identity profile and the model of each role) is saved in the cloud. Prompts, answers, events and records stay on this machine: a delegated session has no connection to the cloud.
+
+The commands talk to the bridge that is already running and never start one. A main session runs `start` and `send` as a background command of its shell tool, since they return when the round ends.
+
+| Command | Does |
+|---------|------|
+| `delegate init [--repo <path>] [--name <name>] [--id <id>]` | Makes the workspace of a delegation — a worktree on its own branch `delegate/<name>-<timestamp>`, with the saved install command run in it and the skill of the main session installed — and prints `delegation_id=<id>` first. With `--id` nothing is made: the install command and the skill run again in that workspace. |
+| `delegate start --id <id> --message <file>` | Starts the first round: the task goes to the implementer. |
+| `delegate send --id <id> --role <role> --message <file>` | Gives a task to the `implementer`, a `reviewer` or the `acceptor`. `--fresh` starts from a new implementer session instead of its last one. |
+| `delegate status [--id <id>]` | Shows a delegation, or — without `--id` — whether this machine can start a delegation at all. |
+| `delegate log --id <id> [--run <n>]` | Shows what was recorded of a round. `--follow` keeps showing its lines until it ends. |
+| `delegate cancel --id <id>` | Cancels the round that is running, or waiting to run. |
+| `delegate open [--id <id>] [-- <argument>...]` | Starts a Claude Code main session with the commander's identity and model; the process becomes that session. Optional: started by hand, every other command behaves the same. |
+
+A task is read from a file, or from the standard input when the file is `-`. Every command takes `-d/--machine`: the machine whose bridge runs it (default: `OPEN_AGENTS_MACHINE`). `start` and `send` take `--keep-running`: the round runs to its end when the command goes away before it.
+
+**Output.** Progress goes to standard error, one line per event. The result is one line of JSON: the last line of the standard output, also when the command was refused. The messages inside are Chinese, like the event lines:
+
+```
+委托 dl-a1b2c3  第 1 轮  执行者 glm-5.4    时限 45 分钟
+00:03 探活    执行者 glm-5.4   通过
+00:05 读      src/app.ts
+00:41 改      src/app.ts
+01:02 跑      npm test   通过
+01:40 执行者   The parser no longer reads past the end of the buffer…
+45:00 原因    到了 45 分钟 的时限，这一轮被停下；已经改动的文件留在工作区
+第 1 轮结束：超时，用时 45 分 0 秒
+```
+
+A line is the elapsed time and a type: `读` a read, `改` an edit, `跑` a command, `被拒` a request the local policy refused, `探活` the first-use check of a role, `原因` why the round ended as it did (only when it did not complete), the role's name (`执行者` / `评审者` / `验收者`) the first line of a block of the answer. After two minutes of silence the last line is repeated as `仍在进行，最近：…`.
+
+A round's result carries `delegationId`, `run`, `role`, `status`, `model`, `authKind` (what the session reported of its own identity), `session` (`fresh` or `continued`), `finalMessage` and `finalMessageTruncated`, `filesChanged` (relative to the workspace, cut at 200) with `filesChangedCount` and `filesChangedTruncated`, `commandsDenied` (`command`, `reason`) with `commandsDeniedCount` and `commandsDeniedTruncated`, `usage`, `verdict` (`PASS`, `FAIL` or `unknown`; acceptance rounds only), `reason` (how the round ended whenever it did not complete), `record` (the round's record file) and `elapsedMs`. Statuses are `queued`, `running`, `completed`, `refused`, `failed`, `cancelled`, `timed_out`, `stalled` and `interrupted`.
+
+`delegate status --id <id>` prints a snapshot: `delegationId`, `workspace`, `branch`, `recordDir`, `current` (`run`, `role`, `status`, `elapsedMs`, `limitMs` — or `null` when no round is running), `recentEvents` (the last ten lines), `filesChanged` with `filesChangedCount` and `filesChangedTruncated`, `commandsDenied`, `lastAssistantText`, and `rounds` (`run`, `role`, `status`, `elapsedMs`, `verdict`, `filesChangedCount`, `deniedCount`). Without `--id` it prints a readiness check: `ready`, `checks` (`bridge`, `cloud`, `config`, `processEnv`, `managedConfig`, `toolchain`), `problems` (`check`, `message`, `hint`), `notices`, `commander`, `models` per role, `delegations` and `next`.
+
+**Exit codes.**
+
+| Code | Meaning |
+|------|---------|
+| 0 | The round completed (for the other commands: they did what was asked) |
+| 1 | The round ended another way, or the command was refused |
+| 2 | The command line is wrong |
+| 3 | The bridge is not running, or is of another version |
+
+**Known trade-offs.**
+
+- One round runs at a time per bridge; up to eight wait in the queue.
+- The skill installed in a workspace is kept out of `git status` by one entry in the repository's shared `info/exclude`. Worktrees share that file, so the rule holds for the main checkout too. The entry carries a comment naming what added it, and the file is only appended to.
+- Before a role's session starts, the bridge refuses the round when the engine's own settings could let it bypass the local policy: `permissions` or `hooks` keys in the bridge's private `settings.json`, a workspace trust record in its `.claude.json`, those keys in the workspace's `.claude/settings.local.json`, or a `hooks.PreToolUse` in the workspace's committed `.claude/settings.json`. While a session is live the same check runs every 500 ms and a change stops the round. It is a guard, not a sandbox.
+- Processes a delegated session starts are ended when the session ends. Those the bridge starts itself run in a process group of their own; those the engine starts are found by `OPEN_AGENTS_SESSION_MARK` in their environment. That works on Linux only; a process that drops the variable escapes, and a bridge killed with SIGKILL sweeps nothing.
+
 ## Configuration
 
 Config files are stored in `~/.open-agents-bridge/`:
@@ -85,7 +139,10 @@ Config files are stored in `~/.open-agents-bridge/`:
 │   ├── work-pc.json
 │   └── laptop.json
 ├── logs/                 # Log files
-└── sessions/             # Session data
+├── sessions/             # Session data
+├── local/                # Socket of the running bridge (delegate commands)
+├── delegations/          # Delegation records; never sent anywhere
+└── worktrees/            # Delegation workspaces
 ```
 
 ### Global config example

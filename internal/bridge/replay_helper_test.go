@@ -60,6 +60,21 @@ func TestReplayAgentHelper(t *testing.T) {
 	if scriptPath == "" {
 		return
 	}
+	// Test-only parking spot: when OA_REPLAY_HOLD_UNTIL names a file, the
+	// shim answers nothing until that file exists, which keeps the bridge
+	// inside Connect() — a session that is registered but not started yet.
+	// The bridge cannot kill a shim parked here (Protocol.Disconnect is a
+	// no-op before the handshake completes), so an unreleased shim leaves on
+	// its own instead of outliving the test that forgot it.
+	if hold := os.Getenv("OA_REPLAY_HOLD_UNTIL"); hold != "" {
+		deadline := time.Now().Add(helperHoldMax)
+		for !fileExists(hold) {
+			if time.Now().After(deadline) {
+				os.Exit(0)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 	script, err := replay.LoadScript(scriptPath)
 	if err != nil {
 		t.Fatalf("replay helper: %v", err)
@@ -82,7 +97,15 @@ const (
 	// Long enough for a test that closes stdin and then still expects the
 	// agent's trailing frames, short enough that orphans clear quickly.
 	helperEOFGrace = 30 * time.Second
+	// Upper bound for a held shim: any test that uses the hold releases it
+	// within a second or fails on its own deadline long before this.
+	helperHoldMax = 30 * time.Second
 )
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
 
 // eofExitReader schedules process exit once the wrapped reader hits EOF.
 type eofExitReader struct{ r io.Reader }

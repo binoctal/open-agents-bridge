@@ -1,0 +1,1192 @@
+package delegation
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/binoctal/open-agents-bridge/internal/delegation/engine"
+	"github.com/binoctal/open-agents-bridge/internal/delegation/workspace"
+	"github.com/binoctal/open-agents-bridge/internal/protocol"
+	"github.com/binoctal/open-agents-bridge/internal/session"
+)
+
+// Limits of the round manager that are not part of what a command prints.
+const (
+	// indexLimit bounds the request ids held in memory. An older one is still
+	// found in the records.
+	indexLimit = 128
+	// inboxLimit bounds the messages waiting for the round's goroutine. An
+	// engine that talks faster than the round listens never gets to it under
+	// real use; a stand-in that sends thousands of lines at once does.
+	inboxLimit = 65536
+	// watchSlack is how far behind a watcher may fall before lines are
+	// dropped rather than held back.
+	watchSlack = 256
+	// keptLines is how many lines a watcher that comes late still gets.
+	keptLines = 200
+	// secretRunes is how long a value under a name the engine does not know
+	// as a credential must be before it is hidden as well.
+	secretRunes = 12
+)
+
+// Why a round ended without running to its end, in the words the user reads.
+const (
+	reasonCallerLeft   = "调用方断开了，这一轮被取消"
+	reasonNeverStarted = "调用方断开了，这一轮没有启动"
+	reasonInterrupted  = "bridge 停止了，这一轮没有跑完；bridge 不会自动重跑"
+	reasonNeverRan     = "bridge 停止了，这一轮没有启动；bridge 不会自动重跑"
+)
+
+// unknownModel stands in for a model a round ended before it could know.
+const unknownModel = "（未知）"
+
+// Errors of Submit. None of them starts a round.
+var (
+	// ErrQueueFull: eight rounds are already waiting.
+	ErrQueueFull = errors.New("排队的轮次已经到 8 个，这一条没有排进去；等前面的轮次结束再发")
+	// ErrStopped: the bridge is stopping.
+	ErrStopped = errors.New("bridge 正在停止，这一轮没有启动")
+	// ErrNoRequestID: every request carries the caller's requestId.
+	ErrNoRequestID = errors.New("请求缺少 requestId")
+	// ErrNoMessage: a round needs a task, a review or an acceptance text.
+	ErrNoMessage = errors.New("任务内容是空的")
+	// ErrFreshRole: only the implementer keeps a session to replace.
+	ErrFreshRole = errors.New("只有执行者可以带 --fresh：评审者和验收者每一轮都用新会话")
+)
+
+// Sessions is what the round manager needs from the session manager. The
+// bridge passes its own.
+type Sessions interface {
+	StartDelegatedSession(spec session.DelegatedSessionSpec) (*session.Session, error)
+	Get(id string) *session.Session
+	Stop(id string) error
+}
+
+// Decision is what the local policy says about one permission request. An
+// allowance counts only with the option id of the request's own allow-once
+// option; the round manager never picks any other way of allowing.
+type Decision struct {
+	OptionID string
+	Allow    bool
+	Reason   string
+}
+
+// Decider is the local permission policy of delegated sessions.
+type Decider interface {
+	Decide(req protocol.PermissionRequest, workspaceDir, preset string) Decision
+}
+
+// HookDefence is the git-hook defence of delegated terminals.
+type HookDefence interface {
+	// Env are the variables that point git at hooksDir.
+	Env(hooksDir string) []string
+	// Install writes the hooks into hooksDir.
+	Install(hooksDir string) error
+}
+
+// Options wires a Manager. Everything in it is required.
+type Options struct {
+	Store    *Store
+	Sessions Sessions
+	// Engines are the engines by id, as the settings name them.
+	Engines map[string]engine.Engine
+	// PullConfig fetches the delegation config from the cloud and honours
+	// the context it is given.
+	PullConfig func(ctx context.Context) (*Config, error)
+	// ProcessEnv is the environment the bridge process runs with; a
+	// delegated session starts from it.
+	ProcessEnv []string
+	Decide     Decider
+	Hooks      HookDefence
+}
+
+// Request is one round asked for. A `start` is an implementer's `send`.
+type Request struct {
+	DelegationID string
+	Role         string
+	// Message is what the main session wrote: the task, the review or the
+	// acceptance text, put into the role's template.
+	Message string
+	// Fresh asks for a new session even where one could be continued.
+	Fresh bool
+	// KeepRunning lets the round finish when the caller goes away.
+	KeepRunning bool
+	// RequestID is minted by the caller; the same id gets the same round.
+	RequestID string
+	// CommanderHost is the interface host the main session inherited from
+	// its environment, "" when it inherited none.
+	CommanderHost string
+}
+
+func (r Request) problem() error {
+	switch {
+	case !ValidID(r.DelegationID):
+		return ErrBadID
+	case !IsDelegatedRole(r.Role):
+		return fmt.Errorf("「%s」不是可以委托的角色", r.Role)
+	case strings.TrimSpace(r.RequestID) == "":
+		return ErrNoRequestID
+	case r.Message == "":
+		return ErrNoMessage
+	case r.Fresh && r.Role != RoleImplementer:
+		return ErrFreshRole
+	}
+	return nil
+}
+
+// Ticket is a round as its caller holds it.
+type Ticket struct{ j *job }
+
+// Number is the round's number in the delegation.
+func (t *Ticket) Number() int { return t.j.number }
+
+// Role is the role that runs the round.
+func (t *Ticket) Role() string { return t.j.req.Role }
+
+// Done is closed once the round is over and Result is set.
+func (t *Ticket) Done() <-chan struct{} { return t.j.done }
+
+// Finished tells whether the round is over.
+func (t *Ticket) Finished() bool { return t.j.isFinished() }
+
+// Watch returns the lines of the round — those that already went out and
+// those still to come — and closes when the round is over or when the caller
+// runs the function it returns. A watcher that stops reading loses lines; the
+// round never waits for one.
+func (t *Ticket) Watch() (<-chan Event, func()) { return t.j.hub.watch() }
+
+// Result is what the round came to. It is set once Done is closed.
+func (t *Ticket) Result() Result {
+	t.j.mu.Lock()
+	defer t.j.mu.Unlock()
+	return t.j.result
+}
+
+// Release tells the round that its caller went away before the end. Unless
+// the caller asked to keep it running, a queued round is cancelled and a
+// running one is asked to stop.
+func (t *Ticket) Release(keepRunning bool) {
+	j := t.j
+	if keepRunning || j.isFinished() {
+		return
+	}
+	if j.m.dequeue(j) {
+		j.m.interrupt(j, StatusCancelled, reasonNeverStarted)
+		return
+	}
+	j.askCancel(reasonCallerLeft)
+}
+
+// CurrentRound is the round that is running at the moment of a snapshot.
+type CurrentRound struct {
+	Run       int    `json:"run"`
+	Role      string `json:"role"`
+	Status    string `json:"status"`
+	ElapsedMs int64  `json:"elapsedMs"`
+	LimitMs   int64  `json:"limitMs"`
+}
+
+// RoundRow is one round of the history a snapshot carries.
+type RoundRow struct {
+	Run               int     `json:"run"`
+	Role              string  `json:"role"`
+	Status            string  `json:"status"`
+	ElapsedMs         int64   `json:"elapsedMs"`
+	Verdict           *string `json:"verdict"`
+	FilesChangedCount int     `json:"filesChangedCount"`
+	DeniedCount       int     `json:"deniedCount"`
+}
+
+// Snapshot is what `delegate status --id` prints: the delegation, the round
+// that is running now if any, and every round so far.
+type Snapshot struct {
+	DelegationID string `json:"delegationId"`
+	Workspace    string `json:"workspace"`
+	Branch       string `json:"branch"`
+	// RecordDir is where the records of this delegation live.
+	RecordDir string `json:"recordDir"`
+	// Current is the running round, or null when none is running.
+	Current      *CurrentRound `json:"current"`
+	RecentEvents []string      `json:"recentEvents"`
+	FilesChanged []string      `json:"filesChanged"`
+	// FilesChangedCount and FilesChangedTruncated say how large the list of
+	// changed files really was.
+	FilesChangedCount     int             `json:"filesChangedCount"`
+	FilesChangedTruncated bool            `json:"filesChangedTruncated,omitempty"`
+	CommandsDenied        []DeniedCommand `json:"commandsDenied"`
+	LastAssistantText     string          `json:"lastAssistantText"`
+	Rounds                []RoundRow      `json:"rounds"`
+}
+
+// Manager runs the delegated rounds of one bridge: one at a time, in the
+// order they came, each on a session of its own, with its record on this
+// machine and its result handed to whoever asked. Every session it starts is
+// local-only; nothing a delegated session says leaves this machine.
+type Manager struct {
+	opt    Options
+	models *ModelCache
+
+	// submitMu serialises the numbering of rounds.
+	submitMu sync.Mutex
+
+	mu       sync.Mutex
+	started  bool
+	queue    []*job
+	current  *job
+	retained *retainedSession
+	// probes holds the role configurations that passed the first-use check.
+	probes map[string]bool
+	// index maps "<delegation id>/<requestId>" to the round it produced.
+	index  map[string]*job
+	order  []string
+	owners map[string]*job
+	// local holds every session id this manager started in this bridge run.
+	local map[string]bool
+
+	stopOnce sync.Once
+	stopped  chan struct{}
+	wake     chan struct{}
+	wg       sync.WaitGroup
+}
+
+// retainedSession is the implementer session a later round may continue.
+type retainedSession struct {
+	delegationID string
+	sessionID    string
+	// key is the role configuration the session runs under.
+	key   string
+	usage Usage
+}
+
+// NewManager wires a Manager. It does not start anything.
+func NewManager(opt Options) (*Manager, error) {
+	var missing []string
+	switch {
+	case opt.Store == nil:
+		missing = append(missing, "store")
+	case opt.Sessions == nil:
+		missing = append(missing, "sessions")
+	case opt.PullConfig == nil:
+		missing = append(missing, "config pull")
+	case len(opt.Engines) == 0:
+		missing = append(missing, "engines")
+	case opt.Decide == nil:
+		missing = append(missing, "policy")
+	case opt.Hooks == nil:
+		missing = append(missing, "git hooks")
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("delegation manager is not wired: no %s", strings.Join(missing, ", "))
+	}
+	return &Manager{
+		opt:     opt,
+		models:  &ModelCache{},
+		probes:  map[string]bool{},
+		index:   map[string]*job{},
+		owners:  map[string]*job{},
+		local:   map[string]bool{},
+		stopped: make(chan struct{}),
+		wake:    make(chan struct{}, 1),
+	}, nil
+}
+
+// Start marks what an earlier bridge left behind and begins running rounds.
+// A sweep that fails is returned for the log; the manager starts regardless,
+// and the sweep runs again on the next start. A manager starts once: one that
+// was stopped refuses, and never takes a round it could not run.
+func (m *Manager) Start() error {
+	_, sweepErr := m.opt.Store.SweepInterrupted(time.Now())
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	select {
+	case <-m.stopped:
+		return ErrStopped
+	default:
+	}
+	if !m.started {
+		m.started = true
+		m.wg.Add(1)
+		go m.work()
+	}
+	return sweepErr
+}
+
+// Stop ends every round that has not finished — interrupted, with its session
+// closed — and waits StopWait for the running one to write its record. The
+// bridge closes whatever is left after that.
+func (m *Manager) Stop() {
+	m.mu.Lock()
+	m.started = false
+	queued := m.queue
+	m.queue = nil
+	current := m.current
+	m.mu.Unlock()
+
+	m.stopOnce.Do(func() { close(m.stopped) })
+	for _, j := range queued {
+		m.interrupt(j, StatusInterrupted, reasonNeverRan)
+	}
+	if current != nil {
+		current.askCancel("bridge 正在停止，这一轮被中断")
+	}
+	waited := make(chan struct{})
+	go func() {
+		m.wg.Wait()
+		close(waited)
+	}()
+	select {
+	case <-waited:
+	case <-time.After(StopWait):
+	}
+
+	m.mu.Lock()
+	retained := m.retained
+	m.retained = nil
+	m.mu.Unlock()
+	if retained != nil {
+		m.closeSession(retained.sessionID)
+	}
+}
+
+// Submit queues a round and returns at once. The same requestId on the same
+// delegation never runs twice: a retry gets the round the first request
+// produced, or the one that is still on its way.
+func (m *Manager) Submit(req Request) (*Ticket, error) {
+	if err := req.problem(); err != nil {
+		return nil, err
+	}
+	key := req.DelegationID + "/" + req.RequestID
+	m.submitMu.Lock()
+	defer m.submitMu.Unlock()
+
+	m.mu.Lock()
+	alive, known := m.started, m.index[key]
+	m.mu.Unlock()
+	if !alive {
+		return nil, ErrStopped
+	}
+	if known != nil {
+		return &Ticket{known}, nil
+	}
+
+	d, err := m.opt.Store.Load(req.DelegationID)
+	if err != nil {
+		return nil, err
+	}
+	run, err := m.opt.Store.FindRequest(req.DelegationID, req.RequestID)
+	switch {
+	case err == nil:
+		return m.replayed(req, run)
+	case !errors.Is(err, ErrNotFound):
+		return nil, fmt.Errorf("委托记录读不了：%w", err)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.started {
+		return nil, ErrStopped
+	}
+	if known := m.index[key]; known != nil {
+		return &Ticket{known}, nil
+	}
+	if len(m.queue) >= QueueLimit {
+		return nil, ErrQueueFull
+	}
+	d.MaxRun++
+	if err := m.opt.Store.Save(d); err != nil {
+		return nil, fmt.Errorf("委托记录写不了：%w", err)
+	}
+	j := newJob(m, req, d.MaxRun)
+	if err := m.opt.Store.SaveRun(j.row(StatusQueued, "")); err != nil {
+		return nil, fmt.Errorf("这一轮的记录写不了：%w", err)
+	}
+	m.queue = append(m.queue, j)
+	m.remember(key, j)
+	m.signal()
+	return &Ticket{j}, nil
+}
+
+// replayed answers a requestId that was seen before. The round is never run
+// again: its record is returned as it is, or — when a bridge that is gone
+// left it unfinished — marked interrupted first.
+func (m *Manager) replayed(req Request, run Run) (*Ticket, error) {
+	if !run.Finished {
+		now := time.Now()
+		run.Status = StatusInterrupted
+		run.Reason = reasonInterrupted
+		run.EndedAt = &now
+		run.Finished = true
+		if err := m.opt.Store.SaveRun(run); err != nil {
+			return nil, fmt.Errorf("这一轮的记录写不了：%w", err)
+		}
+	}
+	j := newJob(m, req, run.Number)
+	j.finish(fitResult(Hidden(m.opt.Store, m.resultOf(run))))
+	m.mu.Lock()
+	m.remember(req.DelegationID+"/"+req.RequestID, j)
+	m.mu.Unlock()
+	return &Ticket{j}, nil
+}
+
+// Cancel stops the rounds of a delegation that have not ended: the queued
+// ones at once, the running one by asking its session to stop. It returns the
+// numbers of the rounds it touched, lowest first.
+func (m *Manager) Cancel(delegationID string) []int {
+	if !ValidID(delegationID) {
+		return nil
+	}
+	m.mu.Lock()
+	var kept, dropped []*job
+	for _, j := range m.queue {
+		if j.req.DelegationID == delegationID {
+			dropped = append(dropped, j)
+		} else {
+			kept = append(kept, j)
+		}
+	}
+	m.queue = kept
+	current := m.current
+	m.mu.Unlock()
+
+	runs := make([]int, 0, len(dropped)+1)
+	for _, j := range dropped {
+		runs = append(runs, j.number)
+	}
+	for _, j := range dropped {
+		m.interrupt(j, StatusCancelled, "排队时被取消")
+	}
+	if current != nil && current.req.DelegationID == delegationID && !current.isFinished() {
+		current.askCancel("被 cancel 命令取消")
+		runs = append(runs, current.number)
+	}
+	// The running round has the lowest number of all; a caller prints them
+	// in the order given.
+	sort.Ints(runs)
+	return runs
+}
+
+// Follow returns the live lines of the delegation's running round and that
+// round's number, with a function that ends the watching. ok is false when no
+// round of the delegation is running.
+func (m *Manager) Follow(delegationID string) (<-chan Event, func(), int, bool) {
+	m.mu.Lock()
+	j := m.current
+	m.mu.Unlock()
+	if j == nil || j.req.DelegationID != delegationID {
+		return nil, nil, 0, false
+	}
+	lines, release := j.hub.watch()
+	return lines, release, j.number, true
+}
+
+// Running returns the number of the delegation's running round, or 0.
+func (m *Manager) Running(delegationID string) int {
+	m.mu.Lock()
+	j := m.current
+	m.mu.Unlock()
+	if j == nil || j.req.DelegationID != delegationID || j.isFinished() {
+		return 0
+	}
+	return j.number
+}
+
+// Owned tells whether a session id belongs to this manager: one it is
+// watching now or one it started earlier in this bridge run.
+func (m *Manager) Owned(sessionID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.owners[sessionID] != nil || m.local[sessionID]
+}
+
+// HandleSessionMessage takes what a delegated session reports. It is called
+// from the adapter's reader, so it never blocks: the message is queued for
+// the round that owns the session, and dropped when no round does.
+func (m *Manager) HandleSessionMessage(sessionID string, msg protocol.Message) {
+	m.mu.Lock()
+	j := m.owners[sessionID]
+	retained := m.retained != nil && m.retained.sessionID == sessionID
+	m.mu.Unlock()
+	switch {
+	case j != nil:
+		j.push(sessionID, msg)
+	case retained && processEnded(msg):
+		// The retained session's process is gone; its slot is given up.
+		go m.dropRetained(sessionID)
+	}
+}
+
+// Snapshot returns the state of a delegation at this moment.
+func (m *Manager) Snapshot(delegationID string) (Snapshot, error) {
+	d, err := m.opt.Store.Load(delegationID)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	runs, err := m.opt.Store.Runs(delegationID)
+	if err != nil {
+		return Snapshot{}, err
+	}
+
+	m.mu.Lock()
+	j := m.current
+	if j != nil && j.req.DelegationID != delegationID {
+		j = nil
+	}
+	var view liveView
+	if j != nil {
+		view = j.view()
+	}
+	m.mu.Unlock()
+
+	snap := Snapshot{
+		DelegationID:   d.ID,
+		Workspace:      d.Workspace,
+		Branch:         d.Branch,
+		RecordDir:      m.opt.Store.Dir(delegationID),
+		RecentEvents:   []string{},
+		FilesChanged:   []string{},
+		CommandsDenied: []DeniedCommand{},
+		Rounds:         make([]RoundRow, 0, len(runs)),
+	}
+	for _, run := range runs {
+		snap.Rounds = append(snap.Rounds, RoundRow{
+			Run:               run.Number,
+			Role:              run.Role,
+			Status:            run.Status,
+			ElapsedMs:         run.ElapsedMs,
+			Verdict:           run.Verdict,
+			FilesChangedCount: atLeast(run.FilesChangedCount, len(run.FilesChanged)),
+			DeniedCount:       atLeast(run.CommandsDeniedCount, len(run.CommandsDenied)),
+		})
+	}
+	if j != nil {
+		snap.Current = &CurrentRound{
+			Run: j.number, Role: j.req.Role, Status: view.status,
+			ElapsedMs: time.Since(view.started).Milliseconds(), LimitMs: view.limitMs,
+		}
+		snap.RecentEvents = orEmptyList(view.recent)
+		snap.CommandsDenied = orEmptyDenied(view.denied)
+		snap.LastAssistantText = view.lastText
+	} else if len(runs) > 0 {
+		last := runs[len(runs)-1]
+		if events, err := m.opt.Store.ReadEvents(delegationID, last.Number); err == nil {
+			snap.RecentEvents = lastLines(events)
+		}
+		snap.CommandsDenied = orEmptyDenied(last.CommandsDenied)
+		snap.LastAssistantText = last.FinalMessage
+	}
+	if files, err := workspace.ChangedFiles(d.Workspace); err == nil {
+		// The count is of every file; the list itself keeps the first ones.
+		snap.FilesChangedCount = len(files)
+		if len(files) > MaxFilesChanged {
+			files = files[:MaxFilesChanged]
+			snap.FilesChangedTruncated = true
+		}
+		snap.FilesChanged = orEmptyList(files)
+	}
+	return Hidden(m.opt.Store, snap), nil
+}
+
+// lastLines returns the last lines of a round's events, oldest first.
+func lastLines(events []Event) []string {
+	var lines []string
+	for _, ev := range events {
+		if ev.Line != "" {
+			lines = append(lines, ev.Line)
+		}
+	}
+	if len(lines) > RecentLines {
+		lines = lines[len(lines)-RecentLines:]
+	}
+	return orEmptyList(lines)
+}
+
+// orEmptyList returns a copy of items that reads as an empty list, never as a
+// null, in the result of a command.
+func orEmptyList(items []string) []string {
+	out := make([]string, 0, len(items))
+	return append(out, items...)
+}
+
+func orEmptyDenied(items []DeniedCommand) []DeniedCommand {
+	out := make([]DeniedCommand, 0, len(items))
+	return append(out, items...)
+}
+
+// atLeast returns n, or the length of what was kept when n was never set.
+func atLeast(n, kept int) int {
+	if n >= kept {
+		return n
+	}
+	return kept
+}
+
+func processEnded(msg protocol.Message) bool {
+	return msg.Type == protocol.MessageTypeStatus && msg.Meta["exit_code"] != nil
+}
+
+func (m *Manager) work() {
+	defer m.wg.Done()
+	for {
+		m.mu.Lock()
+		if len(m.queue) == 0 {
+			m.mu.Unlock()
+			select {
+			case <-m.wake:
+			case <-m.stopped:
+				return
+			}
+			continue
+		}
+		j := m.queue[0]
+		m.queue = m.queue[1:]
+		m.current = j
+		m.mu.Unlock()
+		j.mu.Lock()
+		j.queued = false
+		if !j.finished {
+			j.seen.status = StatusRunning
+			j.seen.started = time.Now()
+		}
+		j.mu.Unlock()
+
+		m.run(j)
+
+		m.mu.Lock()
+		if m.current == j {
+			m.current = nil
+		}
+		m.mu.Unlock()
+	}
+}
+
+func (m *Manager) run(j *job) {
+	defer m.rescue(j)
+	newRunner(m, j).round()
+}
+
+// rescue ends a round whose goroutine did not come back on its own, so one
+// broken round cannot hold up the queue for good.
+func (m *Manager) rescue(j *job) {
+	if v := recover(); v != nil {
+		m.interrupt(j, StatusFailed, fmt.Sprintf("这一轮异常结束：%v", v))
+	}
+}
+
+// dequeue takes a round out of the queue. It reports false when the round is
+// not waiting there any more.
+func (m *Manager) dequeue(j *job) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, waiting := range m.queue {
+		if waiting == j {
+			m.queue = append(m.queue[:i], m.queue[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// interrupt ends a round without running it further: its sessions are
+// closed, its record is written as over, and whoever watches sees the lines
+// that close it. A round that is already over is left as it is.
+func (m *Manager) interrupt(j *job, status, reason string) {
+	if j.isFinished() {
+		return
+	}
+	m.closeOwned(j)
+	run, err := m.opt.Store.LoadRun(j.req.DelegationID, j.number)
+	if err != nil {
+		run = j.row(status, reason)
+	} else {
+		now := time.Now()
+		run.Status, run.Reason, run.EndedAt, run.Finished = status, reason, &now, true
+		if run.StartedAt != nil {
+			run.ElapsedMs = now.Sub(*run.StartedAt).Milliseconds()
+		}
+	}
+	stream := newEventStream(j.req.Role, "", time.Now(), func(ev Event) {
+		// The lines are written while the record still says the round is open.
+		_ = m.opt.Store.AppendEvent(j.req.DelegationID, j.number, ev)
+		j.hub.publish(m.opt.Store.Hide(ev))
+	})
+	stream.Header(j.req.DelegationID, j.number, unknownModel, 0)
+	stream.Reason(reason)
+	stream.Foot(j.number, status)
+	_ = m.opt.Store.SaveRun(run)
+	j.finish(fitResult(Hidden(m.opt.Store, m.resultOf(run))))
+}
+
+func (m *Manager) signal() {
+	select {
+	case m.wake <- struct{}{}:
+	default:
+	}
+}
+
+// remember keeps a requestId for the retries of this bridge run.
+func (m *Manager) remember(key string, j *job) {
+	m.index[key] = j
+	m.order = append(m.order, key)
+	for len(m.order) > indexLimit {
+		oldest := m.order[0]
+		m.order = m.order[1:]
+		if earlier := m.index[oldest]; earlier != nil && earlier.isFinished() {
+			delete(m.index, oldest)
+		}
+	}
+}
+
+// own makes the round the one that receives the session's messages. It is
+// called before the session exists: a session reports while it starts.
+func (m *Manager) own(sessionID string, j *job) {
+	m.mu.Lock()
+	m.owners[sessionID] = j
+	m.local[sessionID] = true
+	m.mu.Unlock()
+}
+
+func (m *Manager) disown(sessionID string) {
+	m.mu.Lock()
+	delete(m.owners, sessionID)
+	m.mu.Unlock()
+}
+
+// closeSession stops a session of this manager; one that is already gone is
+// not an error.
+func (m *Manager) closeSession(sessionID string) {
+	m.disown(sessionID)
+	_ = m.opt.Sessions.Stop(sessionID)
+}
+
+// closeOwned stops every session the round still owns.
+func (m *Manager) closeOwned(j *job) {
+	m.mu.Lock()
+	var ids []string
+	for sid, owner := range m.owners {
+		if owner == j {
+			ids = append(ids, sid)
+		}
+	}
+	m.mu.Unlock()
+	for _, sid := range ids {
+		m.closeSession(sid)
+	}
+}
+
+// claim settles who uses the retained implementer session. A round of the
+// implementer that continues the same delegation under the same configuration
+// may take it unless it asked for a fresh session; any other round — another
+// delegation, another role, --fresh — takes the slot away. The session found
+// there is returned as stale for the caller to close. After the call the slot
+// is empty: the round that took the session puts it back when it ends.
+func (m *Manager) claim(delegationID, key string, reuse bool) (sid, staleID string, base Usage) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	retained := m.retained
+	m.retained = nil
+	if retained == nil {
+		return "", "", Usage{}
+	}
+	if reuse && retained.delegationID == delegationID && retained.key == key {
+		return retained.sessionID, "", retained.usage
+	}
+	return "", retained.sessionID, Usage{}
+}
+
+// retain keeps an implementer session for the round after this one. It is the
+// only retained session on the machine.
+func (m *Manager) retain(delegationID, sessionID, key string, usage Usage) {
+	m.mu.Lock()
+	earlier := m.retained
+	m.retained = &retainedSession{delegationID: delegationID, sessionID: sessionID, key: key, usage: usage}
+	m.mu.Unlock()
+	if earlier != nil && earlier.sessionID != sessionID {
+		m.closeSession(earlier.sessionID)
+	}
+}
+
+func (m *Manager) dropRetained(sessionID string) {
+	m.mu.Lock()
+	mine := m.retained != nil && m.retained.sessionID == sessionID
+	if mine {
+		m.retained = nil
+	}
+	m.mu.Unlock()
+	if mine {
+		m.closeSession(sessionID)
+	}
+}
+
+func (m *Manager) probed(key string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return key != "" && m.probes[key]
+}
+
+func (m *Manager) markProbed(key string) {
+	if key == "" {
+		return
+	}
+	m.mu.Lock()
+	m.probes[key] = true
+	m.mu.Unlock()
+}
+
+// rememberConfig teaches the record store which values never reach a file:
+// the credentials of every profile in the config — under the names the
+// profile's engine knows — and any other value long enough to be one under a
+// name the engine does not know. A value that was a credential earlier in
+// this bridge run stays closed: a session that was started with it may still
+// have it in what it says.
+func (m *Manager) rememberConfig(cfg *Config) {
+	values := m.opt.Store.HiddenValues()
+	for role, p := range cfg.Profiles {
+		row, _ := cfg.Settings.Role(role)
+		credentials := map[string]bool{}
+		if eng := m.opt.Engines[row.Engine]; eng != nil {
+			for _, name := range eng.CredentialNames() {
+				credentials[name] = true
+			}
+		}
+		for name, value := range p.Env {
+			switch {
+			case value == "":
+			case credentials[name]:
+				values = append(values, value)
+			case strings.HasSuffix(name, "_MODEL"):
+			case utf8.RuneCountInString(value) >= secretRunes:
+				values = append(values, value)
+			}
+		}
+	}
+	m.opt.Store.SetRedactor(NewRedactor(values))
+}
+
+// resultOf rebuilds the result a caller gets for a round that is over.
+func (m *Manager) resultOf(run Run) Result {
+	res := Result{
+		DelegationID:            run.DelegationID,
+		Run:                     run.Number,
+		Role:                    run.Role,
+		Status:                  run.Status,
+		AuthKind:                run.AuthKind,
+		Session:                 run.Session,
+		FinalMessage:            run.FinalMessage,
+		FinalMessageTruncated:   utf8.RuneCountInString(run.FinalMessage) < run.FinalMessageLen,
+		FilesChanged:            orEmptyList(run.FilesChanged),
+		FilesChangedCount:       atLeast(run.FilesChangedCount, len(run.FilesChanged)),
+		FilesChangedTruncated:   run.FilesChangedTruncated,
+		CommandsDenied:          orEmptyDenied(run.CommandsDenied),
+		CommandsDeniedCount:     atLeast(run.CommandsDeniedCount, len(run.CommandsDenied)),
+		CommandsDeniedTruncated: run.CommandsDeniedCount > len(run.CommandsDenied),
+		Usage:                   run.Usage,
+		Verdict:                 run.Verdict,
+		Reason:                  run.Reason,
+		Record:                  m.opt.Store.RunPath(run.DelegationID, run.Number, run.Role),
+		ElapsedMs:               run.ElapsedMs,
+	}
+	if run.Model != "" {
+		model := run.Model
+		res.Model = &model
+	}
+	return res
+}
+
+// fitResult keeps a result within MaxResultBytes. The final answer goes first,
+// then the ends of the two lists, then the reason; whatever was cut is
+// marked.
+func fitResult(res Result) Result {
+	size := func() int {
+		blob, err := json.Marshal(res)
+		if err != nil {
+			return 0
+		}
+		return len(blob)
+	}
+	if size() <= MaxResultBytes {
+		return res
+	}
+	// halve cuts a text to a half and marks it; a text too short to get any
+	// smaller is dropped, so that a result which cannot fit still ends.
+	halve := func(text string) string {
+		n := utf8.RuneCountInString(text)
+		if n <= 2*utf8.RuneCountInString(TruncatedMark) {
+			return ""
+		}
+		return Cut(text, n/2)
+	}
+	for size() > MaxResultBytes && res.FinalMessage != "" {
+		res.FinalMessage = halve(res.FinalMessage)
+		res.FinalMessageTruncated = true
+	}
+	trim := func() {
+		if n := len(res.FilesChanged); n > 1 {
+			res.FilesChanged = res.FilesChanged[:n-1]
+			res.FilesChangedTruncated = true
+		} else if n := len(res.CommandsDenied); n > 1 {
+			res.CommandsDenied = res.CommandsDenied[:n-1]
+			res.CommandsDeniedTruncated = true
+		}
+	}
+	for size() > MaxResultBytes && (len(res.FilesChanged) > 1 || len(res.CommandsDenied) > 1) {
+		trim()
+	}
+	for size() > MaxResultBytes && res.Reason != "" {
+		res.Reason = halve(res.Reason)
+	}
+	return res
+}
+
+// job is one round: what it was asked, what it shows while it runs, and how
+// it ends.
+type job struct {
+	m      *Manager
+	req    Request
+	number int
+	hub    *hub
+	// done is closed when the round is over.
+	done chan struct{}
+	// cancel is closed by askCancel, once.
+	cancel chan struct{}
+	once   sync.Once
+	// wake tells the round's goroutine that a message or a change arrived.
+	wake chan struct{}
+
+	mu       sync.Mutex
+	queued   bool
+	finished bool
+	why      string
+	inbox    []inboxItem
+	seen     liveView
+	result   Result
+}
+
+type inboxItem struct {
+	sid string
+	msg protocol.Message
+}
+
+// liveView is what a snapshot shows of a running round. The round's goroutine
+// writes it; a snapshot reads a copy.
+type liveView struct {
+	status   string
+	started  time.Time
+	limitMs  int64
+	recent   []string
+	lastText string
+	denied   []DeniedCommand
+}
+
+func newJob(m *Manager, req Request, number int) *job {
+	return &job{
+		m:      m,
+		req:    req,
+		number: number,
+		hub:    newHub(),
+		done:   make(chan struct{}),
+		cancel: make(chan struct{}),
+		wake:   make(chan struct{}, 1),
+		queued: true,
+		seen: liveView{
+			status: StatusQueued,
+			recent: []string{},
+			denied: []DeniedCommand{},
+		},
+	}
+}
+
+// row is the round's record. started and limit are what the caller knows.
+func (j *job) row(status, reason string) Run {
+	run := Run{
+		DelegationID:         j.req.DelegationID,
+		Number:               j.number,
+		Role:                 j.req.Role,
+		Status:               status,
+		RequestID:            j.req.RequestID,
+		Reason:               reason,
+		AuthKind:             nil,
+		FilesChanged:         []string{},
+		FilesChangedAbsolute: []string{},
+		CommandsDenied:       []DeniedCommand{},
+	}
+	switch status {
+	case StatusQueued, StatusRunning:
+	default:
+		now := time.Now()
+		run.Finished = true
+		run.EndedAt = &now
+	}
+	return run
+}
+
+func (j *job) push(sid string, msg protocol.Message) {
+	j.mu.Lock()
+	if j.finished {
+		j.mu.Unlock()
+		return
+	}
+	if len(j.inbox) >= inboxLimit && !j.makeRoom(msg) {
+		j.mu.Unlock()
+		return
+	}
+	j.inbox = append(j.inbox, inboxItem{sid: sid, msg: msg})
+	j.mu.Unlock()
+	select {
+	case j.wake <- struct{}{}:
+	default:
+	}
+}
+
+// canGiveWay says whether a message is something the model said or did, as
+// opposed to what decides the round: a status, an error, a permission
+// request, an answer to something the round sent.
+func canGiveWay(msg protocol.Message) bool {
+	switch msg.Type {
+	case protocol.MessageTypeContent, protocol.MessageTypeThought, protocol.MessageTypeToolCall, protocol.MessageTypeUsage:
+		return true
+	}
+	return false
+}
+
+// makeRoom frees one place in a full box: the oldest thing the model said or
+// did goes first, so that what decides the round always gets in. It returns
+// false when the only way to make room is to drop the message itself. The
+// caller holds the lock.
+func (j *job) makeRoom(msg protocol.Message) bool {
+	for i, item := range j.inbox {
+		if canGiveWay(item.msg) {
+			j.inbox = append(j.inbox[:i], j.inbox[i+1:]...)
+			return true
+		}
+	}
+	if canGiveWay(msg) {
+		return false
+	}
+	j.inbox = append(j.inbox[:0], j.inbox[1:]...)
+	return true
+}
+
+func (j *job) view() liveView {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	out := j.seen
+	out.recent = append([]string(nil), j.seen.recent...)
+	out.denied = append([]DeniedCommand(nil), j.seen.denied...)
+	return out
+}
+
+// show replaces what a snapshot sees of the running round.
+func (j *job) show(update func(v *liveView)) {
+	j.mu.Lock()
+	update(&j.seen)
+	j.mu.Unlock()
+}
+
+func (j *job) isFinished() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.finished
+}
+
+func (j *job) askCancel(reason string) {
+	j.mu.Lock()
+	if j.why == "" {
+		j.why = reason
+	}
+	j.mu.Unlock()
+	j.once.Do(func() { close(j.cancel) })
+}
+
+// whyCancel is the reason the round was asked to stop.
+func (j *job) whyCancel() string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.why
+}
+
+func (j *job) finish(res Result) {
+	j.mu.Lock()
+	if j.finished {
+		j.mu.Unlock()
+		return
+	}
+	j.finished = true
+	j.result = res
+	j.inbox = nil
+	j.mu.Unlock()
+	j.hub.close()
+	close(j.done)
+}
+
+// hub hands the lines of a round to whoever watches, live or late.
+type hub struct {
+	mu    sync.Mutex
+	open  bool
+	lines []Event
+	subs  map[chan Event]struct{}
+}
+
+func newHub() *hub {
+	return &hub{open: true, subs: map[chan Event]struct{}{}}
+}
+
+func (h *hub) publish(ev Event) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.open {
+		return
+	}
+	h.lines = append(h.lines, ev)
+	if len(h.lines) > keptLines {
+		h.lines = h.lines[len(h.lines)-keptLines:]
+	}
+	for ch := range h.subs {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+}
+
+func (h *hub) watch() (<-chan Event, func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ch := make(chan Event, len(h.lines)+watchSlack)
+	for _, ev := range h.lines {
+		ch <- ev
+	}
+	if h.open {
+		h.subs[ch] = struct{}{}
+	} else {
+		close(ch)
+	}
+	// release ends the watching; running it twice, or after the round is
+	// over, does nothing.
+	release := func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if _, watching := h.subs[ch]; watching {
+			delete(h.subs, ch)
+			close(ch)
+		}
+	}
+	return ch, release
+}
+
+func (h *hub) close() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.open = false
+	h.lines = nil
+	for ch := range h.subs {
+		close(ch)
+	}
+	h.subs = map[chan Event]struct{}{}
+}

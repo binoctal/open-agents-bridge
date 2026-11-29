@@ -10,10 +10,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/binoctal/open-agents-bridge/internal/config"
+	"github.com/binoctal/open-agents-bridge/internal/delegation"
 	"github.com/gorilla/websocket"
 )
 
@@ -41,6 +43,18 @@ type sinkEvent struct {
 	Channel string // "ws" | "callback"
 	Type    string
 	Payload json.RawMessage
+	// Raw is the frame exactly as it arrived: the whole WS message for the
+	// ws channel, the request body for the callback channel. A leak can sit
+	// in a field no assertion decodes, so the delegation tests search this.
+	Raw json.RawMessage
+}
+
+// httpRecord is one HTTP request the bridge sent to the sink: its method,
+// its path with the query, and its body.
+type httpRecord struct {
+	Method string
+	Path   string
+	Body   string
 }
 
 // replaySink records everything the bridge sends: WS messages from the
@@ -56,7 +70,23 @@ type replaySink struct {
 	wsConn  *websocket.Conn
 	writeMu sync.Mutex // serializes server-side WS writes
 	wsReady chan struct{}
+
+	// httpLog is every HTTP request outside the WS route. It is kept apart
+	// from events: the replay golden tests compare event sequences and must
+	// not see the bridge's own background traffic.
+	httpLog []httpRecord
+	// delegationConfig is what /api/bridge/delegation-config answers.
+	delegationConfig []byte
+	// refuseUpgrades makes the WS route answer 503 while set: the cloud is
+	// down and the bridge cannot get its uplink back.
+	refuseUpgrades atomic.Bool
+	refused        atomic.Int32
+	upgrades       atomic.Int32
+	wsReadyOnce    sync.Once
 }
+
+// maxSinkBody bounds what the sink reads from one HTTP request.
+const maxSinkBody = 1 << 20
 
 func newReplaySink(t *testing.T) *replaySink {
 	t.Helper()
@@ -73,6 +103,11 @@ func newReplaySink(t *testing.T) *replaySink {
 	// params. The sink accepts any dial — the replay suite tests the bridge
 	// side of the link, not the server's auth.
 	mux.HandleFunc("/ws/", func(w http.ResponseWriter, r *http.Request) {
+		if s.refuseUpgrades.Load() {
+			s.refused.Add(1)
+			http.Error(w, "cloud is down", http.StatusServiceUnavailable)
+			return
+		}
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
 			return
@@ -85,16 +120,18 @@ func newReplaySink(t *testing.T) *replaySink {
 		}
 		s.wsConn = conn
 		s.mu.Unlock()
-		close(s.wsReady)
+		s.upgrades.Add(1)
+		s.wsReadyOnce.Do(func() { close(s.wsReady) })
 		s.readWS(conn)
 	})
 	// The orchestrator callback route (workflows/callback.go posts here).
 	mux.HandleFunc("/api/missions/internal/orchestrator/event", func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxSinkBody))
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		s.logHTTP(r, body)
 		var ev struct {
 			Type    string          `json:"type"`
 			Payload json.RawMessage `json:"payload"`
@@ -103,13 +140,30 @@ func newReplaySink(t *testing.T) *replaySink {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		s.record(sinkChannelCallback, ev.Type, ev.Payload)
+		s.record(sinkChannelCallback, ev.Type, ev.Payload, body)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	// The delegation config pull. The route exists so the pull is answered
+	// like the real cloud would (200 + config JSON); the delegation tests
+	// decide what it holds.
+	mux.HandleFunc(delegation.ConfigPath, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(io.LimitReader(r.Body, maxSinkBody))
+		s.logHTTP(r, body)
+		s.mu.Lock()
+		cfg := s.delegationConfig
+		s.mu.Unlock()
+		if len(cfg) == 0 {
+			cfg = []byte(`{}`)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(cfg)
 	})
 	// Everything else (rule-sync GETs and friends) gets an empty 200 so the
 	// startup syncs succeed and their retries never add noise.
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(io.LimitReader(r.Body, maxSinkBody))
+		s.logHTTP(r, body)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{}`))
 	})
@@ -142,11 +196,23 @@ func (s *replaySink) readWS(conn *websocket.Conn) {
 		if err := json.Unmarshal(data, &msg); err != nil || msg.Type == "" {
 			continue
 		}
-		s.record(sinkChannelWS, msg.Type, msg.Payload)
+		s.record(sinkChannelWS, msg.Type, msg.Payload, data)
 	}
 }
 
-func (s *replaySink) record(channel, typ string, payload json.RawMessage) {
+// logHTTP records one HTTP request of the bridge, body included: a report
+// cannot hide in a body no assertion looks at.
+func (s *replaySink) logHTTP(r *http.Request, body []byte) {
+	s.mu.Lock()
+	s.httpLog = append(s.httpLog, httpRecord{
+		Method: r.Method,
+		Path:   r.URL.RequestURI(),
+		Body:   string(body),
+	})
+	s.mu.Unlock()
+}
+
+func (s *replaySink) record(channel, typ string, payload, raw json.RawMessage) {
 	s.mu.Lock()
 	// Payloads of live-decoded maps carry no raw bytes — remarshal for a
 	// stable comparison basis.
@@ -158,6 +224,7 @@ func (s *replaySink) record(channel, typ string, payload json.RawMessage) {
 		Channel: channel,
 		Type:    typ,
 		Payload: payload,
+		Raw:     raw,
 	})
 	close(s.notify)
 	s.notify = make(chan struct{})
@@ -236,10 +303,10 @@ func (s *replaySink) sendPermissionResponse(id interface{}, optionID string, app
 	msg := Message{
 		Type: "permission:response",
 		Payload: map[string]interface{}{
-			"id":       id,
+			"id":        id,
 			"machineId": "machine-replay",
-			"approved": approved,
-			"optionId": optionID,
+			"approved":  approved,
+			"optionId":  optionID,
 		},
 		Timestamp: time.Now().UnixMilli(),
 	}
@@ -340,6 +407,93 @@ func minDuration(a, b time.Duration) time.Duration {
 	return b
 }
 
+// --- add-local-delegation ---------------------------------------------------
+//
+// The delegation tests need four things the replay suite did not: the WS cut
+// from the cloud side, the reconnect held, every HTTP request, and a way to
+// send a message the suite has no typed sender for.
+
+// dropWS cuts the WebSocket from the cloud side, as a network outage would.
+// The next dial of the bridge is accepted again.
+func (s *replaySink) dropWS() {
+	s.mu.Lock()
+	conn := s.wsConn
+	s.wsConn = nil
+	s.mu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
+	}
+}
+
+// refuseReconnects makes the WS route answer 503 while on.
+func (s *replaySink) refuseReconnects(on bool) { s.refuseUpgrades.Store(on) }
+
+func (s *replaySink) setDelegationConfig(body []byte) {
+	s.mu.Lock()
+	s.delegationConfig = body
+	s.mu.Unlock()
+}
+
+// mark returns watermarks over the event sequence and the HTTP log.
+func (s *replaySink) mark() (events, http int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.events), len(s.httpLog)
+}
+
+func (s *replaySink) httpSnapshot() []httpRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]httpRecord, len(s.httpLog))
+	copy(out, s.httpLog)
+	return out
+}
+
+// waitUpgrades blocks until the sink has accepted n dials of the bridge.
+func (s *replaySink) waitUpgrades(t *testing.T, n int32) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for s.upgrades.Load() < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("the bridge dialed the sink %d times, expected at least %d",
+				s.upgrades.Load(), n)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// waitRefused blocks until the sink has turned at least n dials away.
+func (s *replaySink) waitRefused(t *testing.T, n int32) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for s.refused.Load() < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("the sink turned %d dials away, expected at least %d", s.refused.Load(), n)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// send delivers one message from the cloud side over the WS.
+func (s *replaySink) send(t *testing.T, typ string, payload any) {
+	t.Helper()
+	data, err := json.Marshal(Message{Type: typ, Payload: payload, Timestamp: time.Now().UnixMilli()})
+	if err != nil {
+		t.Fatalf("marshal %s: %v", typ, err)
+	}
+	s.mu.Lock()
+	conn := s.wsConn
+	s.mu.Unlock()
+	if conn == nil {
+		t.Fatalf("send %s: the bridge WS is not connected", typ)
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
+		t.Fatalf("write %s: %v", typ, err)
+	}
+}
+
 // payloadString digs a nested string field out of a JSON payload.
 func payloadString(t *testing.T, ev sinkEvent, fields ...string) string {
 	t.Helper()
@@ -394,6 +548,14 @@ func payloadInt(t *testing.T, ev sinkEvent, fields ...string) int {
 // size. The bridge is torn down via Stop() in t.Cleanup.
 func startReplayBridge(t *testing.T, sink *replaySink, scriptPath string, maxConcurrent int) *Bridge {
 	t.Helper()
+	return startReplayBridgeWith(t, sink, scriptPath, maxConcurrent, nil)
+}
+
+// startReplayBridgeWith is startReplayBridge with one step more: prepare
+// runs once HOME is isolated and before the bridge is built, with the path
+// of the isolated home.
+func startReplayBridgeWith(t *testing.T, sink *replaySink, scriptPath string, maxConcurrent int, prepare func(home string)) *Bridge {
+	t.Helper()
 
 	// HOME isolation keeps the session store and config dir out of the real
 	// home; the socket dir keeps the permission unix socket collision-free.
@@ -403,12 +565,21 @@ func startReplayBridge(t *testing.T, sink *replaySink, scriptPath string, maxCon
 	t.Setenv("OA_REPLAY_SHIM", os.Args[0])
 	t.Setenv("OA_REPLAY_SHIM_ARGS", "-test.run=TestReplayAgentHelper")
 	t.Setenv("OA_REPLAY_SCRIPT", scriptPath)
+	// The bridge provisions the pinned ACP agent in the background when it
+	// starts. In a home of the test's own it would find nothing installed and
+	// run a real npm install — against the registry, and outliving the test
+	// when the bridge is torn down first. What the installer looks for is
+	// written here, so it has nothing to do.
+	satisfyClaudeAgentInstall(t, home)
+	if prepare != nil {
+		prepare(home)
+	}
 
 	cfg := &config.Config{
-		UserID:      "user-replay",
+		UserID:       "user-replay",
 		MachineID:    "machine-replay",
 		MachineToken: "token-replay",
-		ServerURL:   sink.url,
+		ServerURL:    sink.url,
 		// No E2EE keys: uplink stays plaintext, which is what the sink parses.
 	}
 

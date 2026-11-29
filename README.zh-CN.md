@@ -11,8 +11,9 @@
 - 端到端加密
 - 权限请求转发
 - 多会话管理
-- **多设备支持** — 一台机器可运行多个 bridge 实例
+- **多电脑支持** — 一台电脑可运行多个 bridge 实例
 - **I/O 日志** — 记录用户输入和 AI 响应用于调试和审计
+- **委托** — 本机的 Claude Code 会话把活交给别的模型；配置来自云端，工作留在本机
 - 跨平台：Windows、Linux、macOS
 
 ## 安装
@@ -35,33 +36,33 @@ make install
 
 ## 快速开始
 
-### 配对设备
+### 配对电脑
 
 ```bash
 # 交互式配对
 open-agents-bridge pair
 
-# 指定设备名称
+# 指定电脑名称
 open-agents-bridge pair --name work-pc
 ```
 
 ### 启动 Bridge
 
 ```bash
-# 启动设备
+# 启动电脑
 open-agents-bridge start --machine work-pc
 
 # 指定日志级别
 open-agents-bridge start --machine work-pc --log-level debug
 ```
 
-### 管理设备
+### 管理电脑
 
 ```bash
-# 列出所有设备
+# 列出所有电脑
 open-agents-bridge machines
 
-# 查看设备详情
+# 查看电脑详情
 open-agents-bridge machine work-pc
 ```
 
@@ -74,6 +75,59 @@ open-agents-bridge service stop      # 停止服务
 open-agents-bridge service uninstall # 卸载服务
 ```
 
+### 委托：把活交给别的模型
+
+`open-agents-bridge delegate …` 让本机的 Claude Code 主会话把任务交给另一个模型——一个执行，其余评审和验收。谁做什么（每个角色的引擎、身份档案和模型）保存在云端；提示词、答复、事件和记录都留在本机：委托会话没有通往云端的连接。
+
+这些命令找的是已经在运行的 bridge，从不代为启动。`start` 和 `send` 要等一轮结束才返回，主会话把它们放在后台运行。
+
+| 命令 | 作用 |
+|------|------|
+| `delegate init [--repo <path>] [--name <name>] [--id <id>]` | 建委托工作区——一个 worktree，在自己的分支 `delegate/<name>-<timestamp>` 上，在里面跑保存的安装命令、装上主会话的 skill——先打印 `delegation_id=<id>`。带 `--id` 时不新建：在该工作区里再跑一次安装命令和 skill。 |
+| `delegate start --id <id> --message <file>` | 开始第一轮：任务交给执行者。 |
+| `delegate send --id <id> --role <role> --message <file>` | 给 `implementer`（执行者）、`reviewer`（评审者）或 `acceptor`（验收者）一个任务。`--fresh` 从新的执行者会话开始，不接着上一个。 |
+| `delegate status [--id <id>]` | 查看一个委托；不带 `--id` 时查看这台电脑现在能不能开始委托。 |
+| `delegate log --id <id> [--run <n>]` | 查看一轮的记录。`--follow` 一直显示到这一轮结束。 |
+| `delegate cancel --id <id>` | 取消正在跑或排队等待的一轮。 |
+| `delegate open [--id <id>] [-- <argument>...]` | 按指挥者的身份和模型启动 Claude Code 主会话；这个进程成为那个会话。可选：手动启动也一样，其余命令的行为不变。 |
+
+任务从一个文件读，文件写 `-` 时从标准输入读。每条命令都接受 `-d/--machine`：由哪台电脑的 bridge 来跑（默认取 `OPEN_AGENTS_MACHINE`；云端会话的容器里取会话环境里的电脑编号）。`start` 和 `send` 另有 `--keep-running`：这条命令先退出时，让这一轮跑到结束。
+
+**输出约定。** 进度走标准错误，一个事件一行。结果是一行 JSON：标准输出的最后一行，命令被拒时也一样。里面的文字和事件行一样是中文：
+
+```
+委托 dl-a1b2c3  第 1 轮  执行者 glm-5.4    时限 45 分钟
+00:03 探活    执行者 glm-5.4   通过
+00:05 读      src/app.ts
+00:41 改      src/app.ts
+01:02 跑      npm test   通过
+01:40 执行者   解析器不再越过缓冲区末尾读取…
+45:00 原因    到了 45 分钟 的时限，这一轮被停下；已经改动的文件留在工作区
+第 1 轮结束：超时，用时 45 分 0 秒
+```
+
+一行是已用时间加一个类型：`读` 读取，`改` 修改，`跑` 命令，`被拒` 被本机策略拒绝的请求，`探活` 某类角色首次使用时的检查，`原因` 这一轮为何这样结束（没有完成时才有），角色名（`执行者` / `评审者` / `验收者`）是答复一段的首行。静默两分钟后重复最后一行：`仍在进行，最近：…`。
+
+一轮的结果带 `delegationId`、`run`、`role`、`status`、`model`、`authKind`（会话自己报的身份）、`session`（`fresh` 或 `continued`）、`finalMessage` 与 `finalMessageTruncated`、`filesChanged`（相对工作区，最多 200 条）与 `filesChangedCount`、`filesChangedTruncated`、`commandsDenied`（`command`、`reason`）与 `commandsDeniedCount`、`commandsDeniedTruncated`、`usage`、`verdict`（`PASS`、`FAIL` 或 `unknown`，仅验收轮次）、`reason`（没有完成时：怎么结束的）、`record`（这一轮的记录文件）和 `elapsedMs`。状态取值：`queued`、`running`、`completed`、`refused`、`failed`、`cancelled`、`timed_out`、`stalled`、`interrupted`。
+
+`delegate status --id <id>` 打印一份快照：`delegationId`、`workspace`、`branch`、`recordDir`、`current`（`run`、`role`、`status`、`elapsedMs`、`limitMs`；没有轮次在跑时为 `null`）、`recentEvents`（最近十行）、`filesChanged` 与 `filesChangedCount`、`filesChangedTruncated`、`commandsDenied`、`lastAssistantText`、`rounds`（`run`、`role`、`status`、`elapsedMs`、`verdict`、`filesChangedCount`、`deniedCount`）。不带 `--id` 时打印一份就绪检查：`ready`、`checks`（`bridge`、`cloud`、`config`、`processEnv`、`managedConfig`、`toolchain`）、`problems`（`check`、`message`、`hint`）、`notices`、`commander`、每个角色的 `models`、`delegations` 和 `next`。
+
+**退出码。**
+
+| 码 | 含义 |
+|----|------|
+| 0 | 这一轮完成（其余命令：做到了要做的事） |
+| 1 | 这一轮以别的方式结束，或命令被拒 |
+| 2 | 命令行写错了 |
+| 3 | bridge 没有在运行，或版本不一致 |
+
+**已知取舍。**
+
+- 一个 bridge 同一时刻只跑一轮；最多八轮排队等待。
+- 装进工作区的 skill 靠仓库共享的 `info/exclude` 里的一条规则不进 `git status`。worktree 共用这个文件，所以这条规则对主检出同样生效。规则前有一行注释说明是谁加的；这个文件只追加。
+- 某类角色的会话启动前，引擎自己的设置若能让它绕过本机策略，bridge 拒绝这一轮：bridge 私有 `settings.json` 里的 `permissions` 或 `hooks` 项、其 `.claude.json` 里工作区的信任记录、工作区 `.claude/settings.local.json` 里的这些项、工作区已提交的 `.claude/settings.json` 里的 `hooks.PreToolUse`。会话存活期间同一检查每 500 毫秒跑一次，有变化就停下这一轮。这是守卫，不是沙箱。
+- 委托会话起的进程在会话结束时被结束。bridge 自己起的跑在独立的进程组里；引擎自己起的靠环境里的 `OPEN_AGENTS_SESSION_MARK` 找到。只在 Linux 上生效；去掉这个变量的进程找不到，bridge 被 SIGKILL 时什么也不清。
+
 ## 配置文件
 
 配置文件存储在 `~/.open-agents-bridge/`：
@@ -81,11 +135,14 @@ open-agents-bridge service uninstall # 卸载服务
 ```
 ~/.open-agents-bridge/
 ├── config.json           # 全局配置
-├── machines/              # 设备配置
+├── machines/              # 电脑配置
 │   ├── work-pc.json
 │   └── laptop.json
 ├── logs/                 # 日志文件
-└── sessions/             # 会话数据
+├── sessions/             # 会话数据
+├── local/                # 运行中的 bridge 的套接字（delegate 命令）
+├── delegations/          # 委托记录；不发往任何地方
+└── worktrees/            # 委托工作区
 ```
 
 ### 全局配置示例

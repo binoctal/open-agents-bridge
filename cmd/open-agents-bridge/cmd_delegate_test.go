@@ -1,0 +1,793 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/binoctal/open-agents-bridge/internal/config"
+	"github.com/binoctal/open-agents-bridge/internal/delegation"
+	"github.com/binoctal/open-agents-bridge/internal/delegation/claudecode"
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+)
+
+// `open-agents-bridge delegate …` as the main session runs it. Task 6.3: the
+// seven commands of design D7, the flags they take and the ones they do not,
+// the exit codes, and that no command ever starts a bridge.
+
+const (
+	testMachineName = "work"
+	testMachineID   = "m1"
+	testDelegation  = "dl-a1b2c3"
+)
+
+// executed is a main session `delegate open` wanted to start.
+type executed struct {
+	program string
+	args    []string
+	env     []string
+}
+
+// cli is the command line of the program under a test: a home of its own with
+// one paired machine, what the commands printed, and the command line they ran
+// on — wired as the program wires it, writing to buffers.
+type cli struct {
+	home  string
+	out   bytes.Buffer
+	errs  bytes.Buffer
+	stdin *strings.Reader
+	// dials are the sockets the commands tried to reach.
+	dials []string
+	// dial is how they tried; exec is what `delegate open` did instead of
+	// replacing this process.
+	dial func(path string) (net.Conn, error)
+	exec *executed
+}
+
+// newCLI puts the command line of the program in a home of its own.
+func newCLI(t *testing.T) *cli {
+	t.Helper()
+	// A short home of its own: nothing of the user's bridge configuration is
+	// read, and the socket path stays within what the system accepts.
+	home, err := os.MkdirTemp("", "oadl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("OPEN_AGENTS_MACHINE", "")
+	t.Setenv("SESSION_TOKEN", "")
+	if err := config.SaveMachine(testMachineName, &config.Config{MachineID: testMachineID}); err != nil {
+		t.Fatal(err)
+	}
+	c := &cli{home: home, stdin: strings.NewReader(""), dial: dialDelegate}
+	previous, previousCmd := newDelegateClient, delegateCmd
+	newDelegateClient = func() *delegation.Client {
+		client := previous()
+		client.Out, client.Err, client.Stdin = &c.out, &c.errs, c.stdin
+		// The environment of a test process is nobody's business: the commands
+		// get one that is clean.
+		client.Env = []string{"PATH=/bin", "HOME=" + home, "LANG=C"}
+		client.Dial = func(path string) (net.Conn, error) {
+			c.dials = append(c.dials, path)
+			return c.dial(path)
+		}
+		client.Exec = func(program string, args, env []string) error {
+			c.exec = &executed{program: program, args: args, env: env}
+			return nil
+		}
+		return client
+	}
+	// A fresh command tree: the flags of a command keep the value of an
+	// earlier run in a process that runs more than one.
+	rootCmd.RemoveCommand(previousCmd)
+	delegateCmd = newDelegateCmd()
+	rootCmd.AddCommand(delegateCmd)
+	rootCmd.SetOut(&c.out)
+	rootCmd.SetErr(&c.errs)
+	t.Cleanup(func() {
+		newDelegateClient = previous
+		rootCmd.RemoveCommand(delegateCmd)
+		delegateCmd = previousCmd
+		rootCmd.AddCommand(previousCmd)
+		rootCmd.SetArgs(nil)
+		rootCmd.SetOut(nil)
+		rootCmd.SetErr(nil)
+		if err := os.RemoveAll(home); err != nil {
+			t.Error(err)
+		}
+	})
+	return c
+}
+
+// run performs one command line and answers the code the process ends with.
+func (c *cli) run(t *testing.T, args ...string) int {
+	t.Helper()
+	c.out.Reset()
+	c.errs.Reset()
+	rootCmd.SetArgs(args)
+	return run()
+}
+
+// lines splits what a command printed on the standard output.
+func (c *cli) lines(t *testing.T) []string {
+	t.Helper()
+	text := strings.TrimSuffix(c.out.String(), "\n")
+	if text == "" {
+		return nil
+	}
+	return strings.Split(text, "\n")
+}
+
+// last decodes the last line of the standard output, the result of the command.
+func (c *cli) last(t *testing.T, v any) {
+	t.Helper()
+	lines := c.lines(t)
+	if len(lines) == 0 {
+		t.Fatal("nothing on the standard output")
+	}
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), v); err != nil {
+		t.Fatalf("the last line is not JSON: %s", lines[len(lines)-1])
+	}
+}
+
+// socket is where the bridge of the paired machine would listen.
+func (c *cli) socket() string {
+	return delegation.SocketPath(config.ConfigDir(), testMachineID)
+}
+
+// delegateCommands are the seven commands, in the order of the help.
+func delegateCommands(t *testing.T) []*cobra.Command {
+	t.Helper()
+	var cmds []*cobra.Command
+	for _, cmd := range delegateCmd.Commands() {
+		cmds = append(cmds, cmd)
+	}
+	sort.Slice(cmds, func(i, j int) bool { return cmds[i].Name() < cmds[j].Name() })
+	return cmds
+}
+
+// flagNames are all the flags a command takes, its own and the inherited.
+func flagNames(cmd *cobra.Command) []string {
+	var names []string
+	take := func(flags *pflag.FlagSet) {
+		flags.VisitAll(func(flag *pflag.Flag) { names = append(names, flag.Name) })
+	}
+	take(cmd.NonInheritedFlags())
+	take(cmd.InheritedFlags())
+	sort.Strings(names)
+	return names
+}
+
+// The help lists the seven commands, and nothing else to run.
+//
+// Spec scenario 「`delegate --help` 列出七条子命令」.
+func TestDelegateHelpListsItsSevenCommands(t *testing.T) {
+	c := newCLI(t)
+	if code := c.run(t, "delegate", "--help"); code != 0 {
+		t.Fatalf("exit code %d, errors:\n%s", code, c.errs.String())
+	}
+	var listed []string
+	inList := false
+	for _, line := range c.lines(t) {
+		if strings.HasPrefix(line, "Available Commands:") {
+			inList = true
+			continue
+		}
+		// The list ends at its first line that is not an entry.
+		if !inList {
+			continue
+		}
+		if !strings.HasPrefix(line, "  ") {
+			break
+		}
+		if fields := strings.Fields(line); len(fields) > 0 {
+			listed = append(listed, fields[0])
+		}
+	}
+	want := []string{"cancel", "init", "log", "open", "send", "start", "status"}
+	if strings.Join(listed, " ") != strings.Join(want, " ") {
+		t.Fatalf("the help lists %q, not %q:\n%s", listed, want, c.out.String())
+	}
+	// The program lists `delegate` among its commands.
+	if code := c.run(t, "--help"); code != 0 {
+		t.Fatalf("exit code %d", code)
+	}
+	if !strings.Contains(c.out.String(), "  delegate ") {
+		t.Errorf("the program's help does not list delegate:\n%s", c.out.String())
+	}
+	// Alone, the command shows the same help.
+	if code := c.run(t, "delegate"); code != 0 || !strings.Contains(c.out.String(), "Available Commands:") {
+		t.Fatalf("alone: exit code %d, output:\n%s", code, c.out.String())
+	}
+}
+
+// Each command takes the flags of design D7 and no others: nothing names an
+// identity, a model, an engine or a permission (design D22).
+//
+// Spec scenario 「`send --help` 里没有档案或模型参数」.
+func TestDelegateCommandsTakeOnlyTheirOwnFlags(t *testing.T) {
+	c := newCLI(t)
+	want := map[string][]string{
+		"cancel": {"help", "id", "machine"},
+		"init":   {"help", "id", "machine", "name", "repo"},
+		"log":    {"follow", "help", "id", "machine", "run"},
+		"open":   {"help", "id", "machine"},
+		"send":   {"fresh", "help", "id", "keep-running", "machine", "message", "role"},
+		"start":  {"help", "id", "keep-running", "machine", "message"},
+		"status": {"help", "id", "machine"},
+	}
+	commands := delegateCommands(t)
+	if len(commands) != len(want) {
+		t.Fatalf("%d commands, not %d", len(commands), len(want))
+	}
+	for _, cmd := range commands {
+		// Every command takes --help; the library adds it when the command runs.
+		cmd.InitDefaultHelpFlag()
+		if got := flagNames(cmd); strings.Join(got, " ") != strings.Join(want[cmd.Name()], " ") {
+			t.Errorf("%s takes the flags %q, not %q", cmd.Name(), got, want[cmd.Name()])
+		}
+	}
+	if code := c.run(t, "delegate", "send", "--help"); code != 0 {
+		t.Fatalf("exit code %d", code)
+	}
+	_, flags, _ := strings.Cut(c.out.String(), "Flags:")
+	for _, word := range []string{"profile", "model", "engine", "identity", "permission"} {
+		if strings.Contains(strings.ToLower(flags), word) {
+			t.Errorf("the flags of send mention %q:\n%s", word, flags)
+		}
+	}
+}
+
+// A bridge that is not running ends the command with 3, says so, and is not
+// started by the command.
+//
+// Spec: the commands never start a bridge (it is started by the user alone).
+func TestDelegateEndsWithThreeWhenNoBridgeIsRunning(t *testing.T) {
+	c := newCLI(t)
+	t.Setenv("OPEN_AGENTS_MACHINE", testMachineName)
+	before := daemons(t)
+	code := c.run(t, "delegate", "status")
+	if code != delegation.ExitNoBridge {
+		t.Fatalf("exit code %d, output:\n%s%s", code, c.out.String(), c.errs.String())
+	}
+	var failure delegation.Failure
+	c.last(t, &failure)
+	path := c.socket()
+	if failure.Command != "status" || failure.Status != "failed" || !strings.Contains(failure.Reason, "bridge 没有在运行") || !strings.Contains(failure.Reason, path) {
+		t.Errorf("the result does not say the bridge is not running at %s: %+v", path, failure)
+	}
+	if !strings.Contains(c.errs.String(), "Error: bridge 没有在运行") || !strings.Contains(c.errs.String(), "委托命令不会代为启动 bridge") {
+		t.Errorf("the reason is not on the standard error:\n%s", c.errs.String())
+	}
+	if strings.Contains(c.errs.String(), "Usage:") {
+		t.Errorf("a bridge that is not running is not a wrong command line:\n%s", c.errs.String())
+	}
+	// It tried the bridge of the machine -d names, and made nothing.
+	if strings.Join(c.dials, " ") != path {
+		t.Errorf("dialled %q, not %s", c.dials, path)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("the command left something at the socket path: %v", err)
+	}
+	if got := daemons(t); got != before {
+		t.Errorf("%d bridge daemons before the command, %d after", before, got)
+	}
+	// A command that starts a round ends the same way, result line and all.
+	c.stdin = strings.NewReader("把接口改一下")
+	code = c.run(t, "delegate", "start", "-d", testMachineName, "--id", testDelegation, "--message", "-")
+	if code != delegation.ExitNoBridge || len(c.dials) != 2 {
+		t.Fatalf("start: exit code %d, dialled %q", code, c.dials)
+	}
+	lines := c.lines(t)
+	if len(lines) != 2 || lines[0] != "delegation_id="+testDelegation {
+		t.Fatalf("start printed %q", lines)
+	}
+	var result delegation.Result
+	if err := json.Unmarshal([]byte(lines[1]), &result); err != nil {
+		t.Fatalf("the last line is not a result: %s", lines[1])
+	}
+	if result.Status != delegation.StatusRefused || result.Role != delegation.RoleImplementer || !strings.Contains(result.Reason, "bridge 没有在运行") {
+		t.Errorf("the result is not the refusal of a round: %s", lines[1])
+	}
+	if got := daemons(t); got != before {
+		t.Errorf("%d bridge daemons before the commands, %d after", before, got)
+	}
+}
+
+// A machine that is not paired is a wrong command line: nothing is dialled.
+func TestDelegateNamesTheMachineItDials(t *testing.T) {
+	c := newCLI(t)
+	code := c.run(t, "delegate", "status", "-d", "elsewhere")
+	if code != delegation.ExitUsage || len(c.dials) != 0 {
+		t.Fatalf("exit code %d, dialled %q", code, c.dials)
+	}
+	var failure delegation.Failure
+	c.last(t, &failure)
+	if failure.Reason != "machine 'elsewhere' is not paired. Run 'open-agents-bridge machines' to see the paired ones" {
+		t.Errorf("reason %q", failure.Reason)
+	}
+	if !strings.Contains(c.errs.String(), "Usage:") {
+		t.Errorf("a wrong command line does not show the usage:\n%s", c.errs.String())
+	}
+}
+
+// What the bridge would refuse is refused before anything is sent, with the
+// words of the bridge, and the line a main session reads.
+func TestDelegateRefusesWhatIsWrongBeforeDialing(t *testing.T) {
+	cases := []struct {
+		name, role, id, task string
+		fresh                bool
+		reason               string
+	}{
+		{name: "a role that is not a role", role: "boss", id: testDelegation, task: "做点什么",
+			reason: "「boss」不是可以委托的角色"},
+		{name: "an id that is not an id", role: "reviewer", id: "not-an-id", task: "评审一下",
+			reason: "委托编号"},
+		{name: "a task that is empty", role: "reviewer", id: testDelegation, task: " \n\t\n",
+			reason: "任务内容"},
+		{name: "a fresh session for a reviewer", role: "reviewer", id: testDelegation, task: "评审一下", fresh: true,
+			reason: "只有执行者可以带 --fresh：评审者和验收者每一轮都用新会话"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCLI(t)
+			c.stdin = strings.NewReader(tc.task)
+			args := []string{"delegate", "send", "--id", tc.id, "--role", tc.role, "--message", "-"}
+			if tc.fresh {
+				args = append(args, "--fresh")
+			}
+			code := c.run(t, args...)
+			if code != delegation.ExitUsage || len(c.dials) != 0 {
+				t.Fatalf("exit code %d, dialled %q, output:\n%s%s", code, c.dials, c.out.String(), c.errs.String())
+			}
+			var result delegation.Result
+			c.last(t, &result)
+			if result.DelegationID != tc.id || result.Role != tc.role || result.Status != delegation.StatusRefused || !strings.Contains(result.Reason, tc.reason) {
+				t.Errorf("the result does not say why: %s", c.lines(t)[0])
+			}
+			if !strings.Contains(c.errs.String(), "Error: "+strings.TrimSpace(result.Reason)) || len(c.lines(t)) != 1 {
+				t.Errorf("the refusal is not said once on each side:\n%s---\n%s", c.out.String(), c.errs.String())
+			}
+		})
+	}
+}
+
+// A command line that is wrong is said with the usage of the command, ends
+// with 2, and reaches no bridge.
+func TestDelegateSaysWhatIsWrongWithTheCommandLine(t *testing.T) {
+	cases := []struct {
+		args   []string
+		reason string
+	}{
+		{args: []string{"delegate", "start", "--message", "-"}, reason: "--id is required: the id printed by delegate init"},
+		{args: []string{"delegate", "start", "--id", testDelegation}, reason: "--message is required: a file, or - for the standard input"},
+		{args: []string{"delegate", "send", "--id", testDelegation, "--message", "-"}, reason: "--role is required: implementer, reviewer or acceptor"},
+		{args: []string{"delegate", "log"}, reason: "--id is required: the id printed by delegate init"},
+		{args: []string{"delegate", "cancel"}, reason: "--id is required: the id printed by delegate init"},
+		{args: []string{"delegate", "send", "--id", testDelegation, "--role", "reviewer", "--model", "big", "--message", "-"}, reason: "unknown flag: --model"},
+		{args: []string{"delegate", "send", "--id", testDelegation, "--role", "reviewer", "--profile", "pc", "--message", "-"}, reason: "unknown flag: --profile"},
+		{args: []string{"delegate", "start", "--id", testDelegation, "--role", "implementer", "--message", "-"}, reason: "unknown flag: --role"},
+		{args: []string{"delegate", "status", "extra"}, reason: "status takes no arguments: extra"},
+		{args: []string{"delegate", "open", "--continue"}, reason: "unknown flag: --continue"},
+		{args: []string{"delegate", "open", "--id", testDelegation, "stay", "--", "--continue"}, reason: "arguments of the main session go after --"},
+		{args: []string{"delegate", "bogus"}, reason: `unknown command "bogus" for "open-agents-bridge delegate"`},
+	}
+	for _, tc := range cases {
+		t.Run(strings.Join(tc.args[1:], " "), func(t *testing.T) {
+			c := newCLI(t)
+			c.stdin = strings.NewReader("做点什么")
+			code := c.run(t, tc.args...)
+			if code != delegation.ExitUsage || len(c.dials) != 0 || c.out.Len() != 0 {
+				t.Fatalf("exit code %d, dialled %q, output:\n%s%s", code, c.dials, c.out.String(), c.errs.String())
+			}
+			if !strings.Contains(c.errs.String(), "Error: "+tc.reason) || !strings.Contains(c.errs.String(), "Usage:") {
+				t.Errorf("the reason %q and the usage are not said:\n%s", tc.reason, c.errs.String())
+			}
+		})
+	}
+}
+
+// fakeBridge listens where the bridge of the paired machine listens, keeps
+// what it is asked, and answers each request with lines of the test's making.
+type fakeBridge struct {
+	mu       sync.Mutex
+	requests []delegation.EntryRequest
+	answer   func(delegation.EntryRequest) []string
+}
+
+// listenFakeBridge starts a bridge that answers with answer.
+func listenFakeBridge(t *testing.T, c *cli, answer func(delegation.EntryRequest) []string) *fakeBridge {
+	t.Helper()
+	path := c.socket()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &fakeBridge{answer: answer}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			b.serve(conn)
+		}
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		<-done
+	})
+	return b
+}
+
+// serve answers the one request of a connection.
+func (b *fakeBridge) serve(conn net.Conn) {
+	defer conn.Close()
+	raw, err := bufio.NewReader(conn).ReadBytes('\n')
+	if err != nil && len(raw) == 0 {
+		return
+	}
+	var req delegation.EntryRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return
+	}
+	b.mu.Lock()
+	b.requests = append(b.requests, req)
+	lines := b.answer(req)
+	b.mu.Unlock()
+	for _, line := range lines {
+		if _, err := fmt.Fprintln(conn, line); err != nil {
+			return
+		}
+	}
+}
+
+// asked is what the bridge was asked so far.
+func (b *fakeBridge) asked(t *testing.T) []delegation.EntryRequest {
+	t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]delegation.EntryRequest(nil), b.requests...)
+}
+
+// answering makes a bridge that answers the seven commands the way the real
+// one does when all goes well, and fails the round of a reviewer.
+func answering(req delegation.EntryRequest) []string {
+	switch req.Command {
+	case delegation.CmdInit:
+		return []string{
+			`{"type":"delegation","delegationId":"` + testDelegation + `"}`,
+			`{"type":"result","result":{"command":"init","status":"ok"}}`,
+		}
+	case delegation.CmdOpen:
+		return []string{`{"type":"result","result":{"command":"open","status":"ready","kind":"host-login","model":"big"}}`}
+	case delegation.CmdStatus:
+		return []string{`{"type":"result","result":{"command":"status","status":"ok"}}`}
+	}
+	role, status := req.Role, delegation.StatusCompleted
+	if role == "" {
+		role = delegation.RoleImplementer
+	}
+	if role == delegation.RoleReviewer {
+		status = delegation.StatusFailed
+	}
+	result, err := json.Marshal(map[string]any{
+		"delegationId": req.DelegationID, "run": 1, "role": role, "status": status,
+		"model": "glm-x", "filesChanged": []string{}, "commandsDenied": []string{},
+	})
+	if err != nil {
+		return nil
+	}
+	event, err := json.Marshal(delegation.EntryReply{
+		Type: delegation.ReplyEvent,
+		Line: "委托 " + req.DelegationID + "  第 1 轮  " + role,
+	})
+	if err != nil {
+		return nil
+	}
+	return []string{string(event), `{"type":"result","result":` + string(result) + `}`}
+}
+
+// The commands reach the bridge of the machine through its socket, in the
+// shape the bridge reads, and print what it answers the way a main session
+// reads it (design D7).
+func TestDelegateTalksToTheBridgeOfTheMachine(t *testing.T) {
+	c := newCLI(t)
+	b := listenFakeBridge(t, c, answering)
+	path := c.socket()
+
+	// A round that completes: the id first, the result last, the progress on
+	// the standard error, and the code 0.
+	c.stdin = strings.NewReader("把接口改一下\n")
+	code := c.run(t, "delegate", "start", "-d", testMachineName, "--id", testDelegation, "--message", "-")
+	if code != delegation.ExitOK {
+		t.Fatalf("exit code %d, output:\n%s%s", code, c.out.String(), c.errs.String())
+	}
+	lines := c.lines(t)
+	if len(lines) != 2 || lines[0] != "delegation_id="+testDelegation {
+		t.Fatalf("the standard output is %q", lines)
+	}
+	var result delegation.Result
+	if err := json.Unmarshal([]byte(lines[1]), &result); err != nil {
+		t.Fatalf("the last line is not a result: %s", lines[1])
+	}
+	if result.Status != delegation.StatusCompleted || result.Role != delegation.RoleImplementer || result.Model == nil || *result.Model != "glm-x" {
+		t.Errorf("the result is not the one the bridge answered: %s", lines[1])
+	}
+	if !strings.Contains(c.errs.String(), "委托 "+testDelegation+"  第 1 轮  implementer") {
+		t.Errorf("the progress is not on the standard error:\n%s", c.errs.String())
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := b.asked(t)
+	if len(asked) != 1 {
+		t.Fatalf("the bridge was asked %d times", len(asked))
+	}
+	req := asked[0]
+	if req.V != delegation.EntryVersion || req.Command != delegation.CmdStart || req.DelegationID != testDelegation || req.Role != "" || req.Message != "把接口改一下\n" || req.Cwd != wd {
+		t.Errorf("the bridge was asked %+v", req)
+	}
+	if req.RequestID == "" || len(req.RequestID) > 128 {
+		t.Errorf("the request has the id %q", req.RequestID)
+	}
+
+	// A round that fails in another way ends with 1, result line and all.
+	c.stdin = strings.NewReader("评审一下\n")
+	code = c.run(t, "delegate", "send", "-d", testMachineName, "--id", testDelegation, "--role", "reviewer", "--message", "-")
+	if code != delegation.ExitFailed {
+		t.Fatalf("send: exit code %d, output:\n%s%s", code, c.out.String(), c.errs.String())
+	}
+	c.last(t, &result)
+	if result.Status != delegation.StatusFailed || result.Role != delegation.RoleReviewer {
+		t.Errorf("the result is not the one the bridge answered: %s", c.lines(t)[len(c.lines(t))-1])
+	}
+	if !strings.Contains(c.errs.String(), "Error: send 没有成功：这一轮失败") {
+		t.Errorf("how the round ended is not said:\n%s", c.errs.String())
+	}
+	if asked = b.asked(t); len(asked) != 2 || asked[1].Command != delegation.CmdSend || asked[1].Role != delegation.RoleReviewer || asked[1].Message != "评审一下\n" {
+		t.Errorf("the bridge was asked %+v", asked)
+	}
+
+	// The machine comes from the environment when -d does not name one.
+	t.Setenv("OPEN_AGENTS_MACHINE", testMachineName)
+	if code := c.run(t, "delegate", "status", "--id", testDelegation); code != delegation.ExitOK {
+		t.Fatalf("status: exit code %d, output:\n%s%s", code, c.out.String(), c.errs.String())
+	}
+	// `init` hears the id of the delegation before its result.
+	if code := c.run(t, "delegate", "init", "-d", testMachineName); code != delegation.ExitOK {
+		t.Fatalf("init: exit code %d, output:\n%s%s", code, c.out.String(), c.errs.String())
+	}
+	if lines = c.lines(t); len(lines) != 2 || lines[0] != "delegation_id="+testDelegation || !strings.Contains(lines[1], `"command":"init"`) {
+		t.Errorf("init printed %q", lines)
+	}
+	asked = b.asked(t)
+	if len(asked) != 4 || asked[2].Command != delegation.CmdStatus || asked[2].DelegationID != testDelegation || asked[3].Command != delegation.CmdInit || asked[3].Repo != "" || asked[3].Cwd != wd {
+		t.Errorf("the bridge was asked %+v", asked)
+	}
+	// Every command went to the socket of that machine alone.
+	for _, dialled := range c.dials {
+		if dialled != path {
+			t.Errorf("a command dialled %s, not %s", dialled, path)
+		}
+	}
+	if len(c.dials) != 4 {
+		t.Errorf("%d commands reached a socket", len(c.dials))
+	}
+}
+
+// `delegate open` becomes the main session the bridge answers: the program of
+// the engine with the arguments of the answer, then what followed -- (design
+// D19). A refusal is said like any other.
+func TestDelegateOpenStartsTheMainSessionTheBridgeAnswers(t *testing.T) {
+	c := newCLI(t)
+	b := listenFakeBridge(t, c, answering)
+	code := c.run(t, "delegate", "open", "-d", testMachineName, "--id", testDelegation, "--", "--continue", "--model", "small")
+	if code != delegation.ExitOK || c.out.Len() != 0 || c.errs.Len() != 0 {
+		t.Fatalf("exit code %d, output:\n%s%s", code, c.out.String(), c.errs.String())
+	}
+	if c.exec == nil {
+		t.Fatal("no main session was started")
+	}
+	if c.exec.program != "claude" || strings.Join(c.exec.args, " ") != "--model big --continue --model small" {
+		t.Errorf("the main session was started as %s %q", c.exec.program, c.exec.args)
+	}
+	for _, kv := range c.exec.env {
+		name, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(name, "ANTHROPIC_") {
+			t.Errorf("the main session inherits %s", name)
+		}
+	}
+	asked := b.asked(t)
+	if len(asked) != 1 || asked[0].Command != delegation.CmdOpen || asked[0].DelegationID != testDelegation {
+		t.Errorf("the bridge was asked %+v", asked)
+	}
+}
+
+// The command line of the program starts the main session for real: nothing
+// short of replacing the process with it.
+func TestTheProgramWiresTheCommandLineOfTheDelegationCommands(t *testing.T) {
+	client := wireDelegateClient()
+	if client.Out != os.Stdout || client.Err != os.Stderr || client.Stdin != os.Stdin {
+		t.Error("the commands do not print to the standard streams")
+	}
+	if _, ok := client.Engine.(*claudecode.Engine); !ok {
+		t.Errorf("the commands run on %T, not the Claude Code engine", client.Engine)
+	}
+	if client.ConfigDir != config.ConfigDir() {
+		t.Errorf("the commands look for the bridge under %s, not %s", client.ConfigDir, config.ConfigDir())
+	}
+	if client.ResolveMachine == nil || client.Dial == nil {
+		t.Error("the commands have no way to find the bridge")
+	}
+	if reflect.ValueOf(client.Exec).Pointer() != reflect.ValueOf(delegation.ExecMainSession).Pointer() {
+		t.Error("`delegate open` would not replace the process with the main session")
+	}
+}
+
+// A refusal of `delegate open` is said like any other refusal: the result on
+// the standard output, the reason on the standard error, and 1.
+func TestDelegateOpenSaysWhenItIsRefused(t *testing.T) {
+	c := newCLI(t)
+	listenFakeBridge(t, c, func(delegation.EntryRequest) []string {
+		return []string{`{"type":"result","result":{"command":"open","status":"refused","reason":"拉不到委托配置：云端不可达"}}`}
+	})
+	code := c.run(t, "delegate", "open", "-d", testMachineName)
+	if code != delegation.ExitFailed || c.exec != nil {
+		t.Fatalf("exit code %d, started %+v", code, c.exec)
+	}
+	var answer struct {
+		Command, Status, Reason string
+	}
+	c.last(t, &answer)
+	if answer.Command != "open" || answer.Status != "refused" || answer.Reason != "拉不到委托配置：云端不可达" {
+		t.Errorf("the result is %+v", answer)
+	}
+	if !strings.Contains(c.errs.String(), "Error: 主会话不能按指挥者的配置启动：拉不到委托配置：云端不可达") {
+		t.Errorf("the reason is not said:\n%s", c.errs.String())
+	}
+}
+
+// The machine a delegation command talks to is read the way `start` reads it:
+// the flag, then the environment, then — in a cloud session container — the
+// session environment.
+func TestDelegateMachineIsReadAsStartReadsIt(t *testing.T) {
+	c := newCLI(t)
+	// Nothing named, nothing paired.
+	t.Setenv("HOME", t.TempDir())
+	if _, err := delegateMachine(""); err == nil || err.Error() != "machine name is required: pass -d <machine>. No machines are paired yet: run 'open-agents-bridge pair' first" {
+		t.Errorf("without a machine and without a pairing: %v", err)
+	}
+	t.Setenv("HOME", c.home)
+	if err := config.SaveMachine("broken", &config.Config{}); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, flag, env string
+		id              string
+		reason          string
+	}{
+		{name: "the flag", flag: testMachineName, id: testMachineID},
+		{name: "the environment", env: testMachineName, id: testMachineID},
+		{name: "the flag over the environment", flag: testMachineName, env: "broken", id: testMachineID},
+		{name: "neither", reason: "machine name is required: pass -d <machine>. Paired machines: broken, work"},
+		{name: "a machine that is not paired", flag: "elsewhere", reason: "machine 'elsewhere' is not paired. Run 'open-agents-bridge machines' to see the paired ones"},
+		{name: "a machine without an id", flag: "broken", reason: "machine 'broken' has no machine id: pair it again"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("OPEN_AGENTS_MACHINE", tc.env)
+			id, err := delegateMachine(tc.flag)
+			if tc.reason != "" {
+				if err == nil || err.Error() != tc.reason {
+					t.Fatalf("got %q, %v", id, err)
+				}
+				return
+			}
+			if err != nil || id != tc.id {
+				t.Fatalf("got %q, %v", id, err)
+			}
+		})
+	}
+	if machineNamedBy("a") != "a" {
+		t.Errorf("machineNamedBy(a) = %q", machineNamedBy("a"))
+	}
+}
+
+// In a cloud session container the machine comes from the session environment,
+// as it does for `start`.
+func TestDelegateMachineInACloudSessionContainer(t *testing.T) {
+	keepEnv(t)
+	for key, value := range map[string]string{
+		"SESSION_TOKEN": "sst_test", "USER_ID": "user-1", "SHADOW_MACHINE_ID": "shadow-1",
+		"API_BASE_URL": "https://example.invalid", "SESSION_ID": "session-1",
+	} {
+		t.Setenv(key, value)
+	}
+	id, err := delegateMachine("")
+	if err != nil || id != "shadow-1" {
+		t.Fatalf("got %q, %v", id, err)
+	}
+	// A session environment that names no machine is not a machine.
+	t.Setenv("SHADOW_MACHINE_ID", "")
+	if _, err := delegateMachine(""); err == nil {
+		t.Error("a session without a machine answered a machine")
+	}
+}
+
+// keepEnv puts the environment of the process back when the test is over.
+func keepEnv(t *testing.T) {
+	t.Helper()
+	before := os.Environ()
+	t.Cleanup(func() {
+		for _, kv := range os.Environ() {
+			name, _, _ := strings.Cut(kv, "=")
+			_ = os.Unsetenv(name)
+		}
+		for _, kv := range before {
+			name, value, _ := strings.Cut(kv, "=")
+			_ = os.Setenv(name, value)
+		}
+	})
+}
+
+// Another command that fails is said as before and ends with 1.
+func TestOtherCommandsStillEndWithOne(t *testing.T) {
+	c := newCLI(t)
+	probe := &cobra.Command{
+		Use:   "probe-fails",
+		Short: "A command that fails, for a test",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return errors.New("it did not work")
+		},
+	}
+	rootCmd.AddCommand(probe)
+	t.Cleanup(func() { rootCmd.RemoveCommand(probe) })
+	if code := c.run(t, "probe-fails"); code != 1 {
+		t.Fatalf("exit code %d", code)
+	}
+	if !strings.Contains(c.errs.String(), "it did not work") {
+		t.Errorf("the reason is not said:\n%s", c.errs.String())
+	}
+}
+
+// daemons counts the bridge daemons in the process table: processes started
+// as `open-agents-bridge start`.
+func daemons(t *testing.T) int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		t.Skip("no process table to read:", err)
+	}
+	count := 0
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "cmdline"))
+		if err != nil {
+			continue
+		}
+		words := bytes.Split(data, []byte{0})
+		for i, word := range words[:max(len(words)-1, 0)] {
+			if filepath.Base(string(word)) == "open-agents-bridge" && i+1 < len(words) && string(words[i+1]) == "start" {
+				count++
+			}
+		}
+	}
+	return count
+}

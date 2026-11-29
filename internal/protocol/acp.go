@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,8 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	bridgeconfig "github.com/binoctal/open-agents-bridge/internal/config"
 	"github.com/binoctal/open-agents-bridge/internal/command"
+	bridgeconfig "github.com/binoctal/open-agents-bridge/internal/config"
 	"github.com/binoctal/open-agents-bridge/internal/filesystem"
 	"github.com/binoctal/open-agents-bridge/internal/logger"
 	"github.com/binoctal/open-agents-bridge/internal/replay"
@@ -29,6 +30,28 @@ type terminalState struct {
 	truncated bool
 	done      bool
 	doneChan  chan struct{}
+}
+
+// defaultTerminalRetention is how long a command that will not run any more
+// keeps its output and exit status for the engine to read.
+const defaultTerminalRetention = 30 * time.Second
+
+// forgetTerminalLater drops a command that finished or was refused once the
+// engine has had time to read what it keeps. Every path that ends a command
+// calls it: a refusal used to keep its state until the engine released the
+// terminal or the session ended, and a delegated session is refused by policy
+// many times over a long life.
+func (a *ACPAdapter) forgetTerminalLater(terminalID string) {
+	retention := a.terminalRetention
+	if retention <= 0 {
+		retention = defaultTerminalRetention
+	}
+	go func() {
+		time.Sleep(retention)
+		a.terminalMu.Lock()
+		delete(a.terminals, terminalID)
+		a.terminalMu.Unlock()
+	}()
 }
 
 // The initialize-response timeout has a SINGLE source of truth:
@@ -51,6 +74,10 @@ const turnIdleTimeoutWithTools = 30 * time.Minute
 // The longer in-flight-tool budget is never shorter than the override.
 const turnIdleTimeoutEnv = "OPEN_AGENTS_TURN_IDLE_TIMEOUT"
 
+// TurnWatchdogInterval is how often the watchdog looks at a running turn. A
+// variable so a test can make it look more often.
+var TurnWatchdogInterval = 15 * time.Second
+
 // turnIdleLimit returns the idle budget for the current turn state.
 func turnIdleLimit(toolsInFlight bool) time.Duration {
 	base := turnIdleTimeout
@@ -65,6 +92,18 @@ func turnIdleLimit(toolsInFlight bool) time.Duration {
 	return base
 }
 
+// TurnIdleLimit is the watchdog's idle budget of a running turn. A caller
+// that judges a stalled turn behind the watchdog takes the budget with tools
+// in flight — the longer one, whatever the environment says — so that it
+// never judges before the watchdog has had its look.
+func TurnIdleLimit(toolsInFlight bool) time.Duration { return turnIdleLimit(toolsInFlight) }
+
+// LastActivity is when the engine last sent a frame or was sent one. It is
+// what the turn watchdog measures the idle time from.
+func (a *ACPAdapter) LastActivity() time.Time {
+	return time.Unix(0, a.lastActivity.Load())
+}
+
 // defaultPermissionPromptTimeout bounds how long a gated terminal command
 // waits for the user's approval. It must stay BELOW turnIdleTimeout: the
 // rejection reply itself is wire traffic that resets the idle watchdog, so a
@@ -74,12 +113,17 @@ const defaultPermissionPromptTimeout = 4 * time.Minute
 
 // ACPAdapter implements the Agent Client Protocol (ACP)
 type ACPAdapter struct {
-	cmd        *exec.Cmd
-	stdin      io.WriteCloser
-	stdout     io.ReadCloser
-	stderr     io.ReadCloser
-	connected  atomic.Bool
-	callback   func(Message)
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	stdout    io.ReadCloser
+	stderr    io.ReadCloser
+	connected atomic.Bool
+	// callback holds the subscriber (a func(Message)). It is stored
+	// atomically: the read loop and the goroutines it starts emit while
+	// Connect's caller is still subscribing — an agent that answers
+	// session/new at once, with a mode switch to apply, emits its first
+	// message before Subscribe runs.
+	callback   atomic.Value // func(Message)
 	requestID  atomic.Int64
 	mu         sync.Mutex
 	sessionID  string // guarded by sessionMu; use getSessionID/setSessionID
@@ -142,6 +186,9 @@ type ACPAdapter struct {
 	rpcMu      sync.Mutex
 	// permPromptTimeout overrides defaultPermissionPromptTimeout (tests).
 	permPromptTimeout time.Duration
+	// terminalRetention is how long a finished or refused command keeps its
+	// output and exit status for the engine to read (tests shorten it).
+	terminalRetention time.Duration
 	// pendingPerms holds terminal commands waiting on a permission answer,
 	// keyed by terminalID (which doubles as the permission request id).
 	pendingPerms map[string]*pendingTerminal
@@ -158,19 +205,45 @@ type ACPAdapter struct {
 	// recorder from either side.
 	recorder   *replay.Recorder
 	recorderMu sync.Mutex
+	// delegated marks a local-only session (AdapterConfig.Delegated): every
+	// permission decision is made by local policy, whatever the mode.
+	delegated bool
+	// terminalEnv is the base environment for terminal/create commands
+	// (AdapterConfig.TerminalEnv). Nil means the bridge process environment.
+	terminalEnv []string
+	// commands is the process group the terminal commands of a delegated
+	// session run in, started at the first of them and ended with the
+	// session (terminalMu). A cloud session keeps the bridge's own group.
+	// commandsEnded is set when the session ended them: a command still on
+	// its way to start then does not start (terminalMu).
+	commands      *commandGroup
+	commandsEnded bool
+	// sessionMark is what tells the processes of a delegated session apart
+	// from every other process (launchEnv, endDescendants); "" otherwise.
+	sessionMark string
+	// reportedModel is the model the engine reported for the session
+	// (configOptions id "model"), "" when it reported none.
+	reportedModelMu sync.RWMutex
+	reportedModel   string
+	// authKind is the kind of identity the engine reported for itself
+	// (_auth/status_update). Only the kind is kept: the report also carries
+	// account names, which never belong in a record.
+	authKindMu sync.RWMutex
+	authKind   string
 }
 
 // NewACPAdapter creates a new ACP adapter
 func NewACPAdapter() *ACPAdapter {
 	a := &ACPAdapter{
-		terminals:     make(map[string]*terminalState),
-		pendingPerms:  make(map[string]*pendingTerminal),
-		awaitingPerms: make(map[string]struct{}),
-		initDone:      make(chan struct{}),
-		procExited:    make(chan struct{}),
-		permMode:      "default",
-		initTimeout:   defaultACPHandshakeTimeout,
-		rpcWaiters:    make(map[string]chan rpcReply),
+		terminals:         make(map[string]*terminalState),
+		pendingPerms:      make(map[string]*pendingTerminal),
+		awaitingPerms:     make(map[string]struct{}),
+		initDone:          make(chan struct{}),
+		procExited:        make(chan struct{}),
+		permMode:          "default",
+		initTimeout:       defaultACPHandshakeTimeout,
+		terminalRetention: defaultTerminalRetention,
+		rpcWaiters:        make(map[string]chan rpcReply),
 	}
 	a.procExitCode.Store(-1)
 	return a
@@ -258,50 +331,24 @@ func (a *ACPAdapter) Connect(config AdapterConfig) error {
 	// gating (handleTerminalCreate) reads it from the read-loop goroutine.
 	a.setPermMode(config.PermissionMode)
 	a.desiredModeID = config.ACPModeID
+	a.delegated = config.Delegated
+	a.terminalEnv = config.TerminalEnv
+	if config.Delegated && a.sessionMark == "" {
+		// Every process the session starts inherits the mark (launchEnv).
+		mark, err := newSessionMark()
+		if err != nil {
+			return fmt.Errorf("failed to make the session mark: %w", err)
+		}
+		a.sessionMark = mark
+	}
 
 	// Start CLI process in its own process group so we can kill
 	// the entire tree (npx → sh → node) on disconnect
 	a.manualDisconnect.Store(false)
 	a.cmd = exec.Command(config.Command, config.Args...)
 	a.cmd.Dir = config.WorkDir
-	a.cmd.Env = os.Environ()
+	a.cmd.Env = a.launchEnv(config, bridgeconfig.AdapterLogDir())
 	setProcessGroup(a.cmd)
-
-	// Add custom env vars
-	for k, v := range config.Env {
-		a.cmd.Env = append(a.cmd.Env, fmt.Sprintf("%s=%s", k, v))
-	}
-
-	// Route the claude-agent-acp adapter's host log to a file (see
-	// config.AdapterLogDir). Kept BEFORE the CustomEnv pass so an explicit
-	// CustomEnv entry can still override or unset it.
-	if dir := bridgeconfig.AdapterLogDir(); os.MkdirAll(dir, 0o755) == nil {
-		a.cmd.Env = append(a.cmd.Env, "CLAUDE_AGENT_LOGS="+dir)
-	}
-	// Handle CustomEnv - empty value means unset the variable
-	for k, v := range config.CustomEnv {
-		if v == "" {
-			// Remove the variable from environment
-			newEnv := make([]string, 0, len(a.cmd.Env))
-			prefix := k + "="
-			for _, env := range a.cmd.Env {
-				if !strings.HasPrefix(env, prefix) {
-					newEnv = append(newEnv, env)
-				}
-			}
-			a.cmd.Env = newEnv
-		} else {
-			a.cmd.Env = append(a.cmd.Env, fmt.Sprintf("%s=%s", k, v))
-		}
-	}
-
-	// Set polling mode for file watchers to avoid ENOSPC (inotify watch limit)
-	// This prevents CLI tools using chokidar from crashing when the system
-	// has too many inotify watches (common on Linux with limited fs.inotify.max_user_watches)
-	a.cmd.Env = append(a.cmd.Env,
-		"CHOKIDAR_USEPOLLING=true",
-		"CHOKIDAR_INTERVAL=1000",
-	)
 
 	// Setup pipes
 	var err error
@@ -362,6 +409,11 @@ func (a *ACPAdapter) Disconnect() error {
 // path — calling Disconnect() there would self-deadlock (Go mutexes are not
 // re-entrant).
 func (a *ACPAdapter) disconnectLocked() {
+	// First, whatever else follows: a delegated session's commands must not
+	// outlive it, and this also runs for a session that was never connected.
+	if a.delegated {
+		a.endCommands()
+	}
 	if !a.connected.Load() {
 		a.closeRecorder()
 		return
@@ -407,6 +459,9 @@ func (a *ACPAdapter) disconnectLocked() {
 	if a.cmd != nil && a.cmd.Process != nil {
 		killProcessGroup(a.cmd)
 	}
+	// With the engine's own tree gone, nothing starts new processes: what the
+	// session left outside that tree is found by its mark.
+	a.endDescendants()
 
 	a.closeRecorder()
 }
@@ -428,13 +483,15 @@ func (a *ACPAdapter) IsConnected() bool {
 		return false
 	}
 
-	// Check if process is still running
-	if a.cmd != nil && a.cmd.Process != nil {
-		// Check if process has exited
-		if a.cmd.ProcessState != nil && a.cmd.ProcessState.Exited() {
-			a.connected.Store(false)
-			return false
-		}
+	// Check if process has exited. The wait that learns this writes into the
+	// Cmd, so the Cmd itself is not read here: monitorProcess closes
+	// procExited once the wait returned, and a channel is safe to read from
+	// any goroutine.
+	select {
+	case <-a.procExited:
+		a.connected.Store(false)
+		return false
+	default:
 	}
 
 	return true
@@ -535,7 +592,7 @@ initialized:
 		// terminal, not a JSON-RPC request the agent made. Resolve it and
 		// skip the wire reply — the agent never asked.
 		if idStr, isStr := perm.ID.(string); isStr {
-			if a.resolvePendingTerminal(idStr, optionApproves(perm.OptionID), "") {
+			if a.resolvePendingTerminal(idStr, optionApproves(perm.OptionID), perm.Reason) {
 				return nil
 			}
 		}
@@ -583,7 +640,7 @@ func (a *ACPAdapter) ReceiveMessage() (Message, error) {
 }
 
 func (a *ACPAdapter) Subscribe(callback func(Message)) {
-	a.callback = callback
+	a.callback.Store(callback)
 }
 
 func (a *ACPAdapter) Capabilities() []string {
@@ -927,6 +984,9 @@ func (a *ACPAdapter) handleMessage(msg map[string]interface{}) {
 			// Unknown request. Auth status pings and cancel notifications are
 			// routine agent chatter, not anomalies worth a warning per session.
 			if method == "_auth/status_update" || method == "$/cancel_request" {
+				if method == "_auth/status_update" && a.delegated {
+					a.noteAuthStatus(msg)
+				}
 				logger.Debug("[%s] Ignoring method: %s", logger.ModACP, method)
 			} else {
 				logger.Warn("[%s] Unknown method: %s", logger.ModACP, method)
@@ -1029,6 +1089,7 @@ func (a *ACPAdapter) processSessionUpdate(update map[string]interface{}) {
 				Input:  toolCallInput(update),
 				Status: status,
 				Error:  toolCallError(update),
+				Kind:   toolCallKind(update),
 			},
 			Meta: map[string]interface{}{
 				"protocol": "acp",
@@ -1046,12 +1107,13 @@ func (a *ACPAdapter) processSessionUpdate(update map[string]interface{}) {
 		a.emitMessage(Message{
 			Type: MessageTypeToolCall,
 			Content: ToolCall{
-				ID:   toolCallID,
+				ID: toolCallID,
 				// claude-agent-acp emits the FIRST tool_call during streaming
 				// (content_block_start), when rawInput is still empty — the
 				// full arguments arrive on a follow-up tool_call_update
 				// (alreadyCached branch). Re-read rawInput here so the input
 				// detail fills in; a nil Input keeps whatever was stored.
+				Kind:   toolCallKind(update),
 				Input:  toolCallInput(update),
 				Status: status,
 				Result: toolCallRawOutput(update),
@@ -1127,6 +1189,7 @@ func (a *ACPAdapter) processSessionUpdate(update map[string]interface{}) {
 
 	case "current_mode_update":
 		modeID, _ := update["currentModeId"].(string)
+		a.noteEngineMode(modeID)
 		a.emitMessage(Message{
 			Type:    MessageTypeStatus,
 			Content: "mode_update",
@@ -1138,6 +1201,7 @@ func (a *ACPAdapter) processSessionUpdate(update map[string]interface{}) {
 
 	case "config_option_update":
 		options, _ := update["configOptions"].([]interface{})
+		a.recordConfigOptions(options)
 		a.emitMessage(Message{
 			Type:    MessageTypeStatus,
 			Content: "config_update",
@@ -1184,17 +1248,36 @@ func (a *ACPAdapter) handlePermissionRequest(msg map[string]interface{}) {
 	title, _ := toolCall["title"].(string)
 	rawInput, _ := toolCall["rawInput"].(map[string]interface{})
 
-	// Options - array of objects with optionId
+	// What the engine knows about the call: its own tool name and its
+	// classification. A local policy decides on these; a display title alone
+	// cannot tell an edit from a shell command.
+	kind, _ := toolCall["kind"].(string)
+	engine, _ := toolCall["name"].(string)
+	if meta, ok := toolCall["_meta"].(map[string]interface{}); ok {
+		if cc, ok := meta["claudeCode"].(map[string]interface{}); ok {
+			if engine == "" {
+				engine, _ = cc["toolName"].(string)
+			}
+		}
+	}
+	locations := toolCallPaths(toolCall["locations"])
+
+	// Options - array of objects with optionId, name and kind
 	optionsRaw, _ := params["options"].([]interface{})
 	optionStrs := make([]string, 0, len(optionsRaw))
+	optionDetails := make([]PermissionOption, 0, len(optionsRaw))
 	for _, opt := range optionsRaw {
 		if optMap, ok := opt.(map[string]interface{}); ok {
 			if optionID, ok := optMap["optionId"].(string); ok {
+				name, _ := optMap["name"].(string)
+				optKind, _ := optMap["kind"].(string)
 				optionStrs = append(optionStrs, optionID)
+				optionDetails = append(optionDetails, PermissionOption{ID: optionID, Name: name, Kind: optKind})
 			}
 		} else if optStr, ok := opt.(string); ok {
 			// Fallback for string format
 			optionStrs = append(optionStrs, optStr)
+			optionDetails = append(optionDetails, PermissionOption{ID: optStr})
 		}
 	}
 
@@ -1224,15 +1307,132 @@ func (a *ACPAdapter) handlePermissionRequest(msg map[string]interface{}) {
 	a.emitMessage(Message{
 		Type: MessageTypePermission,
 		Content: PermissionRequest{
-			ID:          id,
-			ToolName:    title,
-			ToolInput:   rawInput,
-			Description: title,
-			Risk:        risk,
-			Options:     optionStrs,
+			ID:            id,
+			ToolName:      title,
+			ToolInput:     rawInput,
+			Description:   title,
+			Risk:          risk,
+			Options:       optionStrs,
+			Kind:          kind,
+			Engine:        engine,
+			OptionDetails: optionDetails,
+			Locations:     locations,
 		},
 		Meta: map[string]interface{}{
 			"protocol": "acp",
+		},
+	})
+}
+
+// toolCallKind returns the engine's classification attached to a tool_call or
+// tool_call_update entry ("" when it reported none).
+func toolCallKind(update map[string]interface{}) string {
+	kind, _ := update["kind"].(string)
+	return kind
+}
+
+// toolCallPaths returns the paths of an engine toolCall locations list.
+func toolCallPaths(raw interface{}) []string {
+	arr, ok := raw.([]interface{})
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, item := range arr {
+		if m, ok := item.(map[string]interface{}); ok {
+			if p, ok := m["path"].(string); ok && p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// recordConfigOptions stores the model the engine reported for the session:
+// the config option whose id is "model". A list without that option leaves the
+// last report in place (ACP sends the whole list on every change).
+func (a *ACPAdapter) recordConfigOptions(raw interface{}) {
+	options, ok := raw.([]interface{})
+	if !ok {
+		return
+	}
+	for _, item := range options {
+		m, ok := item.(map[string]interface{})
+		if !ok || m["id"] != "model" {
+			continue
+		}
+		if v, ok := m["currentValue"].(string); ok && v != "" {
+			a.reportedModelMu.Lock()
+			a.reportedModel = v
+			a.reportedModelMu.Unlock()
+		}
+	}
+}
+
+// ReportedModel returns the model the engine last reported for the session,
+// or "" when it reported none.
+func (a *ACPAdapter) ReportedModel() string {
+	a.reportedModelMu.RLock()
+	defer a.reportedModelMu.RUnlock()
+	return a.reportedModel
+}
+
+// ReportedAuthKind returns the kind of identity the engine last reported for
+// its own process, or "" when it reported none.
+func (a *ACPAdapter) ReportedAuthKind() string {
+	a.authKindMu.RLock()
+	defer a.authKindMu.RUnlock()
+	return a.authKind
+}
+
+// noteAuthStatus keeps the kind of a _auth/status_update report. The payload
+// also names the account; only the kind is read.
+func (a *ACPAdapter) noteAuthStatus(msg map[string]interface{}) {
+	params, ok := msg["params"].(map[string]interface{})
+	if !ok {
+		return
+	}
+	status, ok := params["authStatus"].(map[string]interface{})
+	if !ok {
+		return
+	}
+	kind, _ := status["kind"].(string)
+	if kind == "" {
+		return
+	}
+	a.authKindMu.Lock()
+	changed := a.authKind != kind
+	a.authKind = kind
+	a.authKindMu.Unlock()
+	if !changed {
+		return
+	}
+	a.emitMessage(Message{
+		Type:    MessageTypeStatus,
+		Content: "auth_status",
+		Meta: map[string]interface{}{
+			"protocol": "acp",
+			"authKind": kind,
+		},
+	})
+}
+
+// noteEngineMode enforces the mode pin of a delegated session once it is
+// exposed: the engine must stay in the mode the bridge asked for. A switch to
+// any other mode — above all one that bypasses approval — is reported so the
+// owner of the session can end the round as failed. Before exposure the pin is
+// still being applied (applyInitialMode), so early reports are not escapes.
+func (a *ACPAdapter) noteEngineMode(modeID string) {
+	if !a.delegated || modeID == "" || modeID == a.desiredModeID || a.getSessionID() == "" {
+		return
+	}
+	logger.Warn("[%s] Delegated session switched to permission mode %q (only %q is allowed)", logger.ModACP, modeID, a.desiredModeID)
+	a.emitMessage(Message{
+		Type:    MessageTypeError,
+		Content: fmt.Sprintf("delegated session switched to permission mode %q; only %q is allowed", modeID, a.desiredModeID),
+		Meta: map[string]interface{}{
+			"protocol": "acp",
+			"code":     "DELEGATED_MODE_CHANGED",
 		},
 	})
 }
@@ -1262,6 +1462,21 @@ func (a *ACPAdapter) handleFileRead(msg map[string]interface{}) {
 	}
 
 	path, _ := params["path"].(string)
+
+	// Delegated session: the engine may read through the client only inside
+	// its work directory, symlinks followed.
+	if a.delegated && !PathInsideDir(a.workDir, path) {
+		logger.Warn("[%s] SECURITY: path_reject path=%q reason=%q", logger.ModACP, path, "delegated read outside the work directory")
+		a.sendJSONRPC(map[string]interface{}{
+			"jsonrpc": "2.0",
+			"id":      reqID,
+			"error": map[string]interface{}{
+				"code":    -32603,
+				"message": "delegated session: reads through the client are limited to the work directory",
+			},
+		})
+		return
+	}
 
 	// Read file content via safe filesystem
 	var content []byte
@@ -1315,6 +1530,22 @@ func (a *ACPAdapter) handleFileWrite(msg map[string]interface{}) {
 
 	path, _ := params["path"].(string)
 	content, _ := params["content"].(string)
+
+	// Delegated session: the client never writes for the engine. Its edits go
+	// through its own tools, where each one is a permission the local policy
+	// sees.
+	if a.delegated {
+		logger.Warn("[%s] SECURITY: path_reject path=%q reason=%q", logger.ModACP, path, "delegated write through the client")
+		a.sendJSONRPC(map[string]interface{}{
+			"jsonrpc": "2.0",
+			"id":      reqID,
+			"error": map[string]interface{}{
+				"code":    -32603,
+				"message": "delegated session: the client does not write files for the engine",
+			},
+		})
+		return
+	}
 
 	// Write file content via safe filesystem
 	var writeErr error
@@ -1377,7 +1608,7 @@ func (a *ACPAdapter) handleTerminalCreate(msg map[string]interface{}) {
 	}
 
 	// Parse environment variables
-	env := os.Environ()
+	env := a.baseTerminalEnv()
 	if envVars, ok := params["env"].([]interface{}); ok {
 		for _, e := range envVars {
 			if envMap, ok := e.(map[string]interface{}); ok {
@@ -1388,6 +1619,11 @@ func (a *ACPAdapter) handleTerminalCreate(msg map[string]interface{}) {
 				}
 			}
 		}
+	}
+	// A delegated session's git hook defence (GIT_CONFIG_*) stays last, so
+	// nothing the engine adds can shadow it.
+	if a.delegated {
+		env = append(env, a.terminalGuardEnv()...)
 	}
 
 	// Generate terminal ID
@@ -1417,6 +1653,13 @@ func (a *ACPAdapter) handleTerminalCreate(msg map[string]interface{}) {
 	// this gate every mode (including "default") would execute shell
 	// silently. accept-edits/accept-all opt out: workflow task sessions run
 	// accept-edits and have no human to answer the prompt.
+	//
+	// A delegated session is always gated: the decision belongs to the local
+	// policy, whatever mode the session runs in.
+	if a.delegated {
+		a.gateTerminalOnPermission(terminalID, command, env, outputByteLimit)
+		return
+	}
 	if pm := a.getPermMode(); pm != "accept-edits" && pm != "accept-all" {
 		a.gateTerminalOnPermission(terminalID, command, env, outputByteLimit)
 		return
@@ -1465,6 +1708,12 @@ func (a *ACPAdapter) gateTerminalOnPermission(terminalID, command string, env []
 			// Option ids the web UI echoes back verbatim as optionId
 			// (PermissionQueue renders one button per option).
 			Options: []string{"allow_once", "reject_once"},
+			Kind:    "execute",
+			Engine:  "Bash",
+			OptionDetails: []PermissionOption{
+				{ID: "allow_once", Name: "Allow once", Kind: "allow_once"},
+				{ID: "reject_once", Name: "Reject", Kind: "reject_once"},
+			},
 		},
 		Meta: map[string]interface{}{
 			"protocol": "acp",
@@ -1548,7 +1797,17 @@ func (a *ACPAdapter) resolvePendingTerminal(id string, approved bool, reason str
 		delete(a.pendingPerms, id)
 		pt.timer.Stop()
 	}
-	state, stateOK := a.terminals[id]
+	// A refusal is recorded under the lock the readers of a terminal hold: the
+	// engine asks for the output and the exit of a command it was just denied.
+	if ok && !approved {
+		// The lock stays held: the state is what finishTerminal writes.
+		if state, stateOK := a.terminals[id]; stateOK {
+			state.output = terminalRejectionOutput(reason)
+			state.exitCode = 126 // command not executable (permission)
+			state.done = true
+			close(state.doneChan)
+		}
+	}
 	a.terminalMu.Unlock()
 
 	if !ok {
@@ -1560,35 +1819,32 @@ func (a *ACPAdapter) resolvePendingTerminal(id string, approved bool, reason str
 		return true
 	}
 
-	detail := "Command rejected by user"
-	if reason != "" {
-		detail = "Command rejected: " + reason
-	}
 	logger.Info("[%s] Terminal command rejected: %s", logger.ModACP, pt.command)
-	if stateOK {
-		state.output = detail
-		state.exitCode = 126 // command not executable (permission)
-		state.done = true
-		close(state.doneChan)
-	}
+	a.forgetTerminalLater(id)
 	return true
+}
+
+// terminalRejectionOutput is the output of a command that did not run: the
+// policy refused it, or nobody answered its request in time.
+func terminalRejectionOutput(reason string) string {
+	if reason == "" {
+		return "Command rejected by user"
+	}
+	return "Command rejected: " + reason
 }
 
 // executeTerminalCommand runs a command and stores the result
 func (a *ACPAdapter) executeTerminalCommand(terminalID, cmdStr string, env []string, outputLimit int) {
-	// Validate command through security module (relaxed mode for ACP: allows pipes)
-	if err := command.ValidateCommandRelaxed(cmdStr); err != nil {
-		logger.Warn("[%s] SECURITY: command_reject cmd=%q reason=%q", logger.ModACP, cmdStr, err.Error())
-		// Store error as terminal result
-		a.terminalMu.Lock()
-		if state, ok := a.terminals[terminalID]; ok {
-			state.output = fmt.Sprintf("Command rejected: %v", err)
-			state.exitCode = 126 // Command not executable (security)
-			state.done = true
-			close(state.doneChan)
+	// Validate command through security module (relaxed mode for ACP: allows
+	// pipes). A delegated command was already judged by the stricter local
+	// policy before it was approved — that policy allows redirects the relaxed
+	// check bans, so re-checking here would refuse an approved command.
+	if !a.delegated {
+		if err := command.ValidateCommandRelaxed(cmdStr); err != nil {
+			logger.Warn("[%s] SECURITY: command_reject cmd=%q reason=%q", logger.ModACP, cmdStr, err.Error())
+			a.finishTerminal(terminalID, fmt.Sprintf("Command rejected: %v", err), 126) // command not executable (security)
+			return
 		}
-		a.terminalMu.Unlock()
-		return
 	}
 
 	// Execute command
@@ -1596,7 +1852,17 @@ func (a *ACPAdapter) executeTerminalCommand(terminalID, cmdStr string, env []str
 	cmd.Env = env
 	cmd.Dir = a.workDir
 
-	output, err := cmd.CombinedOutput()
+	output, err := a.runCommand(cmd)
+	if err != nil && a.delegated {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			// The shell did not start: say why instead of answering a bare
+			// failure.
+			output = append(output, "Command not started: "...)
+			output = append(output, err.Error()...)
+			output = append(output, '\n')
+		}
+	}
 
 	// Truncate output if needed
 	truncated := false
@@ -1628,13 +1894,81 @@ func (a *ACPAdapter) executeTerminalCommand(terminalID, cmdStr string, env []str
 	}
 	a.terminalMu.Unlock()
 
-	// Clean up old terminals after a delay
-	go func() {
-		time.Sleep(30 * time.Second)
-		a.terminalMu.Lock()
-		delete(a.terminals, terminalID)
-		a.terminalMu.Unlock()
-	}()
+	a.forgetTerminalLater(terminalID)
+}
+
+// errNoCommandGroup is what a command of a delegated session gets when it
+// cannot run in the session's process group: it does not run outside of one.
+var errNoCommandGroup = errors.New("the process group of the session could not be started")
+
+// runCommand runs a terminal command and returns what it wrote and how it
+// ended.
+func (a *ACPAdapter) runCommand(cmd *exec.Cmd) ([]byte, error) {
+	if !a.delegated {
+		return cmd.CombinedOutput()
+	}
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	cmd.Stderr = &output
+	if err := a.startInCommandGroup(cmd); err != nil {
+		return nil, err
+	}
+	// The output is complete only once the command was waited for.
+	err := cmd.Wait()
+	return output.Bytes(), err
+}
+
+// startInCommandGroup starts cmd in the process group of a delegated
+// session, starting the group's holder at the session's first command. The
+// start happens under the lock that ending the group takes, so a command is
+// either in the group before the group ends — and ends with it — or it does
+// not start.
+func (a *ACPAdapter) startInCommandGroup(cmd *exec.Cmd) error {
+	a.terminalMu.Lock()
+	defer a.terminalMu.Unlock()
+	if a.commandsEnded {
+		// The session ended while this command was on its way to start.
+		return errNoCommandGroup
+	}
+	if a.commands == nil || a.commands.over() {
+		group, err := startCommandGroup()
+		if err != nil {
+			return err
+		}
+		a.commands = group
+	}
+	a.commands.join(cmd)
+	return cmd.Start()
+}
+
+// endCommands ends every process a delegated session started through its
+// terminal, the ones still running and the ones that put themselves in the
+// background. Calling it again, or for a session that ran no command, does
+// nothing.
+func (a *ACPAdapter) endCommands() {
+	a.terminalMu.Lock()
+	group := a.commands
+	a.commandsEnded = true
+	a.terminalMu.Unlock()
+	if group != nil {
+		group.end()
+	}
+}
+
+// finishTerminal records the outcome of a command that did not run.
+func (a *ACPAdapter) finishTerminal(terminalID, output string, exitCode int) {
+	a.terminalMu.Lock()
+	_, known := a.terminals[terminalID]
+	if state, ok := a.terminals[terminalID]; ok {
+		state.output = output
+		state.exitCode = exitCode
+		state.done = true
+		close(state.doneChan)
+	}
+	a.terminalMu.Unlock()
+	if known {
+		a.forgetTerminalLater(terminalID)
+	}
 }
 
 // handleTerminalWaitForExit handles terminal/wait_for_exit requests
@@ -1730,7 +2064,10 @@ func (a *ACPAdapter) handleTerminalOutputRequest(msg map[string]interface{}) {
 	// Wait for command to complete if not done — off the read loop for the
 	// same reason as handleTerminalWaitForExit (see comment there).
 	go func() {
-		if !state.done {
+		a.terminalMu.RLock()
+		done := state.done
+		a.terminalMu.RUnlock()
+		if !done {
 			<-state.doneChan
 		}
 
@@ -1799,6 +2136,7 @@ func (a *ACPAdapter) handleResponse(msg map[string]interface{}) {
 	// Handle session/new response (contains sessionId)
 	if sessionID, ok := result["sessionId"].(string); ok {
 		logger.Info("[%s] Session created: %s", logger.ModACP, sessionID)
+		a.recordConfigOptions(result["configOptions"])
 		if want := a.desiredModeID; want != "" && currentModeID(result) != want {
 			// The session MUST NOT be exposed (sessionID stays empty, so
 			// SendMessage blocks) until the requested mode is in force:
@@ -1950,8 +2288,8 @@ func (a *ACPAdapter) handleError(msg map[string]interface{}) {
 
 // emitMessage sends a message to the callback
 func (a *ACPAdapter) emitMessage(msg Message) {
-	if a.callback != nil {
-		a.callback(msg)
+	if callback, ok := a.callback.Load().(func(Message)); ok && callback != nil {
+		callback(msg)
 	}
 }
 
@@ -2106,7 +2444,7 @@ func (a *ACPAdapter) resetActiveTools() {
 // The watchdog surfaces that state as an error and clears the latch so the
 // next prompt gets a real chance (and a fresh watchdog window).
 func (a *ACPAdapter) turnWatchdog() {
-	ticker := time.NewTicker(15 * time.Second)
+	ticker := time.NewTicker(TurnWatchdogInterval)
 	defer ticker.Stop()
 	for range ticker.C {
 		if !a.connected.Load() {
@@ -2270,6 +2608,17 @@ func (a *ACPAdapter) applyInitialMode(sessionID, modeID string) {
 			Content: fmt.Sprintf("permission mode %s could not be applied: %v", modeID, err),
 			Meta:    map[string]interface{}{"protocol": "acp", "code": "SET_MODE_FAILED", "modeId": modeID},
 		})
+		// A delegated session is refused by its round on that report, and the
+		// round reads it only once the connection is handed over — the
+		// handshake ends on a status. The status names no session, so the
+		// session stays unexposed.
+		if a.delegated {
+			a.emitMessage(Message{
+				Type:    MessageTypeStatus,
+				Content: "mode_failed",
+				Meta:    map[string]interface{}{"protocol": "acp", "modeId": modeID},
+			})
+		}
 		return
 	}
 	a.setSessionID(sessionID)

@@ -53,4 +53,13 @@ type AdapterConfig struct {
 	// ACPModeID, when set, is applied via ACP session/set_mode before the
 	// session is exposed (claude: the shared config dir carries no defaultMode).
 	ACPModeID string
+	// TerminalEnv is the base environment for commands the engine runs through
+	// terminal/create. Nil means the bridge process environment.
+	TerminalEnv []string
+	// Delegated marks a local-only session whose every permission decision is
+	// made by local policy: terminal commands are always gated whatever the
+	// permission mode, file writes through the client are refused, file reads
+	// through the client stay inside the work directory, and a mode switch away
+	// from ACPModeID is reported as a failure.
+	Delegated bool
 }

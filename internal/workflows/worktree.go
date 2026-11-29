@@ -215,6 +215,13 @@ func (w *WorktreeManager) CleanupStaleWorktrees(activeTaskIDs map[string]bool) (
 			}
 
 			dirName := entry.Name()
+			// Delegation worktrees (delegate-{name}-{timestamp}) are never
+			// swept: they hold a delegation's work until the user removes
+			// them. Said here so a change to the task- rule below cannot
+			// start reclaiming them.
+			if strings.HasPrefix(dirName, "delegate-") {
+				continue
+			}
 			// Directory name format: task-{jobId}-{taskId}. Integration
 			// worktrees (mission-{m}) are never swept here: they hold the
 			// mission's merged result until it is delivered.

@@ -1,0 +1,191 @@
+package delegation
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/binoctal/open-agents-bridge/internal/delegation/workspace"
+)
+
+// InitResult is the answer of `delegate init`: the delegation that was made,
+// or the one that was named, and how far its workspace got. The id of the
+// delegation goes out on a line of its own before it, so a command knows the
+// id even when the installing of the dependencies fails.
+type InitResult struct {
+	Command      string       `json:"command"`
+	Status       string       `json:"status"`
+	DelegationID string       `json:"delegationId,omitempty"`
+	Name         string       `json:"name,omitempty"`
+	Workspace    string       `json:"workspace,omitempty"`
+	Branch       string       `json:"branch,omitempty"`
+	SourceRepo   string       `json:"sourceRepo,omitempty"`
+	BaseCommit   string       `json:"baseCommit,omitempty"`
+	Install      *InitInstall `json:"install,omitempty"`
+	// Skill is "ok" once the skill is in the workspace.
+	Skill     string   `json:"skill,omitempty"`
+	Commander string   `json:"commander,omitempty"`
+	Notices   []string `json:"notices"`
+	Next      string   `json:"next"`
+	Reason    string   `json:"reason,omitempty"`
+}
+
+// InitInstall says how installing the dependencies went. Output is the end of
+// what the command printed, and only when it failed.
+type InitInstall struct {
+	Command string `json:"command"`
+	Status  string `json:"status"`
+	Output  string `json:"output,omitempty"`
+}
+
+// init makes a delegation: a worktree of the repository on a branch of its
+// own, with the dependencies and the skill installed, and a record of it.
+// With an id it only finishes the workspace of that delegation, for when the
+// first run stopped at the dependencies.
+//
+// The config is pulled first: a delegation is not made for an account that
+// has none. The command's connection bounds the installing — a command that
+// goes away stops it, and the workspace stays for a second run with --id.
+func (e *Entry) init(ctx context.Context, req EntryRequest, out *entryWriter) {
+	res := InitResult{Command: CmdInit, Notices: []string{}}
+	fail := func(reason string) {
+		res.Status, res.Reason = StatusFailed, reason
+		if res.DelegationID != "" {
+			res.Next = "按 reason 处理后，运行 open-agents-bridge delegate init --id " + res.DelegationID +
+				"：工作区已经建好，这一条只把剩下的装完"
+		} else {
+			res.Next = "按 reason 处理后，运行 open-agents-bridge delegate init --repo <仓库路径>"
+		}
+		_ = out.result(res)
+	}
+
+	cfg, err := e.opt.PullConfig(ctx)
+	if err != nil {
+		fail("拉不到委托配置：" + err.Error())
+		return
+	}
+	// The installing is the only part of init that reads a setting. The rest
+	// of the settings belongs to the rounds and is reported as notices.
+	for _, problem := range CheckSettings(cfg.Settings, e.opt.Engines) {
+		if problem.Field == "installCommand" {
+			fail("装依赖命令不可用：" + problem.Reason)
+			return
+		}
+	}
+
+	var tree workspace.Tree
+	if req.DelegationID != "" {
+		d, err := e.opt.Records.Load(req.DelegationID)
+		if err != nil {
+			fail(err.Error())
+			return
+		}
+		tree = workspace.Tree{Path: d.Workspace, Branch: d.Branch, BaseCommit: d.BaseCommit, RepoKey: d.RepoKey, SourceRepo: d.SourceRepo}
+		if err := workspace.Check(&tree); err != nil {
+			// The error says itself how to get a new workspace.
+			fail("这个委托的工作区不能用了：" + err.Error())
+			return
+		}
+		res.DelegationID, res.Name = d.ID, d.Name
+	} else {
+		repo := req.Repo
+		if repo == "" {
+			repo = req.Cwd
+		}
+		made, err := workspace.CreateWorktree(e.opt.ConfigDir, repo, req.Name)
+		if err != nil {
+			fail("建不了委托工作区：" + err.Error())
+			return
+		}
+		tree = *made
+		id, err := e.opt.Records.MintID()
+		if err != nil {
+			fail("委托编号发不出来：" + err.Error())
+			return
+		}
+		res.Name = nameOfBranch(tree.Branch)
+		if err := e.opt.Records.Create(Delegation{
+			ID: id, Name: res.Name, RepoKey: tree.RepoKey, SourceRepo: tree.SourceRepo,
+			Workspace: tree.Path, Branch: tree.Branch, BaseCommit: tree.BaseCommit, CreatedAt: time.Now(),
+		}); err != nil {
+			fail("委托记录写不下来：" + err.Error())
+			return
+		}
+		res.DelegationID = id
+	}
+	res.Workspace, res.Branch, res.SourceRepo, res.BaseCommit = tree.Path, tree.Branch, tree.SourceRepo, tree.BaseCommit
+	// The id goes out first: the command line prints it before anything else,
+	// and the next steps take minutes.
+	if out.delegation(res.DelegationID) != nil {
+		return
+	}
+
+	res.Install = &InitInstall{Command: cfg.Settings.InstallCommand, Status: "ok"}
+	if output, err := workspace.InstallDeps(ctx, &tree, cfg.Settings.InstallCommand); err != nil {
+		res.Install.Status, res.Install.Output = StatusFailed, output
+		fail("工作区已建、依赖未装好：" + err.Error())
+		return
+	}
+	res.Skill = "ok"
+	if err := workspace.InstallSkill(tree.Path, e.skillDir(cfg, tree.Path)); err != nil {
+		res.Skill = StatusFailed
+		fail("工作区已建、依赖已装好，但 skill 没装上：" + err.Error())
+		return
+	}
+
+	// What would stop a round, or only the main session, is said here too:
+	// the user reads it before starting the main session, not after.
+	for _, problem := range CheckSettings(cfg.Settings, e.opt.Engines) {
+		res.Notices = append(res.Notices, problem.Field+"："+problem.Reason)
+	}
+	for _, problem := range e.identityProblems(cfg, e.roleEngines(cfg)) {
+		res.Notices = append(res.Notices, problem.Message)
+	}
+	if row, ok := cfg.Settings.Role(RoleCommander); ok {
+		res.Commander = CommanderSummary(row, cfg)
+	}
+	res.Status = "ok"
+	res.Next = "先 cd " + tree.Path + "，在里面启动主会话（指挥者），再运行 open-agents-bridge delegate start --id " +
+		res.DelegationID + " --message - 发第一轮"
+	_ = out.result(res)
+}
+
+// skillDir is where the skill goes: where the engine of the commander — the
+// main session the skill is for — reads skills inside the workspace. An
+// engine this bridge does not know gets the layout of the first one it does.
+func (e *Entry) skillDir(cfg *Config, workspaceDir string) string {
+	engines := e.roleEngines(cfg)
+	for _, role := range append([]string{RoleCommander}, DelegatedRoles...) {
+		if eng := engines[role]; eng != nil {
+			return eng.SkillDir(workspaceDir)
+		}
+	}
+	return workspace.DefaultSkillDir(workspaceDir)
+}
+
+// nameOfBranch is the short name a delegation's branch was made from. The
+// branch is delegate/<name>-<timestamp>, and the name may hold dashes itself,
+// so the timestamp is cut as a whole.
+func nameOfBranch(branch string) string {
+	name, _ := strings.CutPrefix(branch, "delegate/")
+	const stampLength = len("20060102-150405")
+	if len(name) > stampLength && name[len(name)-stampLength-1] == '-' && isStamp(name[len(name)-stampLength:]) {
+		name = name[:len(name)-stampLength-1]
+	}
+	return name
+}
+
+// isStamp tells whether s is the timestamp of a branch name: eight digits, a
+// dash, six digits.
+func isStamp(s string) bool {
+	const stampLength = len("20060102-150405")
+	if len(s) != stampLength || s[8] != '-' {
+		return false
+	}
+	for i, c := range []byte(s) {
+		if i != 8 && (c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
+}

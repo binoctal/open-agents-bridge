@@ -24,13 +24,19 @@ import (
 
 func newSendBridge(t *testing.T) *Bridge {
 	t.Helper()
-	return &Bridge{
+	b := &Bridge{
 		config:         &config.Config{MachineID: "dev-recreate"},
 		scanner:        scannerpkg.New(),
 		sessions:       sessionpkg.NewManager(),
 		msgBuffer:      NewMessageBuffer(DefaultBufferCapacity),
 		statusTrackers: make(map[string]*statusTracker),
 	}
+	// A session started through this bridge owns a real engine process.
+	// Nothing stopped them, so they outlived their tests until the binary
+	// exited: eight engines were still running after a run of this package,
+	// and every test that looks at running engines inherited them.
+	t.Cleanup(func() { b.sessions.StopAll() })
+	return b
 }
 
 // offlineMessages drains the offline buffer into decoded Messages — with no
@@ -70,7 +76,7 @@ func TestSessionSendAutoRecreateNoWorkDirRefused(t *testing.T) {
 		Type: "session:send",
 		Payload: map[string]interface{}{
 			"sessionId": "sess-noparams",
-			"machineId":  "dev-recreate",
+			"machineId": "dev-recreate",
 			"content":   "hello",
 		},
 		Timestamp: time.Now().UnixMilli(),
@@ -107,7 +113,7 @@ func TestSessionSendAutoRecreateWithParamsLandsInWorkDir(t *testing.T) {
 		Type: "session:send",
 		Payload: map[string]interface{}{
 			"sessionId":      "sess-withparams",
-			"machineId":       "dev-recreate",
+			"machineId":      "dev-recreate",
 			"content":        "hello",
 			"cliType":        "replay",
 			"workDir":        dir,
@@ -165,7 +171,7 @@ func TestSessionResumeControlledRecreate(t *testing.T) {
 		Type: "session:resume",
 		Payload: map[string]interface{}{
 			"sessionId":      "sess-resume",
-			"machineId":       "dev-recreate",
+			"machineId":      "dev-recreate",
 			"cliType":        "replay",
 			"workDir":        dir,
 			"permissionMode": "default",
@@ -204,7 +210,7 @@ func TestSessionResumeNoParamsStillFails(t *testing.T) {
 		Type: "session:resume",
 		Payload: map[string]interface{}{
 			"sessionId": "sess-resume-bare",
-			"machineId":  "dev-recreate",
+			"machineId": "dev-recreate",
 		},
 		Timestamp: time.Now().UnixMilli(),
 	})

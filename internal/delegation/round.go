@@ -1,0 +1,1282 @@
+package delegation
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/binoctal/open-agents-bridge/internal/delegation/engine"
+	"github.com/binoctal/open-agents-bridge/internal/delegation/workspace"
+	"github.com/binoctal/open-agents-bridge/internal/protocol"
+	"github.com/binoctal/open-agents-bridge/internal/session"
+)
+
+// Time limits of a round. Variables so a test can shorten them.
+var (
+	// StartTimeout is how long a session may take to be ready.
+	StartTimeout = 60 * time.Second
+	// CancelGrace is how long a session gets to stop after it was asked to
+	// before it is closed.
+	CancelGrace = 10 * time.Second
+	// StopWait is how long a stopping bridge waits for the running round to
+	// write its record.
+	StopWait = 15 * time.Second
+	// timeoutUnit is what one configured minute of the time limit lasts. A
+	// test shortens it; the settings only take whole minutes of five or more.
+	timeoutUnit = time.Minute
+)
+
+const (
+	// pumpInterval is how often a round looks again when nothing wakes it.
+	pumpInterval = 50 * time.Millisecond
+	// probePrompt is what the first-use check sends.
+	probePrompt = "只回复 OK"
+	// stderrKept is how many of the engine's last stderr lines a failure
+	// quotes.
+	stderrKept = 5
+	// stderrLineChars bounds one quoted stderr line.
+	stderrLineChars = 200
+	// agentLogsDir is where the engine writes its own logs, under the role's
+	// private config directory.
+	agentLogsDir = "agent-logs"
+	// hooksDirName is the directory of a delegation's git hooks.
+	hooksDirName = "hooks"
+)
+
+// abort ends the round's flow where it stands. A round is one sequence of
+// steps, each of which can refuse; the step that cannot go on raises this,
+// and the one place that catches it writes the record.
+type abort struct{ status, reason string }
+
+// outcome is why a wait for a session ended.
+type outcome uint8
+
+const (
+	// outcomeDone: the wait's own condition was met.
+	outcomeDone outcome = iota
+	// outcomeLimit: the time the wait was given passed.
+	outcomeLimit
+	// outcomeHalted: the round is being stopped or ran out of time.
+	outcomeHalted
+)
+
+// failure is what ended a session's turn other than a normal end.
+type failure struct{ status, reason string }
+
+// liveSession is a session the round has taken. The round's goroutine alone
+// reads and writes it.
+type liveSession struct {
+	sess *session.Session
+	id   string
+	// probe is true for the one-off session of the first-use check.
+	probe bool
+	// exposed is true once the engine said the session is ready.
+	exposed bool
+	// busy is true from the moment a prompt was sent until the turn ended.
+	busy bool
+	// said is when the round last handled something the session reported, and
+	// when it sent the prompt. It is what the round measures silence from
+	// when the engine keeps no time of its own.
+	said time.Time
+	// over is true once the engine said the turn ended.
+	over bool
+	// stopReason is how the engine said the turn ended.
+	stopReason string
+	// fail is set when the session reported something that ends the round.
+	fail *failure
+	// kept is true when the session is left open for a later round.
+	kept bool
+}
+
+// failWith records why the session's round failed and reports whether it did.
+// The first failure is the one that counts: it names the cause. What the
+// engine reports afterwards — its process leaving, another error, often in
+// the same batch of messages — is the consequence, and would turn a stall
+// (whose session is dropped) or a precise reason into a vaguer failure.
+func (ls *liveSession) failWith(status, reason string) bool {
+	if ls.fail != nil {
+		return false
+	}
+	ls.fail = &failure{status, reason}
+	return true
+}
+
+// stallGrace is how much longer than the engine's longest idle budget the
+// round waits before it judges a turn stalled by itself: the watchdog looks
+// only every protocol.TurnWatchdogInterval, and it must always look first.
+const stallGrace = time.Minute
+
+// stallAfter is how long a busy session may stay silent before the round
+// judges it stalled without the engine saying so. A test shortens it.
+var stallAfter = func() time.Duration { return protocol.TurnIdleLimit(true) + stallGrace }
+
+// lastHeard is when the engine last heard from its agent or talked to it. A
+// frame the round never sees — an update of a kind it does not know — counts
+// for the engine and keeps the turn alive; only an engine that keeps no such
+// time is measured by what the round handled.
+func (ls *liveSession) lastHeard() time.Time {
+	if heard, ok := ls.sess.Protocol.LastActivity(); ok {
+		return heard
+	}
+	return ls.said
+}
+
+// stalled is the round's own judge of a turn that stopped, behind the
+// engine's. The engine's watchdog is the one that knows a stall and reports
+// it; the round waits a minute longer than the longest budget that watchdog
+// gives a turn, and ends the round itself only when the engine then still
+// said nothing — a watchdog that is missing, or that lost track of the turn.
+// Without this a round with no time limit could hang forever.
+func (r *runner) stalled(ls *liveSession) bool {
+	if !ls.busy || r.aborting || time.Since(ls.lastHeard()) <= stallAfter() {
+		return false
+	}
+	return ls.failWith(StatusStalled, "模型这一轮卡死了，这个会话不再使用（"+minutesSeconds(stallAfter())+"内引擎线路上没有任何动静，引擎自己没有报卡死）")
+}
+
+// runner runs one round from its first step to its record. Everything in it
+// belongs to the round's goroutine; the job is what other goroutines see.
+type runner struct {
+	m   *Manager
+	j   *job
+	req Request
+	n   int
+	// dir is the delegation's record directory; hooks holds this round's
+	// git hooks.
+	dir   string
+	hooks string
+	ctx   context.Context
+
+	stream   *eventStream
+	started  time.Time
+	deadline time.Time
+	headed   bool
+
+	d    Delegation
+	cfg  *Config
+	row  RoleConfig
+	prof Profile
+	eng  engine.Engine
+	// preset is the permission preset of the role: what the role may do is
+	// decided by the local policy from it.
+	preset string
+	// mode is the engine's permission mode the sessions of the round run in.
+	mode  string
+	limit time.Duration
+	// key is the hash of the role's configuration. It decides whether the
+	// first-use check was done and which session may be continued.
+	key string
+
+	opened []*liveSession
+	task   *liveSession
+	// guarded is when the engine's own settings were looked at last.
+	guarded time.Time
+	// base is the usage the continued session had before this round.
+	base   Usage
+	reused bool
+
+	sent      bool
+	answer    answerLog
+	block     strings.Builder
+	blockLen  int
+	final     string
+	denied    []DeniedCommand
+	usage     Usage
+	seenUsage bool
+	authKind  *string
+	modelNow  string
+	stderr    []string
+
+	events   int
+	eventCut bool
+	// aborting is true once the round is being stopped: what the session
+	// still reports no longer gives the round a status of its own.
+	aborting bool
+}
+
+func newRunner(m *Manager, j *job) *runner {
+	return &runner{m: m, j: j, req: j.req, n: j.number}
+}
+
+// round is the whole life of one round. Whatever step refuses, the record is
+// written once, here.
+func (r *runner) round() {
+	r.started = time.Now()
+	var cancel context.CancelFunc
+	r.ctx, cancel = r.context()
+	defer cancel()
+
+	status, reason := StatusCompleted, ""
+	func() {
+		defer func() {
+			if v := recover(); v != nil {
+				a, ok := v.(abort)
+				if !ok {
+					panic(v)
+				}
+				status, reason = a.status, a.reason
+			}
+		}()
+		r.prepare()
+	}()
+	r.end(status, reason)
+}
+
+// context is cancelled when the bridge stops or the round is asked to stop,
+// so that a request to the cloud or to a platform ends at once.
+func (r *runner) context() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-r.m.stopped:
+			cancel()
+		case <-r.j.cancel:
+			cancel()
+		}
+	}()
+	return ctx, cancel
+}
+
+func (r *runner) raise(status, reason string) { panic(abort{status, reason}) }
+
+// stopping raises when the bridge or the caller is stopping the round. It
+// gives the round the status that belongs to that, whatever else went wrong
+// on the way.
+func (r *runner) stopping() {
+	select {
+	case <-r.m.stopped:
+		r.raise(StatusInterrupted, reasonInterrupted)
+	default:
+	}
+	select {
+	case <-r.j.cancel:
+		r.raise(StatusCancelled, r.j.whyCancel())
+	default:
+	}
+}
+
+// halted tells whether the round must not go on waiting.
+func (r *runner) halted() bool {
+	select {
+	case <-r.m.stopped:
+		return true
+	default:
+	}
+	select {
+	case <-r.j.cancel:
+		return true
+	default:
+	}
+	return !r.deadline.IsZero() && !time.Now().Before(r.deadline)
+}
+
+// halt ends a wait the round's own limits cut short. It raises with the
+// status that applies; when nothing applies any more — the turn ended in the
+// same moment — it returns.
+func (r *runner) halt() {
+	select {
+	case <-r.m.stopped:
+		// A stopping bridge closes its sessions; the round is not kept
+		// waiting for one to end nicely.
+		r.raise(StatusInterrupted, reasonInterrupted)
+	default:
+	}
+	select {
+	case <-r.j.cancel:
+		r.stopTurn(r.j.whyCancel())
+		r.raise(StatusCancelled, r.j.whyCancel())
+	default:
+	}
+	if !r.deadline.IsZero() && !time.Now().Before(r.deadline) {
+		r.stopTurn("round time limit")
+		r.raise(StatusTimedOut, timeoutReason(r.limit))
+	}
+}
+
+// stopTurn asks the task session to end its turn and gives it its grace.
+func (r *runner) stopTurn(reason string) {
+	ls := r.task
+	if ls == nil || ls.sess == nil || !ls.exposed || ls.over || ls.fail != nil {
+		return
+	}
+	r.aborting = true
+	_ = ls.sess.Protocol.SendMessage(protocol.Message{Type: protocol.MessageTypeCancel, Content: reason})
+	r.pump(ls, func() bool { return ls.over || ls.fail != nil }, CancelGrace)
+}
+
+func timeoutReason(limit time.Duration) string {
+	return "到了 " + minutesSeconds(limit) + " 的时限，这一轮被停下；已经改动的文件留在工作区"
+}
+
+// prepare is the ordered way from the config to the answer. Every step that
+// does not pass refuses the round: a session that was not built is not
+// built, one that was is closed when the round ends, and the task is never
+// sent.
+func (r *runner) prepare() {
+	r.stream = newEventStream(r.req.Role, "", r.started, r.sink)
+	d, err := r.m.opt.Store.Load(r.req.DelegationID)
+	if err != nil {
+		r.raise(StatusFailed, "读不到委托记录："+err.Error())
+	}
+	r.d = d
+	r.stream.workspace = d.Workspace
+	r.hooks = filepath.Join(r.m.opt.Store.Dir(d.ID), hooksDirName)
+	if err := r.m.opt.Store.SaveRun(r.openRow()); err != nil {
+		r.raise(StatusFailed, "写不了这一轮的记录："+err.Error())
+	}
+
+	// 1. The config of this very moment, never a cached one.
+	r.loadConfig()
+
+	// 2. The main session must not sit on the executor's platform.
+	if refusal := CheckCommander(r.eng, r.req.CommanderHost, engineProfile(r.prof)); refusal != "" {
+		r.raise(StatusRefused, refusal)
+	}
+
+	// 3. Every delegated role must be able to run as its own profile.
+	if problems := RoleProblems(Reconcile(r.cfg, r.eng, r.m.opt.ProcessEnv), r.req.Role); len(problems) > 0 {
+		r.raise(StatusRefused, DescribeIdentityProblems(problems))
+	}
+
+	// 4. The configured model must be one the platform offers, as far as
+	// the platform says.
+	if refusal := CheckModel(r.eng, r.row.Model, r.m.models.List(r.ctx, r.eng, r.cfg, r.req.Role, nil)); refusal != "" {
+		r.stopping()
+		r.raise(StatusRefused, refusal)
+	}
+
+	// 5. The git hooks of this round must be in place before any terminal
+	// opens: a hook that cannot be installed stops the round.
+	if err := r.m.opt.Hooks.Install(r.hooks); err != nil {
+		r.raise(StatusRefused, "装不上 git 钩子，这一轮不开始："+err.Error())
+	}
+
+	// 6. The prompt comes from the cloud's template and nowhere else, and
+	// the workspace must be there to receive it.
+	prompt, err := RenderPrompt(TemplateFor(r.cfg.Settings, r.req.Role), r.req.Message)
+	if err != nil {
+		r.raise(StatusRefused, PromptRefusal(templateKind(r.req.Role), err))
+	}
+	if err := workspace.Check(&workspace.Tree{Path: d.Workspace, SourceRepo: d.SourceRepo}); err != nil {
+		r.raise(StatusRefused, "委托工作区不可用："+err.Error())
+	}
+
+	// 7. A session — continued or new — whose model reads back as configured.
+	r.take()
+
+	// 8. The first round of a role under a configuration proves the role
+	// can answer at all.
+	r.firstUse()
+
+	// 9. The task: written down first, so a round that sent it always has a
+	// record of what it sent.
+	if err := r.m.opt.Store.WritePrompt(d.ID, r.n, r.req.Role, prompt); err != nil {
+		r.raise(StatusFailed, "任务内容记不下来，这一轮不开始："+err.Error())
+	}
+	r.ask(prompt)
+}
+
+// openRow is the record of the round while it runs.
+func (r *runner) openRow() Run {
+	started := r.started
+	return Run{
+		DelegationID:         r.req.DelegationID,
+		Number:               r.n,
+		Role:                 r.req.Role,
+		Status:               StatusRunning,
+		RequestID:            r.req.RequestID,
+		AuthKind:             nil,
+		StartedAt:            &started,
+		LimitMs:              r.limit.Milliseconds(),
+		FilesChanged:         []string{},
+		FilesChangedAbsolute: []string{},
+		CommandsDenied:       []DeniedCommand{},
+	}
+}
+
+// loadConfig pulls the config, re-checks it, and settles everything the
+// round runs with.
+func (r *runner) loadConfig() {
+	cfg, err := r.m.opt.PullConfig(r.ctx)
+	if err != nil {
+		r.stopping()
+		r.raise(StatusRefused, "拉不到委托配置："+err.Error())
+	}
+	r.cfg = cfg
+	r.m.rememberConfig(cfg)
+	if problems := RoundProblems(CheckSettings(cfg.Settings, r.m.opt.Engines)); len(problems) > 0 {
+		r.raise(StatusRefused, DescribeProblems(problems))
+	}
+	row, _ := cfg.Settings.Role(r.req.Role)
+	p, ok := cfg.Profile(r.req.Role)
+	if !ok {
+		r.raise(StatusRefused, "「"+RoleName(r.req.Role)+"」选的身份档案在云端已经不存在，请到设置页的「委托」卡片重新选择")
+	}
+	r.row, r.prof, r.eng = row, p, r.m.opt.Engines[row.Engine]
+
+	r.preset = PresetReadonly
+	if r.req.Role == RoleImplementer {
+		r.preset = cfg.Settings.ImplementerPermission
+	}
+	mode, ok := r.eng.PresetMode(r.preset)
+	if !ok {
+		r.raise(StatusRefused, "引擎不认识权限「"+r.preset+"」，这一轮不开始")
+	}
+	r.mode = mode
+	r.limit = time.Duration(cfg.Settings.TimeoutMinutes) * timeoutUnit
+	r.deadline = r.started.Add(r.limit)
+	r.key, _ = RoleKey(cfg, r.eng, r.req.Role)
+
+	r.j.show(func(v *liveView) { v.limitMs = r.limit.Milliseconds() })
+	r.stream.Header(r.req.DelegationID, r.n, row.Model, r.limit)
+	r.headed = true
+}
+
+// take settles which session the round runs on: the implementer's session
+// of the last round when it is the same delegation under the same
+// configuration and nobody asked for a fresh one, else a new session. The
+// one session kept on the machine is always claimed here: a round that
+// cannot continue it closes it. The session the round keeps reads back the
+// configured model; one that does not is closed and never receives a task.
+func (r *runner) take() {
+	keep := r.req.Role == RoleImplementer && !r.req.Fresh
+	sid, staleID, base := r.m.claim(r.d.ID, r.key, keep)
+	if staleID != "" {
+		r.m.closeSession(staleID)
+	}
+	// Nothing runs while a file of the engine's own could let a session act
+	// without asking the policy. The session kept from the round before runs
+	// under the same files, so it is closed and not gone on with.
+	if problem := EngineSettingsProblem(r.eng, r.d.Workspace, r.eng.ConfigDirFor(r.m.opt.Store.Dir(r.d.ID), r.req.Role)); problem != "" {
+		if sid != "" {
+			r.m.closeSession(sid)
+		}
+		r.raise(StatusRefused, problem)
+	}
+	r.guarded = time.Now()
+	if sid != "" {
+		sess := r.m.opt.Sessions.Get(sid)
+		if sess != nil && sess.Protocol != nil && sess.Protocol.IsConnected() &&
+			CheckReadBackModel(r.eng, r.row.Model, sess.Protocol.ReportedModel()) == "" {
+			ls := &liveSession{sess: sess, id: sid, exposed: true}
+			r.m.own(sid, r.j)
+			r.opened = append(r.opened, ls)
+			r.task, r.base, r.reused = ls, base, true
+			r.modelNow = SessionModel(r.eng, r.row.Model, sess.Protocol.ReportedModel())
+			return
+		}
+		// Gone, or no longer on the configured model: it is closed and
+		// the round takes a new one.
+		r.m.closeSession(sid)
+	}
+	r.task = r.open(false)
+	r.base, r.reused = Usage{}, false
+	r.modelNow = r.readBack(r.task)
+}
+
+// open starts a session of the role and waits until the engine says it is
+// ready and reports the configured model.
+func (r *runner) open(probe bool) *liveSession {
+	id := r.sessionID(probe)
+	// The round owns the id before the session exists: a session reports
+	// while it starts.
+	r.m.own(id, r.j)
+	spec, err := r.spec(id)
+	if err != nil {
+		r.m.disown(id)
+		r.raise(StatusRefused, "建不了这一个角色的私有目录，这一轮不开始："+err.Error())
+	}
+	// The model a session runs on is the one its launch environment carries;
+	// a session that would start without it never starts.
+	if problem := CheckLaunchEnv(r.row.Model, spec.Env); problem != "" {
+		r.m.disown(id)
+		r.raise(StatusRefused, problem)
+	}
+	// Preparing the launch took a moment; the engine's settings are looked at
+	// once more in the moment the session starts, and watched from here on.
+	if problem := EngineSettingsProblem(r.eng, r.d.Workspace, r.eng.ConfigDirFor(r.m.opt.Store.Dir(r.d.ID), r.req.Role)); problem != "" {
+		r.m.disown(id)
+		r.raise(StatusRefused, problem)
+	}
+	r.guarded = time.Now()
+	sess, err := r.m.opt.Sessions.StartDelegatedSession(spec)
+	if err != nil {
+		r.m.disown(id)
+		r.stopping()
+		r.raise(StatusFailed, "会话没起来："+err.Error())
+	}
+	ls := &liveSession{sess: sess, id: id, probe: probe}
+	r.opened = append(r.opened, ls)
+	r.ready(ls)
+	return ls
+}
+
+// spec is what the session manager needs to start a session: the engine's
+// command, the identity the profile and the model give, and the environment
+// the terminals of the session start from.
+func (r *runner) spec(id string) (session.DelegatedSessionSpec, error) {
+	configDir := r.eng.ConfigDirFor(r.m.opt.Store.Dir(r.d.ID), r.req.Role)
+	// The engine would make its config directory open to everyone; what the
+	// role says is kept there.
+	for _, dir := range []string{configDir, filepath.Join(configDir, agentLogsDir)} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return session.DelegatedSessionSpec{}, err
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return session.DelegatedSessionSpec{}, err
+		}
+	}
+	terminalEnv := make([]string, 0, len(r.m.opt.ProcessEnv)+8)
+	terminalEnv = append(terminalEnv, r.m.opt.ProcessEnv...)
+	terminalEnv = append(terminalEnv, r.m.opt.Hooks.Env(r.hooks)...)
+	return session.DelegatedSessionSpec{
+		DelegationID:   r.d.ID,
+		Role:           r.req.Role,
+		WorkDir:        r.d.Workspace,
+		CLIType:        r.eng.CLIType(),
+		SessionID:      id,
+		PermissionMode: r.mode,
+		EngineModeID:   r.eng.EngineModeID(r.mode),
+		Env: r.eng.LaunchEnv(engine.LaunchInput{
+			Profile:   engineProfile(r.prof),
+			Model:     r.row.Model,
+			ConfigDir: configDir,
+			LogDir:    filepath.Join(configDir, agentLogsDir),
+		}),
+		TerminalEnv: terminalEnv,
+	}, nil
+}
+
+// sessionID mints the id of a session of the round. It names the delegation,
+// the round and the role, so a log line can be traced back.
+func (r *runner) sessionID(probe bool) string {
+	suffix := strings.TrimPrefix(NewID(), "dl-")
+	if probe {
+		return fmt.Sprintf("dl-%s-%d-%s-p%s", r.d.ID[3:], r.n, r.req.Role, suffix[:4])
+	}
+	return fmt.Sprintf("dl-%s-%d-%s-%s", r.d.ID[3:], r.n, r.req.Role, suffix)
+}
+
+// ready waits until the engine says the session is ready.
+func (r *runner) ready(ls *liveSession) {
+	// A session that failed on the way (the engine died, the permission mode
+	// could not be applied) ends the wait at once; there is nothing to expose.
+	if r.pump(ls, func() bool { return ls.exposed || ls.fail != nil }, StartTimeout) == outcomeHalted {
+		r.halt()
+	}
+	if ls.exposed {
+		return
+	}
+	r.stopping()
+	if r.halted() {
+		r.halt()
+	}
+	if ls.fail != nil {
+		r.raise(ls.fail.status, ls.fail.reason)
+	}
+	r.raise(StatusFailed, "会话没能在 "+minutesSeconds(StartTimeout)+" 内准备好"+r.stderrTail())
+}
+
+// readBack checks the model the session reports for itself against the
+// configured one and returns the model the round says it runs on. A session
+// that reports another model receives nothing.
+func (r *runner) readBack(ls *liveSession) string {
+	reported := ls.sess.Protocol.ReportedModel()
+	if refusal := CheckReadBackModel(r.eng, r.row.Model, reported); refusal != "" {
+		r.raise(StatusRefused, refusal)
+	}
+	return SessionModel(r.eng, r.row.Model, reported)
+}
+
+// firstUse proves, once per role and configuration in this bridge run, that
+// the role can answer: a one-off session is asked to reply OK and is closed
+// afterwards.
+func (r *runner) firstUse() {
+	if r.m.probed(r.key) {
+		return
+	}
+	ls := r.open(true)
+	model := r.readBack(ls)
+	budget := ProbeTimeout
+	if left := time.Until(r.deadline); left < budget {
+		budget = left
+	}
+	if budget <= 0 {
+		r.halt()
+	}
+	ls.busy, ls.said = true, time.Now()
+	if err := ls.sess.Protocol.SendMessage(protocol.Message{Type: protocol.MessageTypeContent, Content: probePrompt}); err != nil {
+		r.probeFailed(model, "任务内容发不出去："+err.Error())
+	}
+	problem := ""
+	waited := r.pump(ls, func() bool { return ls.over || ls.fail != nil }, budget)
+	switch {
+	case waited == outcomeHalted:
+		r.halt()
+		problem = "这一轮在探活结束前被停下"
+	case waited == outcomeLimit:
+		problem = minutesSeconds(budget) + "内没有结束"
+	case ls.fail != nil:
+		problem = ls.fail.reason
+	case ls.stopReason != "" && ls.stopReason != "end_turn":
+		problem = "模型以 " + ls.stopReason + " 结束，没有正常收尾"
+	}
+	if problem != "" {
+		r.probeFailed(model, problem)
+	}
+	r.stream.Probe(model, true)
+	r.m.markProbed(r.key)
+	// The check is over: its session has done what it was for and gives its
+	// place back before the task begins.
+	r.retire(ls)
+}
+
+// retire closes a session the round is done with and forgets it. What the
+// session still reports is dropped, and it is not closed a second time when
+// the round ends.
+func (r *runner) retire(ls *liveSession) {
+	r.m.closeSession(ls.id)
+	_ = r.j.take(ls.id)
+	kept := r.opened[:0]
+	for _, open := range r.opened {
+		if open != ls {
+			kept = append(kept, open)
+		}
+	}
+	r.opened = kept
+}
+
+func (r *runner) probeFailed(model, problem string) {
+	r.stream.Probe(model, false)
+	r.raise(StatusRefused, "探活没通过："+RoleName(r.req.Role)+" "+model+"："+problem)
+}
+
+// ask sends the prompt and handles what the session reports until the turn
+// ends or the round is stopped.
+func (r *runner) ask(prompt string) {
+	// The task session's model was read back when the round took it, before
+	// anything of the task existed.
+	ls := r.task
+	r.resetBlock()
+	ls.busy, ls.said = true, time.Now()
+	if err := ls.sess.Protocol.SendMessage(protocol.Message{Type: protocol.MessageTypeContent, Content: prompt}); err != nil {
+		ls.busy = false
+		r.raise(StatusFailed, "任务内容发不出去："+err.Error())
+	}
+	r.sent = true
+	if r.pump(ls, func() bool { return ls.over || ls.fail != nil }, 0) == outcomeHalted {
+		r.halt()
+	}
+	// A stop asked while the turn was ending still counts.
+	r.stopping()
+	if ls.fail != nil {
+		r.raise(ls.fail.status, ls.fail.reason)
+	}
+	if !ls.over {
+		r.raise(StatusFailed, "这一轮在模型答复之前停下了")
+	}
+	switch ls.stopReason {
+	case "", "end_turn":
+	case "cancelled":
+		r.raise(StatusCancelled, "模型会话报告这一轮被取消")
+	default:
+		r.stream.Note("模型这一轮以 " + ls.stopReason + " 收尾")
+	}
+	r.blockEnd()
+}
+
+// pump handles what one session reports until its condition is met, the
+// time given passes, or the round must stop. The round's goroutine is the
+// only one that touches a session, so nothing it sends interleaves.
+func (r *runner) pump(ls *liveSession, until func() bool, limit time.Duration) outcome {
+	var limitC <-chan time.Time
+	if limit > 0 {
+		timer := time.NewTimer(limit)
+		defer timer.Stop()
+		limitC = timer.C
+	}
+	// What the session said last is always taken before the wait is given
+	// up, so a turn that ended on the limit is not reported as cut short.
+	over := func(out outcome) outcome {
+		r.drain(ls)
+		if until() {
+			return outcomeDone
+		}
+		return out
+	}
+	for {
+		r.drain(ls)
+		if until() {
+			return outcomeDone
+		}
+		if r.stalled(ls) {
+			// The failure is in; the look at the top of the loop sees it.
+			continue
+		}
+		r.watchSettings()
+		if r.aborting {
+			// The session was asked to stop; its answer is all that is
+			// waited for, whatever else is stopping.
+			select {
+			case <-r.j.wake:
+			case <-limitC:
+				return over(outcomeLimit)
+			case <-time.After(pumpInterval):
+			}
+			continue
+		}
+		if r.halted() {
+			return outcomeHalted
+		}
+		wait := r.stream.Tick()
+		if wait < pumpInterval {
+			wait = pumpInterval
+		}
+		timer := time.NewTimer(wait)
+		var out outcome
+		select {
+		case <-r.j.wake:
+		case <-limitC:
+			out = outcomeLimit
+		case <-timer.C:
+		case <-r.m.stopped:
+			out = outcomeHalted
+		case <-r.j.cancel:
+			out = outcomeHalted
+		}
+		timer.Stop()
+		if out != outcomeDone {
+			return over(out)
+		}
+	}
+}
+
+// drain takes everything the session said since the last look.
+func (r *runner) drain(ls *liveSession) {
+	for _, msg := range r.j.take(ls.id) {
+		ls.said = time.Now()
+		r.handle(ls, msg)
+	}
+}
+
+// watchSettings looks at the engine's own settings while a session of the
+// round is live. The round's goroutine calls it from pump, so the look and
+// the handling of what a session reports never interleave. The engine takes
+// in a settings file written under a running session only a few seconds
+// later; a change that would let it act without asking the policy ends the
+// round before that. The sessions are closed, not asked to stop: there is
+// nothing to wait for from them.
+func (r *runner) watchSettings() {
+	if time.Since(r.guarded) < SettingsWatchInterval {
+		return
+	}
+	r.guarded = time.Now()
+	change := EngineSettingsChange(r.eng, r.d.Workspace, r.eng.ConfigDirFor(r.m.opt.Store.Dir(r.d.ID), r.req.Role))
+	if change == "" {
+		return
+	}
+	r.aborting = true
+	for _, ls := range r.opened {
+		r.m.closeSession(ls.id)
+	}
+	r.stream.Note(change)
+	// A stop already asked for keeps its status.
+	r.stopping()
+	r.raise(StatusFailed, change)
+}
+
+// handle takes one message of a session of the round.
+func (r *runner) handle(ls *liveSession, msg protocol.Message) {
+	if ls.over {
+		// What arrives after the turn ended is dropped; only the usage
+		// that follows the end still counts.
+		if msg.Type == protocol.MessageTypeUsage {
+			r.takeUsage(ls, msg)
+		}
+		return
+	}
+	switch msg.Type {
+	case protocol.MessageTypePermission:
+		r.decide(ls, msg)
+	case protocol.MessageTypeContent:
+		if msg.Meta["role"] == "user" {
+			return
+		}
+		if text, ok := msg.Content.(string); ok && ls == r.task && r.sent {
+			r.text(text)
+		}
+	case protocol.MessageTypeThought:
+		r.blockEnd()
+	case protocol.MessageTypeToolCall:
+		if tc, ok := msg.Content.(protocol.ToolCall); ok {
+			r.blockEnd()
+			r.stream.ToolCall(tc)
+		}
+	case protocol.MessageTypeUsage:
+		r.takeUsage(ls, msg)
+	case protocol.MessageTypeStatus:
+		r.status(ls, msg)
+	case protocol.MessageTypeError:
+		r.error(ls, msg)
+	}
+}
+
+// text takes a chunk of the model's answer.
+func (r *runner) text(text string) {
+	r.answer.add(text)
+	r.stream.Text(text)
+	if r.blockLen >= MaxFinalFileChars {
+		return
+	}
+	r.block.WriteString(text)
+	r.blockLen += utf8.RuneCountInString(text)
+}
+
+// blockEnd closes the block of answer text that was streaming: the answer
+// that follows the last tool call is the round's answer.
+func (r *runner) blockEnd() {
+	if text := strings.TrimSpace(r.block.String()); text != "" {
+		r.final = text
+	}
+	r.resetBlock()
+}
+
+func (r *runner) resetBlock() {
+	r.block.Reset()
+	r.blockLen = 0
+}
+
+// decide answers a permission request with the local policy. An allowance
+// counts only as the request's own allow-once option — never as a way of
+// allowing for good — and everything else is refused with the policy's
+// reason, which the engine shows in place of what was asked for.
+func (r *runner) decide(ls *liveSession, msg protocol.Message) {
+	req, ok := msg.Content.(protocol.PermissionRequest)
+	if !ok {
+		return
+	}
+	d := r.m.opt.Decide.Decide(req, r.d.Workspace, r.preset)
+	once := req.AllowOnceOption()
+	var reply protocol.PermissionResponse
+	switch {
+	case d.Allow && d.OptionID != "" && d.OptionID == once:
+		reply = protocol.PermissionResponse{ID: req.ID, OptionID: d.OptionID}
+	default:
+		reason := d.Reason
+		if d.Allow {
+			reason = "本地策略放行了，但这个请求没有「只放行这一次」的选项，按拒绝处理"
+		}
+		reject := req.RejectOption()
+		if reject == "" {
+			// Nothing can be sent that refuses; the round cannot go on
+			// with a request hanging.
+			r.stream.Note("引擎的权限请求没有拒绝选项，这一轮停在这里")
+			ls.failWith(StatusFailed, "引擎的权限请求没有拒绝选项，这一轮停在这里")
+			return
+		}
+		reply = protocol.PermissionResponse{ID: req.ID, OptionID: reject, Reason: reason}
+	}
+	if err := ls.sess.Protocol.SendMessage(protocol.Message{Type: protocol.MessageTypePermission, Content: reply}); err != nil {
+		ls.failWith(StatusFailed, "权限答复发不出去："+err.Error())
+		return
+	}
+	if reply.OptionID == once {
+		r.stream.Allowed(req, d.Reason)
+		return
+	}
+	r.stream.Denied(req, reply.Reason)
+}
+
+// status takes a status report of a session.
+func (r *runner) status(ls *liveSession, msg protocol.Message) {
+	meta := msg.Meta
+	switch {
+	case meta["exit_code"] != nil:
+		ls.over, ls.busy = true, false
+		if r.aborting {
+			break
+		}
+		if ls.failWith(StatusFailed, fmt.Sprintf("模型进程退出了（退出码 %v）", meta["exit_code"])+r.stderrTail()) {
+			break
+		}
+		// The failure that came first stands. The exit adds what that one
+		// could not have: the last lines of stderr.
+		ls.fail.reason += r.stderrTail()
+	case msg.Content == protocol.StatusIdle && meta["sessionId"] != nil:
+		ls.exposed = true
+	case msg.Content == protocol.StatusIdle && meta["stopReason"] != nil:
+		ls.over, ls.busy = true, false
+		ls.stopReason, _ = meta["stopReason"].(string)
+	case msg.Content == "auth_status":
+		if kind, _ := meta["authKind"].(string); kind != "" && ls == r.task {
+			// The kind of identity the session reports for itself is a
+			// receipt in the record, never a reason to refuse.
+			r.authKind = &kind
+		}
+	case msg.Content == "config_update":
+		// A model that changes once the round runs is written down as it is
+		// — unless the engine reports a slot of its own, which is the same
+		// model to the round as before.
+		if ls == r.task {
+			r.modelNow = SessionModel(r.eng, r.row.Model, ls.sess.Protocol.ReportedModel())
+		}
+	}
+}
+
+// error takes an error report of a session. What the engine wrote on stderr
+// is kept for a failure to quote; the rest says how the round ended.
+func (r *runner) error(ls *liveSession, msg protocol.Message) {
+	detail, _ := msg.Content.(string)
+	if msg.Meta["source"] == "stderr" {
+		r.stderr = appendTail(r.stderr, Cut(oneLine(detail), stderrLineChars), stderrKept)
+		return
+	}
+	if r.aborting || ls.over {
+		return
+	}
+	code, named := msg.Meta["code"].(string)
+	switch {
+	case named && code == "SET_MODE_FAILED":
+		ls.failWith(StatusRefused, "引擎没能进入「"+r.mode+"」权限模式，这一轮不开始（引擎原话："+detail+"）")
+	case named && code == "DELEGATED_MODE_CHANGED":
+		ls.failWith(StatusFailed, "委托会话的权限模式被改掉了，只允许「"+r.mode+"」；这一轮停在这里（引擎原话："+detail+"）")
+	case named && code == "TURN_IDLE_TIMEOUT":
+		ls.failWith(StatusStalled, "模型这一轮卡死了，这个会话不再使用（引擎原话："+detail+"）")
+	case msg.Meta["stopReason"] == "refusal":
+		ls.failWith(StatusFailed, "模型拒绝继续（引擎原话："+detail+"）")
+	case !named && msg.Meta["code"] != nil:
+		ls.failWith(StatusFailed, "引擎报错："+detail)
+	}
+}
+
+// stderrTail quotes what the engine last wrote on stderr.
+func (r *runner) stderrTail() string {
+	if len(r.stderr) == 0 {
+		return ""
+	}
+	return "（引擎标准错误的最后几行：" + strings.Join(r.stderr, " | ") + "）"
+}
+
+// takeUsage keeps the latest counters of the task session. They count over
+// the life of a session, so each one only ever grows here.
+func (r *runner) takeUsage(ls *liveSession, msg protocol.Message) {
+	stats, ok := msg.Content.(protocol.UsageStats)
+	if !ok || ls != r.task {
+		return
+	}
+	r.usage.InputTokens = max(r.usage.InputTokens, stats.InputTokens)
+	r.usage.OutputTokens = max(r.usage.OutputTokens, stats.OutputTokens)
+	r.usage.CacheCreation = max(r.usage.CacheCreation, stats.CacheCreation)
+	r.usage.CacheRead = max(r.usage.CacheRead, stats.CacheRead)
+	r.usage.ContextSize = max(r.usage.ContextSize, stats.ContextSize)
+	r.seenUsage = true
+}
+
+// sink receives every event line of the round: it goes to whoever watches,
+// and into the record while the round is open and under its cap.
+func (r *runner) sink(ev Event) {
+	store := r.m.opt.Store
+	ev = store.Hide(ev)
+	r.j.hub.publish(ev)
+	// The lines that close or explain a round are always recorded.
+	kept := ev.Type == TypeFoot || ev.Type == EventReason || ev.Type == TypeNote
+	if !kept && !r.eventCut && r.events >= MaxEventsPerRound {
+		r.eventCut = true
+		// The note goes through this sink itself, and is kept.
+		r.stream.Note("这一轮的事件超过 " + strconv.Itoa(MaxEventsPerRound) + " 条，后面的事件行不再记录；完整答复与改动清单仍会写入结果")
+	}
+	if kept || r.events < MaxEventsPerRound {
+		r.events++
+		_ = store.AppendEvent(r.req.DelegationID, r.n, ev)
+	}
+	r.j.show(func(v *liveView) {
+		v.recent = r.stream.Recent()
+		// An answer line is typed with the role's name, as a person reads it.
+		if ev.Text != "" && ev.Type == RoleName(r.req.Role) {
+			v.lastText = ev.Text
+		}
+		if ev.Decision == DecisionDeny {
+			r.denied = append(r.denied, deniedOf(ev))
+			v.denied = orEmptyDenied(r.denied)
+		}
+	})
+}
+
+// end closes the round: its sessions, its event stream, its record, and
+// hands out its result.
+func (r *runner) end(status, reason string) {
+	now := time.Now()
+	r.blockEnd()
+	if r.authKind == nil && r.task != nil {
+		if kind := r.task.sess.Protocol.ReportedAuthKind(); kind != "" {
+			r.authKind = &kind
+		}
+	}
+	r.settleSessions(status)
+	if !r.headed {
+		r.stream.Header(r.req.DelegationID, r.n, orEmpty(r.row.Model, unknownModel), r.limit)
+	}
+	if status != StatusCompleted {
+		r.stream.Reason(reason)
+	}
+	r.stream.Foot(r.n, status)
+
+	res, run := r.collect(status, reason, now)
+	if answer := r.answer.text(); answer != "" {
+		_ = r.m.opt.Store.WriteFinal(r.d.ID, r.n, r.req.Role, answer)
+	}
+	if err := r.m.opt.Store.SaveRun(run); err != nil {
+		// The lines are already in the stream; the caller is told that the
+		// record of the result is missing. The record still says the round
+		// is open, so the next start of the bridge marks it interrupted.
+		time.Sleep(100 * time.Millisecond)
+		if retry := r.m.opt.Store.SaveRun(run); retry == nil {
+			err = nil
+		}
+		if err != nil {
+			r.stream.Note("这一轮的结果没能写进记录：" + Cut(oneLine(err.Error()), MaxEventTextChars))
+			if res.Reason != "" {
+				res.Reason += "；"
+			}
+			res.Reason += "结果没能写进记录：" + Cut(oneLine(err.Error()), 200)
+		}
+	}
+	res = fitResult(Hidden(r.m.opt.Store, res))
+	r.j.finish(res)
+}
+
+// settleSessions keeps the implementer's session for the round after this
+// one when the round completed, and closes every other session of the round.
+func (r *runner) settleSessions(status string) {
+	keep := status == StatusCompleted && r.req.Role == RoleImplementer && r.task != nil &&
+		r.task.sess.Protocol.IsConnected() && !r.bridgeStopping()
+	if keep {
+		r.task.kept = true
+		base := r.base
+		if r.seenUsage {
+			base = r.usage
+		}
+		r.m.retain(r.d.ID, r.task.id, r.key, base)
+	}
+	for _, ls := range r.opened {
+		if !ls.kept {
+			r.m.closeSession(ls.id)
+		}
+	}
+}
+
+func (r *runner) bridgeStopping() bool {
+	select {
+	case <-r.m.stopped:
+		return true
+	default:
+		return false
+	}
+}
+
+// collect puts together what the round came to: the result the caller gets
+// and the record kept on this machine.
+func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
+	kind := "fresh"
+	if r.task == nil {
+		kind = ""
+	} else if r.reused {
+		kind = "continued"
+	}
+	res := Result{
+		DelegationID:          r.d.ID,
+		Run:                   r.n,
+		Role:                  r.req.Role,
+		Status:                status,
+		AuthKind:              r.authKind,
+		Session:               kind,
+		FinalMessage:          Cut(r.final, MaxFinalMessageChars),
+		FinalMessageTruncated: utf8.RuneCountInString(r.final) > MaxFinalMessageChars,
+		FilesChanged:          []string{},
+		CommandsDenied:        orEmptyDenied(r.denied),
+		Verdict:               nil,
+		Reason:                reason,
+		Record:                r.m.opt.Store.RunPath(r.d.ID, r.n, r.req.Role),
+		ElapsedMs:             now.Sub(r.started).Milliseconds(),
+	}
+	if r.modelNow != "" {
+		model := r.modelNow
+		res.Model = &model
+	}
+	if r.task != nil && r.seenUsage {
+		res.Usage = &Usage{
+			InputTokens:   nonNegative(r.usage.InputTokens - r.base.InputTokens),
+			OutputTokens:  nonNegative(r.usage.OutputTokens - r.base.OutputTokens),
+			CacheCreation: nonNegative(r.usage.CacheCreation - r.base.CacheCreation),
+			CacheRead:     nonNegative(r.usage.CacheRead - r.base.CacheRead),
+			ContextSize:   r.usage.ContextSize,
+		}
+	}
+	// A refused round changed nothing; what lies in the workspace is the
+	// work of earlier rounds.
+	absolute := []string{}
+	if status != StatusRefused {
+		if files, err := workspace.ChangedFiles(r.d.Workspace); err == nil {
+			res.FilesChangedCount = len(files)
+			absolute = make([]string, len(files))
+			for i, file := range files {
+				absolute[i] = filepath.Join(r.d.Workspace, file)
+			}
+			if len(files) > MaxFilesChanged {
+				files = files[:MaxFilesChanged]
+				res.FilesChangedTruncated = true
+			}
+			// An empty list, not a null, is what a caller reads.
+			res.FilesChanged = orEmptyList(files)
+		}
+	}
+	res.CommandsDeniedCount = len(res.CommandsDenied)
+	if len(res.CommandsDenied) > MaxDeniedCommands {
+		res.CommandsDenied = res.CommandsDenied[:MaxDeniedCommands]
+		res.CommandsDeniedTruncated = true
+	}
+	if status == StatusCompleted && r.req.Role == RoleAcceptor {
+		verdict := VerdictOf(r.answer.text())
+		res.Verdict = &verdict
+	}
+	started, ended := r.started, now
+	run := Run{
+		DelegationID:          r.d.ID,
+		Number:                r.n,
+		Role:                  r.req.Role,
+		Status:                status,
+		RequestID:             r.req.RequestID,
+		Session:               kind,
+		Model:                 r.modelNow,
+		ConfiguredModel:       r.row.Model,
+		AuthKind:              r.authKind,
+		StartedAt:             &started,
+		EndedAt:               &ended,
+		ElapsedMs:             res.ElapsedMs,
+		LimitMs:               r.limit.Milliseconds(),
+		FinalMessage:          res.FinalMessage,
+		FinalMessageLen:       utf8.RuneCountInString(r.final),
+		FilesChanged:          res.FilesChanged,
+		FilesChangedAbsolute:  absolute,
+		FilesChangedTruncated: res.FilesChangedTruncated,
+		FilesChangedCount:     res.FilesChangedCount,
+		CommandsDenied:        res.CommandsDenied,
+		CommandsDeniedCount:   res.CommandsDeniedCount,
+		Usage:                 res.Usage,
+		Verdict:               res.Verdict,
+		Reason:                reason,
+		Finished:              true,
+	}
+	return res, run
+}
+
+// take removes and returns the messages waiting for one session. What waits
+// for another session stays.
+func (j *job) take(sessionID string) []protocol.Message {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	var out []protocol.Message
+	kept := j.inbox[:0]
+	for _, item := range j.inbox {
+		if item.sid == sessionID {
+			out = append(out, item.msg)
+		} else {
+			kept = append(kept, item)
+		}
+	}
+	j.inbox = kept
+	return out
+}
+
+// answerLog keeps the whole answer text of a turn without growing without
+// bound: once it is twice the cap of the record file it is folded down to
+// its last cap characters — the end of an answer is where its conclusion is.
+type answerLog struct {
+	chunks []string
+	size   int
+}
+
+func (l *answerLog) add(text string) {
+	if text == "" {
+		return
+	}
+	l.chunks = append(l.chunks, text)
+	l.size += len(text)
+	if l.size > 2*MaxFinalFileChars {
+		folded := tail(strings.Join(l.chunks, ""), MaxFinalFileChars)
+		l.chunks, l.size = []string{folded}, len(folded)
+	}
+}
+
+func (l *answerLog) text() string { return strings.Join(l.chunks, "") }
+
+// deniedOf is the entry of the result for a refused permission request.
+func deniedOf(ev Event) DeniedCommand {
+	subject := ev.Command
+	if subject == "" {
+		subject = ev.Path
+	}
+	if subject == "" {
+		subject = ev.Tool
+	}
+	if subject == "" {
+		subject = "（没有说明的调用）"
+	}
+	return DeniedCommand{Command: subject, Reason: ev.Reason}
+}
+
+// appendTail keeps the last n items.
+func appendTail(items []string, item string, n int) []string {
+	items = append(items, item)
+	if len(items) > n {
+		items = items[len(items)-n:]
+	}
+	return items
+}
+
+// tail returns the last max characters of a text.
+func tail(text string, max int) string {
+	if utf8.RuneCountInString(text) <= max {
+		return text
+	}
+	runes := []rune(text)
+	return string(runes[len(runes)-max:])
+}
+
+func nonNegative(n int) int {
+	if n < 0 {
+		return 0
+	}
+	return n
+}
+
+// minutesSeconds writes a duration for a person.
+func minutesSeconds(d time.Duration) string {
+	d = d.Round(time.Second)
+	minutes := int(d / time.Minute)
+	seconds := int(d/time.Second) % 60
+	switch {
+	case minutes == 0:
+		return strconv.Itoa(seconds) + " 秒"
+	case seconds == 0:
+		return strconv.Itoa(minutes) + " 分钟"
+	}
+	return strconv.Itoa(minutes) + " 分 " + strconv.Itoa(seconds) + " 秒"
+}
+
+// templateKind names the template a role's rounds use.
+func templateKind(role string) string {
+	switch role {
+	case RoleReviewer:
+		return "review"
+	case RoleAcceptor:
+		return "acceptance"
+	}
+	return "task"
+}

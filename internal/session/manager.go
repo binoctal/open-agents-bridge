@@ -51,9 +51,9 @@ type Manager struct {
 	// manager right after creation (e.g. shortening the ACP handshake
 	// timeout). Nil in production — zero cost, zero behavior change.
 	testProtocolMgrHook func(*protocol.Manager)
-	queue                  []QueueItem
-	queueMu                sync.Mutex
-	ioLogger               *logger.IOLogger // I/O logger for debugging and auditing
+	queue               []QueueItem
+	queueMu             sync.Mutex
+	ioLogger            *logger.IOLogger // I/O logger for debugging and auditing
 	// replayDir, when non-empty, mirrors every ACP session's raw wire
 	// frames to <replayDir>/<sessionID>.jsonl (G17 replay recording).
 	replayDir string
@@ -109,6 +109,30 @@ type Session struct {
 	// protocol is not connected YET. Reconnect-path cleanup must not
 	// mistake it for a dead session. Guarded by Manager.mu.
 	connecting bool
+
+	// localOnly marks a session with no outlet to the cloud (a delegated
+	// session). Written once at creation, under m.mu, before the session is
+	// visible to any other goroutine, and never changed or cleared: nothing
+	// can turn a local-only session into one the cloud sees.
+	localOnly *localOnlyMarker
+}
+
+// localOnlyMarker is the immutable mark of a local-only session.
+type localOnlyMarker struct {
+	delegationID string
+	role         string
+}
+
+// IsLocalOnly reports whether the session is local-only: its messages go to
+// the delegation subsystem and nowhere else.
+func (s *Session) IsLocalOnly() bool { return s.localOnly != nil }
+
+// LocalOnlyRef returns the delegation a local-only session belongs to.
+func (s *Session) LocalOnlyRef() (delegationID, role string, ok bool) {
+	if s.localOnly == nil {
+		return "", "", false
+	}
+	return s.localOnly.delegationID, s.localOnly.role, true
 }
 
 func NewManager() *Manager {
@@ -137,6 +161,13 @@ func (m *Manager) ActiveCount() int {
 // ErrTaskPoolFull is returned by StartTaskSession when the task pool has no
 // free slot.
 var ErrTaskPoolFull = errors.New("task pool full")
+
+// ErrStoppedWhileStarting is returned by StartTaskSession when the task
+// session was stopped while its engine was starting — or replaced by a newer
+// dispatch of the same task. The stop has already fired the exit callback
+// for that dispatch, and a replacement owns the task now: the caller must
+// neither report the task again nor launch into the session.
+var ErrStoppedWhileStarting = errors.New("task session was stopped while its engine was starting")
 
 type taskSpec struct{ jobID string }
 
@@ -722,6 +753,32 @@ func (m *Manager) List() []*Session {
 		result = append(result, s)
 	}
 	return result
+}
+
+// ListWithCloudOutlet returns the sessions the cloud may hear about: every
+// session except the local-only (delegated) ones. The enumerations that
+// report to the cloud use this, never List.
+func (m *Manager) ListWithCloudOutlet() []*Session {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	result := make([]*Session, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		if !s.IsLocalOnly() {
+			result = append(result, s)
+		}
+	}
+	return result
+}
+
+// IsLocalOnly reports whether the session with this id is local-only. Unlike
+// Get it does not log when the session is unknown (an unknown id is not
+// local-only).
+func (m *Manager) IsLocalOnly(id string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	s := m.sessions[id]
+	return s != nil && s.IsLocalOnly()
 }
 
 func (m *Manager) Stop(id string) error {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 )
 
 func putTaskSession(m *Manager, id string, connecting bool) *Session {
@@ -82,6 +83,86 @@ func TestStartTaskSession_RegistersTaskIdentityAtCreation(t *testing.T) {
 	job, task, started := s.GetMultiAgentMetadata()
 	if job != "j1" || task != "t1" || started.IsZero() || !s.IsTaskSession() {
 		t.Fatalf("identity not set at registration: job=%q task=%q started=%v", job, task, started)
+	}
+}
+
+// A task session is registered — and so stoppable — before its engine starts,
+// and the stop fires the exit callback right there. When the engine then fails
+// to start, creation must yield to that stop: the caller learns the task was
+// stopped (and reports nothing more) instead of a creation error it would turn
+// into a second terminal. The engine that finishes starting after the stop is
+// covered by the bridge replay suite (TestReplayTaskStoppedWhileStartingReportsOnce).
+func TestStartTaskSession_StoppedWhileEngineFailsToStart(t *testing.T) {
+	m := NewManager()
+	exits := make(chan int, 4)
+	m.SetExitCallback(func(sessionID string, exitCode int, _ []byte) {
+		if sessionID != "t-stopped" {
+			t.Errorf("exit callback for session %q, want t-stopped", sessionID)
+		}
+		exits <- exitCode
+	})
+	m.testHookTaskRegistered = func() {
+		if err := m.StopWithExitCode("t-stopped", 0); err != nil {
+			t.Errorf("stop the registered task session: %v", err)
+		}
+	}
+
+	_, err := m.StartTaskSession("no-such-cli", ".", "t-stopped", "j-stopped", 80, 24, "default")
+	if !errors.Is(err, ErrStoppedWhileStarting) {
+		t.Fatalf("err = %v, want ErrStoppedWhileStarting", err)
+	}
+	select {
+	case code := <-exits:
+		if code != 0 {
+			t.Fatalf("exit code = %d, want the one the stop asked for (0)", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the stop must fire the exit callback")
+	}
+	select {
+	case code := <-exits:
+		t.Fatalf("exit callback fired a second time (code %d): a failed start reported a task the stop already reported", code)
+	default:
+	}
+	if s := m.Get("t-stopped"); s != nil {
+		t.Fatal("the stopped task session must not stay registered")
+	}
+	if got := m.ActiveTaskCount(); got != 0 {
+		t.Fatalf("task sessions after a stopped start = %d, want 0", got)
+	}
+
+	// Control: the same failure with no stop in between is still an ordinary
+	// creation error, which the caller reports.
+	if _, err := m.StartTaskSession("no-such-cli", ".", "t-plain", "j-plain", 80, 24, "default"); err == nil || errors.Is(err, ErrStoppedWhileStarting) {
+		t.Fatalf("unstopped failing start: err = %v, want a creation error other than ErrStoppedWhileStarting", err)
+	}
+	select {
+	case <-exits:
+		t.Fatal("a task that was never stopped must not fire the exit callback")
+	default:
+	}
+}
+
+// The failing start of a task that was stopped and dispatched again under the
+// same id must leave the newer dispatch alone: dropCreating removes only the
+// session it registered.
+func TestStartTaskSession_FailedStartKeepsNewerDispatch(t *testing.T) {
+	m := NewManager()
+	var newer *Session
+	m.testHookTaskRegistered = func() {
+		_ = m.StopWithExitCode("t-same", 0)
+		newer = putTaskSession(m, "t-same", true)
+	}
+
+	_, err := m.StartTaskSession("no-such-cli", ".", "t-same", "j-same", 80, 24, "default")
+	if !errors.Is(err, ErrStoppedWhileStarting) {
+		t.Fatalf("err = %v, want ErrStoppedWhileStarting", err)
+	}
+	if newer == nil || m.Get("t-same") != newer {
+		t.Fatal("the newer dispatch registered under the same id must survive the older start's failure")
+	}
+	if got := m.ActiveTaskCount(); got != 1 {
+		t.Fatalf("task sessions = %d, want exactly the newer dispatch", got)
 	}
 }
 

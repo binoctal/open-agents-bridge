@@ -1,0 +1,303 @@
+package delegation
+
+import (
+	"context"
+	"time"
+)
+
+// How long `delegate log --follow` waits for a round that has not begun, and
+// how often it looks.
+const (
+	followGrace = 3 * time.Second
+	followPoll  = 50 * time.Millisecond
+)
+
+// The commands that look at delegations: a round (start and send), status,
+// log and cancel. init and open have a file of their own.
+
+// round runs one round for a command: it streams the lines as they come and
+// ends with the result. A command that goes away before the end cancels the
+// round, unless the round was asked to keep running.
+func (e *Entry) round(ctx context.Context, req EntryRequest, out *entryWriter, buf *lineBuffer) {
+	role := req.Role
+	if req.Command == CmdStart {
+		role = RoleImplementer
+	}
+	tk, err := e.opt.Rounds.Submit(Request{
+		DelegationID:  req.DelegationID,
+		Role:          role,
+		Message:       req.Message,
+		Fresh:         req.Fresh,
+		KeepRunning:   req.KeepRunning,
+		RequestID:     req.RequestID,
+		CommanderHost: req.CommanderHost,
+	})
+	if err != nil {
+		// Nothing was started. The answer has the shape of a result, so the
+		// command line need not tell the two apart.
+		_ = out.result(refusedResult(req.DelegationID, role, err))
+		return
+	}
+	lines, release := tk.Watch()
+	defer release()
+	e.spawn(func() { e.pump(lines, buf) })
+	for {
+		line, ok := buf.next()
+		if !ok {
+			break
+		}
+		if out.event(line) != nil {
+			e.leaving(req, tk)
+			return
+		}
+	}
+	if buf.aborted() {
+		e.leaving(req, tk)
+		return
+	}
+	select {
+	case <-tk.Done():
+	case <-e.stoppedCh:
+		e.leaving(req, tk)
+		return
+	}
+	res := tk.Result()
+	if out.result(res) != nil {
+		e.leaving(req, tk)
+		return
+	}
+	e.opt.Logf("委托 %s 第 %d 轮（%s）%s", res.DelegationID, res.Run, RoleName(res.Role), StatusName(res.Status))
+}
+
+// pump moves the lines of a stream into the buffer until the stream ends or
+// the entry stops. The stream drops a line for a watcher that does not keep
+// up; a round must never wait for a terminal, so everything the stream gives
+// is moved at once. Stopping with the entry is what lets Stop return while a
+// round is still running: the round goes on, only nobody is shown its lines.
+func (e *Entry) pump(lines <-chan Event, buf *lineBuffer) {
+	defer buf.close()
+	for {
+		select {
+		case <-e.stoppedCh:
+			return
+		case ev, ok := <-lines:
+			if !ok {
+				return
+			}
+			if ev.Line != "" {
+				buf.add(ev.Line)
+			}
+		}
+	}
+}
+
+// refusedResult is the answer to a round that was never submitted: the shape
+// of a result, the reason of the refusal, and nothing that ran.
+func refusedResult(delegationID, role string, err error) Result {
+	return Result{
+		DelegationID:   delegationID,
+		Role:           role,
+		Status:         StatusRefused,
+		FilesChanged:   []string{},
+		CommandsDenied: []DeniedCommand{},
+		Reason:         err.Error(),
+	}
+}
+
+// StatusResult is the answer of `delegate status --id`: the snapshot of the
+// delegation, behind the fields every answer of the entry carries.
+type StatusResult struct {
+	Command string `json:"command"`
+	Status  string `json:"status"`
+	Reason  string `json:"reason,omitempty"`
+	Snapshot
+}
+
+func (e *Entry) status(ctx context.Context, req EntryRequest, out *entryWriter) {
+	if req.DelegationID == "" {
+		_ = out.result(e.readiness(ctx, req))
+		return
+	}
+	snap, err := e.opt.Rounds.Snapshot(req.DelegationID)
+	if err != nil {
+		_ = out.result(StatusResult{Command: CmdStatus, Status: StatusFailed, Reason: err.Error(), Snapshot: Snapshot{DelegationID: req.DelegationID}})
+		return
+	}
+	_ = out.result(StatusResult{Command: CmdStatus, Status: "ok", Snapshot: snap})
+}
+
+// LogResult is the answer of `delegate log`: the round's status and full
+// answer, the files it changed, what it was denied, and where its record is.
+// The event lines came before it on the same connection.
+type LogResult struct {
+	Command              string          `json:"command"`
+	DelegationID         string          `json:"delegationId"`
+	Run                  int             `json:"run"`
+	Role                 string          `json:"role"`
+	Status               string          `json:"status"`
+	Events               int             `json:"events"`
+	Followed             bool            `json:"followed"`
+	FinalMessage         string          `json:"finalMessage"`
+	FilesChanged         []string        `json:"filesChanged"`
+	FilesChangedAbsolute []string        `json:"filesChangedAbsolute"`
+	CommandsDenied       []DeniedCommand `json:"commandsDenied"`
+	Verdict              *string         `json:"verdict"`
+	RecordDir            string          `json:"recordDir"`
+	Record               string          `json:"record"`
+	Reason               string          `json:"reason,omitempty"`
+}
+
+// log prints what a round showed, then its result. Without --follow the lines
+// are the ones the record keeps. With --follow, while the round runs, the
+// lines are the round's live ones and the answer waits for the end.
+func (e *Entry) log(req EntryRequest, out *entryWriter, buf *lineBuffer) {
+	res := LogResult{
+		Command:              CmdLog,
+		DelegationID:         req.DelegationID,
+		FilesChanged:         []string{},
+		FilesChangedAbsolute: []string{},
+		CommandsDenied:       []DeniedCommand{},
+	}
+	number := req.Run
+	if number == 0 {
+		if running := e.opt.Rounds.Running(req.DelegationID); running > 0 {
+			number = running
+		}
+	}
+	if number == 0 {
+		runs, err := e.opt.Records.Runs(req.DelegationID)
+		if err != nil {
+			res.Status, res.Reason = StatusFailed, err.Error()
+			_ = out.result(res)
+			return
+		}
+		for _, run := range runs {
+			if run.Number > number {
+				number = run.Number
+			}
+		}
+	}
+	if number == 0 && req.Follow {
+		// A command that follows a round it has only just asked for can be
+		// here first: the round is given a moment to begin.
+		number = e.awaitRound(req.DelegationID, buf)
+	}
+	if number == 0 {
+		// No round was ever recorded: say whether the delegation exists.
+		res.Status = StatusFailed
+		if _, err := e.opt.Records.Load(req.DelegationID); err != nil {
+			res.Reason = err.Error()
+		} else {
+			res.Reason = "这个委托还没有跑过任何一轮"
+		}
+		_ = out.result(res)
+		return
+	}
+
+	var lines <-chan Event
+	var release func()
+	if req.Follow {
+		if ch, rel, running, ok := e.opt.Rounds.Follow(req.DelegationID); ok && (req.Run == 0 || req.Run == running) {
+			lines, release, number = ch, rel, running
+		}
+	}
+	if lines != nil {
+		res.Followed = true
+		e.spawn(func() { e.pump(lines, buf) })
+	} else {
+		events, err := e.opt.Records.ReadEvents(req.DelegationID, number)
+		if err != nil {
+			res.Status, res.Reason = StatusFailed, err.Error()
+			_ = out.result(res)
+			return
+		}
+		for _, ev := range events {
+			if ev.Line == "" {
+				continue
+			}
+			res.Events++
+			if out.event(ev.Line) != nil {
+				return
+			}
+		}
+	}
+	if lines != nil {
+		for {
+			line, ok := buf.next()
+			if !ok {
+				break
+			}
+			res.Events++
+			if out.event(line) != nil {
+				release()
+				return
+			}
+		}
+		// A watcher is not a caller of the round: when the command or the
+		// bridge goes away, the round simply runs on.
+		if buf.aborted() {
+			release()
+			return
+		}
+	}
+	e.logResult(&res, number)
+	_ = out.result(res)
+}
+
+// awaitRound waits a moment for a round of the delegation to begin and answers
+// its number; 0 when none began, the command went away, or the bridge stops.
+func (e *Entry) awaitRound(delegationID string, buf *lineBuffer) int {
+	deadline := time.Now().Add(followGrace)
+	for time.Now().Before(deadline) {
+		select {
+		case <-e.stoppedCh:
+			return 0
+		default:
+		}
+		if buf.aborted() {
+			return 0
+		}
+		if running := e.opt.Rounds.Running(delegationID); running > 0 {
+			return running
+		}
+		time.Sleep(followPoll)
+	}
+	return 0
+}
+
+// logResult fills res from the record of round number.
+func (e *Entry) logResult(res *LogResult, number int) {
+	run, err := e.opt.Records.LoadRun(res.DelegationID, number)
+	if err != nil {
+		res.Status, res.Reason = StatusFailed, err.Error()
+		return
+	}
+	run = Hidden(e.opt.Records, run)
+	res.Run, res.Role, res.Status, res.Reason = run.Number, run.Role, run.Status, run.Reason
+	res.FinalMessage, _ = e.opt.Records.ReadFinal(res.DelegationID, number)
+	res.FilesChanged = orEmptyList(run.FilesChanged)
+	res.FilesChangedAbsolute = orEmptyList(run.FilesChangedAbsolute)
+	res.CommandsDenied = orEmptyDenied(run.CommandsDenied)
+	res.Verdict = run.Verdict
+	res.RecordDir = e.opt.Records.Dir(res.DelegationID)
+	res.Record = e.opt.Records.RunPath(res.DelegationID, number, run.Role)
+}
+
+// CancelResult is the answer of `delegate cancel`: the rounds it stopped.
+type CancelResult struct {
+	Command      string `json:"command"`
+	DelegationID string `json:"delegationId"`
+	Status       string `json:"status"`
+	Cancelled    []int  `json:"cancelled"`
+	Reason       string `json:"reason,omitempty"`
+}
+
+func (e *Entry) cancel(req EntryRequest, out *entryWriter) {
+	res := CancelResult{Command: CmdCancel, DelegationID: req.DelegationID, Status: "ok", Cancelled: []int{}}
+	if _, err := e.opt.Records.Load(req.DelegationID); err != nil {
+		res.Status, res.Reason = StatusFailed, err.Error()
+	} else if numbers := e.opt.Rounds.Cancel(req.DelegationID); len(numbers) > 0 {
+		res.Cancelled = numbers
+	}
+	_ = out.result(res)
+}

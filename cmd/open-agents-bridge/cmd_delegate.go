@@ -1,0 +1,280 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+
+	"github.com/binoctal/open-agents-bridge/internal/config"
+	"github.com/binoctal/open-agents-bridge/internal/delegation"
+	"github.com/binoctal/open-agents-bridge/internal/delegation/claudecode"
+	"github.com/spf13/cobra"
+)
+
+// `open-agents-bridge delegate …`: the seven commands the main session of a
+// delegation runs (design D7 of add-local-delegation). They go to the bridge
+// that is already running on this machine and never start one. Nothing here
+// names an identity, a model or an engine: those are the cloud's card (D22).
+
+// machineNamedBy is the machine a command acts for, as the command line or
+// the environment names it: "" when neither does. `start` and the delegation
+// commands read it the same way.
+func machineNamedBy(flag string) string {
+	if flag != "" {
+		return flag
+	}
+	return os.Getenv("OPEN_AGENTS_MACHINE")
+}
+
+// delegateMachine is the machine identity the delegation commands talk to:
+// the machine -d names, else the one OPEN_AGENTS_MACHINE names, else — in a
+// cloud session container — the one the session environment names. The bridge
+// listens for each machine identity on a socket of its own.
+func delegateMachine(flag string) (string, error) {
+	name := machineNamedBy(flag)
+	if name == "" {
+		if config.SessionEnvActive() {
+			cfg, err := config.FromSessionEnv()
+			if err != nil {
+				return "", err
+			}
+			if cfg.MachineID == "" {
+				return "", errors.New("the session environment names no machine")
+			}
+			return cfg.MachineID, nil
+		}
+		names, _ := config.ListMachines()
+		if len(names) == 0 {
+			return "", errors.New("machine name is required: pass -d <machine>. No machines are paired yet: run 'open-agents-bridge pair' first")
+		}
+		return "", fmt.Errorf("machine name is required: pass -d <machine>. Paired machines: %s", strings.Join(names, ", "))
+	}
+	cfg, err := config.LoadMachine(name)
+	if err != nil {
+		return "", fmt.Errorf("machine '%s' is not paired. Run 'open-agents-bridge machines' to see the paired ones", name)
+	}
+	if cfg.MachineID == "" {
+		return "", fmt.Errorf("machine '%s' has no machine id: pair it again", name)
+	}
+	return cfg.MachineID, nil
+}
+
+// dialDelegate reaches the local entry of the bridge of a machine.
+func dialDelegate(path string) (net.Conn, error) {
+	return net.Dial("unix", path)
+}
+
+// wireDelegateClient is the command line of the delegation commands as this
+// program runs it.
+func wireDelegateClient() *delegation.Client {
+	return &delegation.Client{
+		Out:            os.Stdout,
+		Err:            os.Stderr,
+		Stdin:          os.Stdin,
+		Env:            os.Environ(),
+		ConfigDir:      config.ConfigDir(),
+		Engine:         claudecode.New(),
+		ResolveMachine: delegateMachine,
+		Dial:           dialDelegate,
+		Exec:           delegation.ExecMainSession,
+	}
+}
+
+var (
+	// newDelegateClient makes the command line a delegation command runs on.
+	// A test puts one of its own in place.
+	newDelegateClient = wireDelegateClient
+	// delegateCmd is `open-agents-bridge delegate`.
+	delegateCmd = newDelegateCmd()
+)
+
+// newDelegateCmd makes `delegate` with its seven commands. Each command takes
+// the flags named for it — and no others.
+func newDelegateCmd() *cobra.Command {
+	delegate := &cobra.Command{
+		Use:   "delegate",
+		Short: "Hand work to other models through the bridge of this machine",
+		Long: `Delegate hands a task to another model — or has one review the
+work — through the bridge that is already running on this machine.
+Who does what (the engine, the identity and the model of each role) is
+saved on the cloud: no command here changes it.
+
+Progress goes to the standard error, one line per event. The result is one
+line of JSON, the last line of the standard output. A command that starts
+a round prints delegation_id=<id> as its first line.
+
+Exit codes:
+  0  the round completed
+  1  it ended another way, or the command was refused
+  2  the command line is wrong
+  3  the bridge is not running, or is of another version
+
+Examples:
+  open-agents-bridge delegate init --repo /work/app --name checkout
+  open-agents-bridge delegate start --id dl-a1b2c3 --message task.md
+  open-agents-bridge delegate send --id dl-a1b2c3 --role reviewer --message -
+  open-agents-bridge delegate log --id dl-a1b2c3 --follow
+  open-agents-bridge delegate cancel --id dl-a1b2c3`,
+		// Alone it shows this help. A word that is not one of the commands is
+		// a wrong command line, as it is for the program itself.
+		Args:                  cobra.NoArgs,
+		DisableFlagsInUseLine: true,
+		SilenceUsage:          true,
+		SilenceErrors:         true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return cmd.Help()
+		},
+	}
+	delegate.AddCommand(
+		delegateCommand("init [--repo <path>] [--name <name>] [--id <id>]",
+			"Make the workspace of a delegation",
+			`Makes the workspace of a delegation: a worktree of a repository, with
+what the saved install command asks for and with the skill of the main
+session. The id of the delegation is printed first, the result last.
+
+With --id there is nothing to make: the install command and the skill are
+run again in the workspace of that delegation.`,
+			"machine", "repo", "name", "id"),
+		delegateCommand("start --id <id> --message <file>",
+			"Start the first round: the task goes to the implementer",
+			`Starts the first round of a delegation: the task goes to the
+implementer. The task is read from a file, or from the standard input when
+the file is -.
+
+It is the same as delegate send --role implementer.`,
+			"machine", "id", "message", "keep-running"),
+		delegateCommand("send --id <id> --role <role> --message <file>",
+			"Give a task to the implementer, a reviewer or the acceptor",
+			`Gives a task to one role: the implementer, a reviewer or the
+acceptor. The task is read from a file, or from the standard input when
+the file is -.`,
+			"machine", "id", "role", "message", "keep-running", "fresh"),
+		delegateCommand("status [--id <id>]",
+			"Show a delegation, or whether this machine can start one",
+			`Shows a delegation: whether a round is running, and how its rounds
+ended. Without --id it says whether this machine can start a delegation
+at all.`,
+			"machine", "id"),
+		delegateCommand("log --id <id> [--run <n>]",
+			"Show what was recorded of a round",
+			`Shows what was recorded of a round: its events, the answer of the
+model, the files it changed and the commands it was denied. With --follow
+it keeps showing the lines of a round until the round ends.`,
+			"machine", "id", "run", "follow"),
+		delegateCommand("cancel --id <id>",
+			"Cancel the round of a delegation",
+			`Cancels the round of a delegation that is running, or waiting to
+run.`,
+			"machine", "id"),
+		delegateCommand("open [--id <id>] [-- <argument>...]",
+			"Start a main session the way the commander's row says",
+			`Starts a Claude Code main session in this directory, with the
+identity and the model the commander's row names. On success this process
+becomes that session and prints nothing. With --id the session starts in
+the workspace of that delegation. What follows -- is passed to claude.
+
+How the main session is started is up to you: started by hand, every other
+delegation command behaves the same.`,
+			"machine", "id"),
+	)
+	return delegate
+}
+
+// delegateCommand makes one delegation command with the flags named for it.
+// Each flag is defined once, here and nowhere else.
+func delegateCommand(use, short, long string, flags ...string) *cobra.Command {
+	f := &delegateFlags{}
+	cmd := &cobra.Command{
+		Use:   use,
+		Short: short,
+		Long:  long,
+		// How the command ended is said once, by exitCode: the reason, and
+		// the usage when the command line is wrong.
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return f.perform(cmd, args)
+		},
+	}
+	for _, name := range flags {
+		f.define(cmd, name)
+	}
+	return cmd
+}
+
+// delegateFlags are the flags of one delegation command.
+type delegateFlags struct {
+	machine, id, name, repo, message, role string
+	keepRunning, fresh, follow             bool
+	run                                    int
+}
+
+// define adds to a command the flag of one name.
+func (f *delegateFlags) define(cmd *cobra.Command, name string) {
+	flags := cmd.Flags()
+	switch name {
+	case "machine":
+		flags.StringVarP(&f.machine, "machine", "d", "", "Machine whose bridge runs the command (default: OPEN_AGENTS_MACHINE)")
+	case "id":
+		flags.StringVar(&f.id, "id", "", "Id of the delegation, as printed by delegate init")
+	case "name":
+		flags.StringVar(&f.name, "name", "", "Short name of the delegation; its workspace and branch are named after it")
+	case "repo":
+		flags.StringVar(&f.repo, "repo", "", "Repository the workspace is made from, an absolute path (default: the repository of this directory)")
+	case "message":
+		flags.StringVar(&f.message, "message", "", "File the task is read from; - reads the standard input")
+	case "role":
+		flags.StringVar(&f.role, "role", "", "Who is given the task: implementer, reviewer or acceptor")
+	case "keep-running":
+		flags.BoolVar(&f.keepRunning, "keep-running", false, "Let the round run to its end when this command goes away before it")
+	case "fresh":
+		flags.BoolVar(&f.fresh, "fresh", false, "Start from a new session instead of the implementer's last one (implementer only)")
+	case "run":
+		flags.IntVar(&f.run, "run", 0, "Round to show, counting from 1; 0 is the latest")
+	case "follow":
+		flags.BoolVar(&f.follow, "follow", false, "Keep showing the lines of the round until it ends")
+	}
+}
+
+// perform makes the call of one command and hands it to the command line.
+// What is wrong with the command line is said here, before anything reaches a
+// bridge.
+func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
+	call := delegation.Call{Command: cmd.Name(), Machine: f.machine}
+	// No command takes a word of its own. `open` takes what follows --.
+	switch atDash := cmd.ArgsLenAtDash(); {
+	case atDash > 0:
+		return f.usage(cmd, "arguments of the main session go after --")
+	case call.Command == delegation.CmdOpen && atDash == 0:
+		call.Args = args
+	case len(args) > 0:
+		return f.usage(cmd, "%s takes no arguments: %s", call.Command, strings.Join(args, " "))
+	}
+	call.DelegationID, call.Role, call.MessageFile = f.id, f.role, f.message
+	call.KeepRunning, call.Fresh, call.Run, call.Follow = f.keepRunning, f.fresh, f.run, f.follow
+	call.Repo, call.Name = f.repo, f.name
+	switch call.Command {
+	case delegation.CmdStart, delegation.CmdSend:
+		switch {
+		case f.id == "":
+			return f.usage(cmd, "--id is required: the id printed by delegate init")
+		case f.message == "":
+			return f.usage(cmd, "--message is required: a file, or - for the standard input")
+		case f.role == "" && call.Command == delegation.CmdSend:
+			return f.usage(cmd, "--role is required: implementer, reviewer or acceptor")
+		}
+	case delegation.CmdLog, delegation.CmdCancel:
+		if f.id == "" {
+			return f.usage(cmd, "--id is required: the id printed by delegate init")
+		}
+	}
+	return newDelegateClient().Run(call)
+}
+
+// usage is a command line that is wrong. The reason and the usage of the
+// command are said by exitCode; the code is 2.
+func (f *delegateFlags) usage(cmd *cobra.Command, format string, args ...any) error {
+	return &delegation.ExitError{Code: delegation.ExitUsage, Message: fmt.Sprintf(format, args...)}
+}

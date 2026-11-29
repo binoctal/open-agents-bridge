@@ -41,10 +41,7 @@ Examples:
   open-agents-bridge start -d work-pc --log-level debug`,
 	Run: func(cmd *cobra.Command, args []string) {
 		// Determine which machine to use
-		targetMachine := machineName
-		if targetMachine == "" {
-			targetMachine = os.Getenv("OPEN_AGENTS_MACHINE")
-		}
+		targetMachine := machineNamedBy(machineName)
 
 		if targetMachine == "" && !config.SessionEnvActive() {
 			fmt.Fprintln(os.Stderr, "Error: machine name is required.")

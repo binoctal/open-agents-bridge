@@ -99,6 +99,11 @@ func buildCapabilityReport(version, probeResult, probeDetail string, e2ee bool) 
 		// (local-compose-preview, version 1). The API gates creation on this
 		// key so an old bridge's rows can never hang pending forever.
 		"localComposePreview": 1,
+		// delegation: this bridge offers local delegation — the `delegate`
+		// subcommands and the local entry they talk to (delegation-local-entry,
+		// version 1). A bridge without the key cannot run a delegation, and
+		// the local entry reports that instead of failing late.
+		"delegation": 1,
 		// os: host operating system (runtime.GOOS) so the web machine
 		// insights can group by real platform instead of guessing from
 		// user-chosen machine names.

@@ -1,0 +1,723 @@
+package delegation
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/binoctal/open-agents-bridge/internal/delegation/engine"
+)
+
+// The local entry is the bridge's second door: a Unix socket under the
+// configuration directory that only the system user the bridge runs as can
+// connect to. The `open-agents-bridge delegate …` commands speak to it — one
+// request line in, event lines and one result line out — and nothing a
+// delegation says or writes ever leaves the machine through it.
+
+// EntryVersion is the version of the protocol the entry speaks. A command of
+// another version is answered UNSUPPORTED and told to restart the bridge.
+const EntryVersion = 1
+
+// MaxRequestBytes bounds the one request line a connection may send.
+const MaxRequestBytes = 1 << 20
+
+// The commands of the entry. Only start and send run a round; the others
+// never start a model process.
+const (
+	CmdInit   = "init"
+	CmdStart  = "start"
+	CmdSend   = "send"
+	CmdStatus = "status"
+	CmdLog    = "log"
+	CmdCancel = "cancel"
+	CmdOpen   = "open"
+)
+
+// EntryCommands lists the commands in the order the help shows them.
+var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdStatus, CmdLog, CmdCancel, CmdOpen}
+
+// Codes of an error reply. UNSUPPORTED means the command and the bridge do
+// not speak the same protocol.
+const (
+	ErrCodeUnsupported = "UNSUPPORTED"
+	ErrCodeBadRequest  = "BAD_REQUEST"
+	ErrCodeTooLarge    = "TOO_LARGE"
+	ErrCodeInternal    = "INTERNAL"
+)
+
+// Kinds of reply lines.
+const (
+	ReplyEvent      = "event"
+	ReplyDelegation = "delegation"
+	ReplyResult     = "result"
+	ReplyError      = "error"
+)
+
+// ErrUnsupportedSystem is what a delegation command answers where the bridge
+// does not listen.
+var ErrUnsupportedSystem = errors.New("当前系统不支持委托")
+
+const (
+	// maxSocketPath is what the address of a Unix socket can hold.
+	maxSocketPath = 107
+	// maxRequestIDLength bounds the id a caller gives a request.
+	maxRequestIDLength = 128
+	// requestReadTimeout bounds how long a connection may take to send its
+	// one request line.
+	requestReadTimeout = time.Minute
+	// writeTimeout bounds one reply: a command that does not read its
+	// answer for this long is gone.
+	writeTimeout = 2 * time.Minute
+	// staleProbeTimeout bounds the probe that tells a dead socket file from
+	// a live listener.
+	staleProbeTimeout = 300 * time.Millisecond
+	// acceptRetryDelay is how long the listener waits after an error.
+	acceptRetryDelay = 50 * time.Millisecond
+)
+
+// EntryRequest is the one line a command sends. DelegationID names the
+// delegation. Repo and Cwd say where init makes a workspace: the daemon's
+// working directory is not the command's, so a command always names its own.
+// CommanderHost is the platform host the command's environment points at,
+// which is the one the main session inherited.
+type EntryRequest struct {
+	V             int    `json:"v"`
+	RequestID     string `json:"requestId"`
+	Command       string `json:"command"`
+	DelegationID  string `json:"delegationId,omitempty"`
+	Role          string `json:"role,omitempty"`
+	Message       string `json:"message,omitempty"`
+	Fresh         bool   `json:"fresh,omitempty"`
+	KeepRunning   bool   `json:"keepRunning,omitempty"`
+	Run           int    `json:"run,omitempty"`
+	Follow        bool   `json:"follow,omitempty"`
+	Repo          string `json:"repo,omitempty"`
+	Name          string `json:"name,omitempty"`
+	Cwd           string `json:"cwd,omitempty"`
+	CommanderHost string `json:"commanderBaseUrlHost,omitempty"`
+}
+
+// problem says why a request cannot be served, with the code of the error
+// reply. Both are empty when the request is well-formed.
+func (r EntryRequest) problem() (code, message string) {
+	if r.V != EntryVersion {
+		return ErrCodeUnsupported, fmt.Sprintf("委托入口说的协议是第 %d 版，这条命令说的是第 %d 版；请重启 bridge", EntryVersion, r.V)
+	}
+	if r.RequestID == "" || len(r.RequestID) > maxRequestIDLength {
+		return ErrCodeBadRequest, "请求缺少 requestId，或 requestId 超过 128 个字节"
+	}
+	badID := func() (string, string) { return ErrCodeBadRequest, ErrBadID.Error() }
+	switch r.Command {
+	case CmdStart, CmdSend:
+		role := r.Role
+		if r.Command == CmdStart {
+			if role != "" && role != RoleImplementer {
+				return ErrCodeBadRequest, "start 是执行者第一轮的简写；别的角色用 send --role"
+			}
+			role = RoleImplementer
+		}
+		switch {
+		case !ValidID(r.DelegationID):
+			return badID()
+		case role == "":
+			return ErrCodeBadRequest, "send 必须带角色：--role implementer、reviewer 或 acceptor"
+		case !IsDelegatedRole(role):
+			return ErrCodeBadRequest, fmt.Sprintf("「%s」不是可以委托的角色", role)
+		case strings.TrimSpace(r.Message) == "":
+			return ErrCodeBadRequest, ErrNoMessage.Error()
+		case r.Fresh && role != RoleImplementer:
+			return ErrCodeBadRequest, ErrFreshRole.Error()
+		}
+	case CmdStatus:
+		if r.DelegationID != "" && !ValidID(r.DelegationID) {
+			return badID()
+		}
+	case CmdCancel:
+		if !ValidID(r.DelegationID) {
+			return badID()
+		}
+	case CmdLog:
+		switch {
+		case !ValidID(r.DelegationID):
+			return badID()
+		case r.Run < 0:
+			return ErrCodeBadRequest, "轮次序号从 1 起，0 表示最近一轮"
+		}
+	case CmdInit:
+		if r.DelegationID != "" {
+			if !ValidID(r.DelegationID) {
+				return badID()
+			}
+			if r.Repo != "" || r.Name != "" {
+				return ErrCodeBadRequest, "带 --id 重跑时不接 --repo 和 --name：工作区是已经建好的那一个"
+			}
+		}
+		for _, where := range []struct{ flag, value string }{{"--repo", r.Repo}, {"cwd", r.Cwd}} {
+			if where.value != "" && !filepath.IsAbs(where.value) {
+				return ErrCodeBadRequest, where.flag + " 必须是绝对路径：" + where.value
+			}
+		}
+	case CmdOpen:
+		if r.DelegationID != "" && !ValidID(r.DelegationID) {
+			return badID()
+		}
+	default:
+		return ErrCodeBadRequest, "没有「" + r.Command + "」这条委托命令"
+	}
+	return "", ""
+}
+
+// EntryReply is one line of an answer: an event while a round runs, the id
+// of a delegation that was just made, the result, or an error.
+type EntryReply struct {
+	Type         string          `json:"type"`
+	Line         string          `json:"line,omitempty"`
+	DelegationID string          `json:"delegationId,omitempty"`
+	Result       json.RawMessage `json:"result,omitempty"`
+	Error        string          `json:"error,omitempty"`
+	Message      string          `json:"message,omitempty"`
+}
+
+// RoundTicket is a round as the local entry holds it: what a command needs
+// to stream its lines, hand out its result and say that the caller left.
+type RoundTicket interface {
+	Number() int
+	Role() string
+	Done() <-chan struct{}
+	Watch() (<-chan Event, func())
+	Result() Result
+	Release(keepRunning bool)
+}
+
+// RoundSource is what runs the rounds behind the local entry. The bridge
+// passes its Manager; a test passes something of its own.
+type RoundSource interface {
+	Submit(req Request) (RoundTicket, error)
+	Cancel(delegationID string) []int
+	Follow(delegationID string) (<-chan Event, func(), int, bool)
+	Snapshot(delegationID string) (Snapshot, error)
+	Running(delegationID string) int
+}
+
+// Rounds makes a Manager answer the local entry.
+func (m *Manager) Rounds() RoundSource { return managerRounds{m} }
+
+type managerRounds struct{ m *Manager }
+
+func (s managerRounds) Submit(req Request) (RoundTicket, error) {
+	tk, err := s.m.Submit(req)
+	if err != nil {
+		return nil, err
+	}
+	if tk == nil {
+		return nil, ErrStopped
+	}
+	return tk, nil
+}
+
+func (s managerRounds) Cancel(delegationID string) []int { return s.m.Cancel(delegationID) }
+
+func (s managerRounds) Follow(delegationID string) (<-chan Event, func(), int, bool) {
+	return s.m.Follow(delegationID)
+}
+
+func (s managerRounds) Snapshot(delegationID string) (Snapshot, error) {
+	return s.m.Snapshot(delegationID)
+}
+
+func (s managerRounds) Running(delegationID string) int { return s.m.Running(delegationID) }
+
+// Toolchain is implemented by an engine that can say what the environment of
+// the bridge lacks for a session of its engine: "" when nothing is missing.
+type Toolchain interface {
+	ToolchainIssue(pathEnv string) string
+}
+
+// EntryOptions wires the entry.
+type EntryOptions struct {
+	// ConfigDir is the bridge's configuration directory; the socket is made
+	// under it.
+	ConfigDir string
+	// MachineID is the machine identity the bridge runs as; the socket is
+	// named after it.
+	MachineID string
+	// Rounds runs the rounds.
+	Rounds RoundSource
+	// Records keeps the delegations.
+	Records *Store
+	// PullConfig fetches the config from the cloud.
+	PullConfig func(ctx context.Context) (*Config, error)
+	// Engines are the engines this bridge knows, by id.
+	Engines map[string]engine.Engine
+	// ProcessEnv is the environment the bridge process runs in.
+	ProcessEnv []string
+	// PathEnv is the PATH the bridge runs with; empty means its own.
+	PathEnv string
+	// Logf receives a line per refused connection and per start and stop.
+	Logf func(format string, args ...any)
+}
+
+// Entry listens for the commands of the system user the bridge runs as.
+type Entry struct {
+	opt    EntryOptions
+	path   string
+	models *ModelCache
+
+	// peerUID is the only user whose connections are read. The kernel says
+	// who connects; a test sets another value to see the refusal.
+	peerUID int
+
+	mu    sync.Mutex
+	ln    net.Listener
+	conns map[net.Conn]struct{}
+	// started and stopped are set once each, under mu.
+	started bool
+	stopped bool
+
+	stopping atomic.Bool
+	// stoppedCh is closed by Stop; whoever waits on a round waits on it too.
+	stoppedCh chan struct{}
+	wg        sync.WaitGroup
+}
+
+// NewEntry makes the entry of one bridge run. It listens only after Start.
+func NewEntry(opt EntryOptions) (*Entry, error) {
+	switch {
+	case opt.ConfigDir == "":
+		return nil, errors.New("delegation entry is not wired: no configuration directory")
+	case opt.MachineID == "":
+		return nil, errors.New("delegation entry is not wired: no machine id")
+	case opt.Rounds == nil:
+		return nil, errors.New("delegation entry is not wired: no rounds")
+	case opt.Records == nil:
+		return nil, errors.New("delegation entry is not wired: no records")
+	case opt.PullConfig == nil:
+		return nil, errors.New("delegation entry is not wired: no way to pull the config")
+	}
+	if opt.Engines == nil {
+		opt.Engines = map[string]engine.Engine{}
+	}
+	if opt.Logf == nil {
+		opt.Logf = func(string, ...any) {}
+	}
+	return &Entry{
+		opt:       opt,
+		path:      SocketPath(opt.ConfigDir, opt.MachineID),
+		models:    &ModelCache{},
+		peerUID:   os.Getuid(),
+		conns:     map[net.Conn]struct{}{},
+		stoppedCh: make(chan struct{}),
+	}, nil
+}
+
+// Path is the socket the entry listens on.
+func (e *Entry) Path() string { return e.path }
+
+// SocketPath is where the entry of one machine identity listens:
+// <配置目录>/local/delegate-<机器编号>.sock. The address of a Unix socket is
+// short and an id may not fit it, or may carry a character a file name cannot:
+// then the id is replaced by a hash of itself.
+func SocketPath(configDir, machineID string) string {
+	name := "delegate-" + machineID + ".sock"
+	if !plainSocketID(machineID) || len(filepath.Join(configDir, "local", name)) > maxSocketPath {
+		sum := sha256.Sum256([]byte(machineID))
+		name = "delegate-" + hex.EncodeToString(sum[:])[:12] + ".sock"
+	}
+	return filepath.Join(configDir, "local", name)
+}
+
+// plainSocketID tells whether an id can be part of a file name as it is.
+func plainSocketID(id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// Start listens. A bridge run listens once: after Stop the entry stays closed.
+func (e *Entry) Start() error {
+	if !peerSupported {
+		return ErrUnsupportedSystem
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	switch {
+	case e.stopped:
+		return errors.New("委托入口已经停过，同一次 bridge 运行里不再启动")
+	case e.started:
+		return errors.New("委托入口已经启动")
+	}
+	dir := filepath.Dir(e.path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("委托入口的目录建不了（%s）：%w", dir, err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return fmt.Errorf("委托入口的目录权限设不了（%s）：%w", dir, err)
+	}
+	if err := clearStaleSocket(e.path); err != nil {
+		return err
+	}
+	ln, err := net.Listen("unix", e.path)
+	if err != nil {
+		return fmt.Errorf("委托入口监听不了（%s）：%w", e.path, err)
+	}
+	if err := os.Chmod(e.path, 0o600); err != nil {
+		ln.Close()
+		return fmt.Errorf("委托入口的套接字权限设不了（%s）：%w", e.path, err)
+	}
+	e.ln = ln
+	e.started = true
+	go e.accept(ln)
+	e.opt.Logf("委托入口在监听：%s", e.path)
+	return nil
+}
+
+// Stop closes the listener and every connection and waits for the commands
+// being served. A round is not cancelled here — the bridge stops its rounds
+// first, so that a command gets the round's result, and the entry only reports
+// that it is going. A round that is still running does not hold Stop back:
+// its lines are no longer shown once the entry has stopped.
+func (e *Entry) Stop() {
+	e.mu.Lock()
+	if e.stopped {
+		e.mu.Unlock()
+		return
+	}
+	e.stopped = true
+	e.stopping.Store(true)
+	ln := e.ln
+	e.ln = nil
+	conns := make([]net.Conn, 0, len(e.conns))
+	for c := range e.conns {
+		conns = append(conns, c)
+	}
+	e.mu.Unlock()
+	close(e.stoppedCh)
+	if ln != nil {
+		ln.Close()
+	}
+	for _, c := range conns {
+		c.Close()
+	}
+	e.wg.Wait()
+	if ln != nil {
+		if err := os.Remove(e.path); err != nil && !os.IsNotExist(err) {
+			e.opt.Logf("委托入口的套接字（%s）删不掉：%v", e.path, err)
+		}
+		e.opt.Logf("委托入口已停止：%s", e.path)
+	}
+}
+
+// clearStaleSocket removes what a stopped bridge left at path: a socket file
+// nobody answers. Anything else stays — a file that is not a socket, or a
+// socket another bridge answers on — and the caller fails.
+func clearStaleSocket(path string) error {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("委托入口的旧套接字看不了（%s）：%w", path, err)
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("委托入口要用的路径（%s）被一个不是套接字的文件占着", path)
+	}
+	conn, err := net.DialTimeout("unix", path, staleProbeTimeout)
+	if err == nil {
+		conn.Close()
+		return fmt.Errorf("另一个 bridge 正在通过 %s 提供委托，这一份不再监听", path)
+	}
+	if !staleSocketRefused(err) {
+		return fmt.Errorf("委托入口的旧套接字（%s）探不通：%v", path, err)
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("委托入口的旧套接字（%s）删不掉：%w", path, err)
+	}
+	return nil
+}
+
+func (e *Entry) accept(ln net.Listener) {
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if e.stopping.Load() {
+				return
+			}
+			e.opt.Logf("委托入口接受连接出错：%v", err)
+			time.Sleep(acceptRetryDelay)
+			continue
+		}
+		if !e.track(conn) {
+			conn.Close()
+			return
+		}
+		go func() {
+			defer e.wg.Done()
+			e.serve(conn)
+		}()
+	}
+}
+
+// track counts a connection in what Stop waits for. It answers false — and
+// counts nothing — once the entry is stopping, so Stop can never return
+// while a connection is about to be served.
+func (e *Entry) track(c net.Conn) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.stopping.Load() {
+		return false
+	}
+	e.conns[c] = struct{}{}
+	e.wg.Add(1)
+	return true
+}
+
+func (e *Entry) untrack(c net.Conn) {
+	e.mu.Lock()
+	delete(e.conns, c)
+	e.mu.Unlock()
+}
+
+// spawn runs f in the background and counts it in what Stop waits for. It is
+// called only from a connection's goroutine, which is counted itself.
+func (e *Entry) spawn(f func()) {
+	e.wg.Add(1)
+	go func() {
+		defer e.wg.Done()
+		f()
+	}()
+}
+
+func (e *Entry) serve(conn net.Conn) {
+	defer e.untrack(conn)
+	defer conn.Close()
+	e.mu.Lock()
+	own := e.peerUID
+	e.mu.Unlock()
+	uid, err := peerUser(conn)
+	switch {
+	case err != nil:
+		e.opt.Logf("委托入口拒绝了 %s 上的一条连接：内核说不出对方是谁（%v）", e.path, err)
+		return
+	case uid != own:
+		e.opt.Logf("委托入口拒绝了 %s 上的一条连接：对方是系统用户 %d，bridge 运行在系统用户 %d 下", e.path, uid, own)
+		return
+	}
+	// The request is one line, and nothing beyond its cap is ever read.
+	reader := bufio.NewReader(io.LimitReader(conn, MaxRequestBytes+1))
+	req, code, message, ok := readRequest(conn, reader)
+	if !ok {
+		return
+	}
+	out := &entryWriter{conn: conn}
+	if code != "" {
+		e.opt.Logf("委托入口拒绝了一条请求：%s（%s）", message, code)
+		_ = out.errorReply(code, message)
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	buf := newLineBuffer()
+	e.spawn(func() { e.watchClient(conn, reader, cancel, buf) })
+	e.dispatch(ctx, req, out, buf)
+}
+
+// readRequest reads the one request line. ok is false when the connection is
+// to be closed without an answer; code is set when an error reply is due.
+func readRequest(conn net.Conn, reader *bufio.Reader) (req EntryRequest, code, message string, ok bool) {
+	_ = conn.SetReadDeadline(time.Now().Add(requestReadTimeout))
+	defer func() { _ = conn.SetReadDeadline(time.Time{}) }()
+	line, err := reader.ReadBytes('\n')
+	switch {
+	case len(line) == 0:
+		// Closed, or nothing said within the time: nothing to answer.
+		return req, "", "", false
+	case len(line) > MaxRequestBytes:
+		return req, ErrCodeTooLarge, "请求超过 1 MiB，没有被读完", true
+	case err != nil:
+		// The line never ended: closed, or cut off by the time limit.
+		return req, "", "", false
+	}
+	line = bytes.TrimSuffix(line, []byte("\n"))
+	line = bytes.TrimSuffix(line, []byte("\r"))
+	if err := json.Unmarshal(line, &req); err != nil {
+		return req, ErrCodeBadRequest, "请求不是一行读得懂的 JSON", true
+	}
+	if code, message = req.problem(); code != "" {
+		return req, code, message, true
+	}
+	return req, "", "", true
+}
+
+// watchClient ends the command's context once nobody is left to read its
+// answer. A command sends one line and then only reads: an end of file, an
+// error, or the bridge closing the connection all mean it is gone. The
+// reader may still hold bytes the request did not use; they are drained
+// first so that nothing sent is left unread.
+func (e *Entry) watchClient(conn net.Conn, reader *bufio.Reader, cancel context.CancelFunc, buf *lineBuffer) {
+	if reader.Buffered() > 0 {
+		_, _ = io.CopyN(io.Discard, reader, int64(reader.Buffered()))
+	}
+	_, _ = io.Copy(io.Discard, conn)
+	cancel()
+	buf.abort()
+}
+
+func (e *Entry) dispatch(ctx context.Context, req EntryRequest, out *entryWriter, buf *lineBuffer) {
+	switch req.Command {
+	case CmdStart, CmdSend:
+		e.round(ctx, req, out, buf)
+	case CmdStatus:
+		e.status(ctx, req, out)
+	case CmdLog:
+		e.log(req, out, buf)
+	case CmdCancel:
+		e.cancel(req, out)
+	case CmdInit:
+		e.init(ctx, req, out)
+	case CmdOpen:
+		e.open(ctx, req, out)
+	}
+}
+
+// leaving is called when the command that asked for a round went away before
+// the round ended: the round is cancelled unless it was told to keep running.
+// When the bridge itself is stopping nothing is released — its own stop ends
+// the round and records it.
+func (e *Entry) leaving(req EntryRequest, tk RoundTicket) {
+	if e.stopping.Load() {
+		return
+	}
+	tk.Release(req.KeepRunning)
+}
+
+// encodeLine returns v as one JSON line. HTML characters stay as they are: a
+// result holds code and paths, and the main session reads the line as it is.
+func encodeLine(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
+// entryWriter writes the reply lines of one connection.
+type entryWriter struct {
+	conn net.Conn
+}
+
+func (o *entryWriter) write(r EntryReply) error {
+	blob, err := encodeLine(r)
+	if err != nil {
+		return err
+	}
+	_ = o.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
+	_, err = o.conn.Write(append(blob, '\n'))
+	return err
+}
+
+func (o *entryWriter) event(line string) error {
+	return o.write(EntryReply{Type: ReplyEvent, Line: line})
+}
+
+func (o *entryWriter) delegation(id string) error {
+	return o.write(EntryReply{Type: ReplyDelegation, DelegationID: id})
+}
+
+func (o *entryWriter) errorReply(code, message string) error {
+	return o.write(EntryReply{Type: ReplyError, Error: code, Message: message})
+}
+
+// result writes the last line of an answer. A result that cannot be encoded
+// is a bug; it is answered as an error rather than left hanging.
+func (o *entryWriter) result(v any) error {
+	blob, err := encodeLine(v)
+	if err != nil {
+		return o.errorReply(ErrCodeInternal, "结果写不出来")
+	}
+	return o.write(EntryReply{Type: ReplyResult, Result: blob})
+}
+
+// lineBuffer keeps the lines of a round between the stream that produces
+// them and the connection that prints them. The stream drops a line for a
+// watcher that does not keep up — a slow terminal must not slow a round — so
+// a pump moves every line in here at once and the connection takes its time.
+type lineBuffer struct {
+	mu    sync.Mutex
+	cond  *sync.Cond
+	lines []string
+	over  bool // the stream ended: no line follows
+	gone  bool // nobody reads on: the rest is dropped
+}
+
+func newLineBuffer() *lineBuffer {
+	b := &lineBuffer{}
+	b.cond = sync.NewCond(&b.mu)
+	return b
+}
+
+func (b *lineBuffer) add(lines ...string) {
+	b.mu.Lock()
+	b.lines = append(b.lines, lines...)
+	b.mu.Unlock()
+	b.cond.Broadcast()
+}
+
+func (b *lineBuffer) close() {
+	b.mu.Lock()
+	b.over = true
+	b.mu.Unlock()
+	b.cond.Broadcast()
+}
+
+// abort wakes a reader and tells it that nothing it prints is read any more.
+func (b *lineBuffer) abort() {
+	b.mu.Lock()
+	b.gone = true
+	b.mu.Unlock()
+	b.cond.Broadcast()
+}
+
+func (b *lineBuffer) aborted() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.gone
+}
+
+// next returns the next line, waiting for one. ok is false when the stream
+// is over or aborted.
+func (b *lineBuffer) next() (string, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for len(b.lines) == 0 && !b.over && !b.gone {
+		b.cond.Wait()
+	}
+	if b.gone || len(b.lines) == 0 {
+		return "", false
+	}
+	line := b.lines[0]
+	b.lines = b.lines[1:]
+	return line, true
+}

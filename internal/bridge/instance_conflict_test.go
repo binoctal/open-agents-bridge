@@ -136,13 +136,19 @@ func TestKeepAliveSkippedWhileStandbyOrRecentTraffic(t *testing.T) {
 	if err := b.connect(); err != nil {
 		t.Fatal(err)
 	}
-	defer close(b.done)
-
+	// The loop reads the package var, so it has to have stopped before the
+	// test puts the old value back: stopping it and waiting are one step.
 	oldInterval := keepAliveInterval
+	loopDone := make(chan struct{})
+	defer func() {
+		close(b.done)
+		<-loopDone
+		keepAliveInterval = oldInterval
+	}()
+
 	keepAliveInterval = 20 * time.Millisecond
-	defer func() { keepAliveInterval = oldInterval }()
 	b.standby.Store(true)
-	go b.keepAliveLoop()
+	go func() { defer close(loopDone); b.keepAliveLoop() }()
 	time.Sleep(120 * time.Millisecond)
 	if got.Load() != 0 {
 		t.Fatalf("standby must not send keep_alive, got %d", got.Load())

@@ -112,7 +112,7 @@ func (b *Bridge) handleSessionSpecUpdate(msg Message) {
 func (b *Bridge) sendSessionStatus(sess *session.Session, applyState, reason string) {
 	payload := map[string]interface{}{
 		"sessionId":          sess.ID,
-		"machineId":           b.config.MachineID,
+		"machineId":          b.config.MachineID,
 		"appliedSpecVersion": b.specTracker().get(sess.ID),
 		"permissionMode":     sess.PermissionMode,
 		"applyState":         applyState,
@@ -127,7 +127,9 @@ func (b *Bridge) sendSessionStatus(sess *session.Session, applyState, reason str
 
 // sendAllSessionStatus re-reports every running session (after a reconnect).
 func (b *Bridge) sendAllSessionStatus() {
-	for _, sess := range b.sessions.List() {
+	// add-local-delegation 5.6: the sessions with a cloud outlet only — a
+	// delegated session is never reported to the cloud.
+	for _, sess := range b.sessions.ListWithCloudOutlet() {
 		if sess.Status == "active" {
 			b.sendSessionStatus(sess, applyStateApplied, "")
 		}

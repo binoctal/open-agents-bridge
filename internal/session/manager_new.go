@@ -19,7 +19,7 @@ import (
 // potentially slow Connect() call runs outside the lock to avoid blocking
 // other session operations (Get, Stop, etc.) for up to 60 seconds.
 func (m *Manager) CreateWithIDAndSize(cliType, workDir, sessionID string, cols, rows int, permissionMode string) (*Session, error) {
-	return m.createSession(cliType, workDir, sessionID, cols, rows, permissionMode, nil)
+	return m.createSession(cliType, workDir, sessionID, cols, rows, permissionMode, nil, nil)
 }
 
 // StartTaskSession creates a workflow task session. The task identity
@@ -30,10 +30,13 @@ func (m *Manager) CreateWithIDAndSize(cliType, workDir, sessionID string, cols, 
 // Connect() already counts as a task session. Returns ErrTaskPoolFull when
 // MaxConcurrent task sessions are active; the caller queues the task.
 func (m *Manager) StartTaskSession(cliType, workDir, taskID, jobID string, cols, rows int, permissionMode string) (*Session, error) {
-	return m.createSession(cliType, workDir, taskID, cols, rows, permissionMode, &taskSpec{jobID: jobID})
+	return m.createSession(cliType, workDir, taskID, cols, rows, permissionMode, &taskSpec{jobID: jobID}, nil)
 }
 
-func (m *Manager) createSession(cliType, workDir, sessionID string, cols, rows int, permissionMode string, task *taskSpec) (*Session, error) {
+// local, when non-nil, marks a local-only (delegated) session: it brings
+// its own identity, keeps no I/O log or replay recording, and is never given
+// an outlet to the cloud. Exactly one of task and local is non-nil, or neither.
+func (m *Manager) createSession(cliType, workDir, sessionID string, cols, rows int, permissionMode string, task *taskSpec, local *delegatedSpec) (*Session, error) {
 	// Use provided sessionID or generate a new one
 	if sessionID == "" {
 		sessionID = uuid.New().String()
@@ -47,7 +50,9 @@ func (m *Manager) createSession(cliType, workDir, sessionID string, cols, rows i
 	resolver := m.envResolver
 	m.mu.RUnlock()
 	var profileEnv map[string]string
-	if resolver != nil {
+	// A delegated session's identity arrives computed (local.env); the
+	// profile resolver belongs to cloud sessions.
+	if resolver != nil && local == nil {
 		profileEnv = resolver(sessionID)
 	}
 
@@ -71,6 +76,10 @@ func (m *Manager) createSession(cliType, workDir, sessionID string, cols, rows i
 	m.mu.Lock()
 
 	if existingSess, exists := m.sessions[sessionID]; exists {
+		if local != nil {
+			m.mu.Unlock()
+			return nil, fmt.Errorf("session %s already exists; a delegated session never takes over another session", sessionID)
+		}
 		logger.Info("[%s] Session %s already exists, attempting recovery...", logger.ModSession, sessionID)
 		logger.Debug("[%s] Existing: cliType=%s, workDir=%s, status=%s, created=%v",
 			logger.ModSession, existingSess.CLIType, existingSess.WorkDir, existingSess.Status, existingSess.CreatedAt)
@@ -140,6 +149,12 @@ func (m *Manager) createSession(cliType, workDir, sessionID string, cols, rows i
 		sess.TaskID = sessionID
 		sess.StartedAt = time.Now()
 	}
+	if local != nil {
+		// No I/O log: what a delegated session says stays with the delegation
+		// subsystem, which keeps its own local records.
+		sess.ioLogger = nil
+		sess.localOnly = &localOnlyMarker{delegationID: local.delegationID, role: local.role}
+	}
 
 	logger.Debug("[%s] Setting up message callback for session %s", logger.ModSession, sessionID)
 	protocolMgr.Subscribe(func(msg protocol.Message) {
@@ -181,11 +196,7 @@ func (m *Manager) createSession(cliType, workDir, sessionID string, cols, rows i
 	// --- Phase 2: Connect() outside lock (may block up to 60s for ACP handshake) ---
 	spec, err := m.getCLICommand(cliType)
 	if err != nil {
-		m.mu.Lock()
-		delete(m.sessions, sess.ID)
-		m.mu.Unlock()
-		m.notifyRemoved(sess.ID)
-		return nil, err
+		return nil, m.dropCreating(sess, task != nil, err)
 	}
 	var config protocol.AdapterConfig
 	switch {
@@ -221,33 +232,35 @@ func (m *Manager) createSession(cliType, workDir, sessionID string, cols, rows i
 		}
 	case spec.PTY != nil:
 		config = protocol.AdapterConfig{
-			WorkDir:       workDir,
-			Command:       spec.PTY.Command,
-			Args:          spec.PTY.Args,
-			Cols:          cols,
-			Rows:          rows,
+			WorkDir:        workDir,
+			Command:        spec.PTY.Command,
+			Args:           spec.PTY.Args,
+			Cols:           cols,
+			Rows:           rows,
 			PermissionMode: permissionMode,
-			ForceProtocol: "pty",
+			ForceProtocol:  "pty",
 		}
 	default:
-		m.mu.Lock()
-		delete(m.sessions, sess.ID)
-		m.mu.Unlock()
-		m.notifyRemoved(sess.ID)
-		return nil, fmt.Errorf("cliType %q has no usable command declaration", cliType)
+		return nil, m.dropCreating(sess, task != nil, fmt.Errorf("cliType %q has no usable command declaration", cliType))
 	}
 	if cliType == "claude" || cliType == "claude-pty" {
 		config.CustomEnv = map[string]string{"CLAUDECODE": ""}
 	}
-	m.applyPermissionMode(permissionMode, cliType, &config)
-	mergeProfileEnv(&config, profileEnv, sessionID)
+	if local != nil {
+		applyDelegated(&config, local)
+	} else {
+		m.applyPermissionMode(permissionMode, cliType, &config)
+		mergeProfileEnv(&config, profileEnv, sessionID)
+	}
 
 	// engine-explicit-auth: judge the isolated config dir's OAuth credentials
 	// at creation time (a dead file is removed here). Never blocking — the
 	// verdict rides out as an auth_required pre-warning while the session
 	// starts normally, because the first two identity tiers (project settings
 	// env, bridge-injected env) may make the stale credentials irrelevant.
-	if cliType == "claude" {
+	// A delegated session has none of this: no shared config dir (so no
+	// credential verdict) and no fallback to the host login.
+	if local == nil && cliType == "claude" {
 		if dir, err := claudeACPSharedDir(); err == nil {
 			if h := CheckCredentialHealth(dir, time.Now()); h != CredentialMissing {
 				if m.credentialHealthCallback != nil {
@@ -266,7 +279,7 @@ func (m *Manager) createSession(cliType, workDir, sessionID string, cols, rows i
 	// wire frames to <replayDir>/<sessionID>.jsonl. Creation failure is
 	// fail-loud — a requested recording that silently writes nothing is
 	// exactly the defect class this feature exists to catch.
-	if m.replayDir != "" {
+	if m.replayDir != "" && local == nil {
 		rec, err := replay.NewRecorder(
 			filepath.Join(m.replayDir, sessionID+".jsonl"),
 			replay.Header{
@@ -276,22 +289,14 @@ func (m *Manager) createSession(cliType, workDir, sessionID string, cols, rows i
 			},
 		)
 		if err != nil {
-			m.mu.Lock()
-			delete(m.sessions, sess.ID)
-			m.mu.Unlock()
-			m.notifyRemoved(sess.ID)
-			return nil, fmt.Errorf("replay recording setup: %w", err)
+			return nil, m.dropCreating(sess, task != nil, fmt.Errorf("replay recording setup: %w", err))
 		}
 		protocolMgr.SetRecorder(rec)
 	}
 
 	if err := protocolMgr.Connect(config); err != nil {
 		// Connect failed — remove from map
-		m.mu.Lock()
-		delete(m.sessions, sess.ID)
-		m.mu.Unlock()
-		m.notifyRemoved(sess.ID)
-		return nil, err
+		return nil, m.dropCreating(sess, task != nil, err)
 	}
 
 	sess.Config = config
@@ -302,6 +307,18 @@ func (m *Manager) createSession(cliType, workDir, sessionID string, cols, rows i
 	// delete the session outright, so they never leave a connecting flag
 	// behind.
 	m.mu.Lock()
+	if task != nil && m.sessions[sess.ID] != sess {
+		// The engine finished starting after the task session went away. The
+		// session has been visible — and stoppable — the whole time Connect()
+		// ran, and the stop could not reach the engine: Protocol.Disconnect()
+		// is a no-op until the handshake assigns the adapter. Handed back
+		// anyway, the launch path would start a task nobody tracks — no
+		// terminal, an engine outside the pool. Disconnect it here; a newer
+		// dispatch of the same task owns the id now and must not be touched.
+		m.mu.Unlock()
+		_ = protocolMgr.Disconnect()
+		return nil, ErrStoppedWhileStarting
+	}
 	sess.connecting = false
 	m.mu.Unlock()
 
@@ -312,6 +329,26 @@ func (m *Manager) createSession(cliType, workDir, sessionID string, cols, rows i
 	logger.Debug("[%s] CLI Type: %s", logger.ModSession, cliType)
 	logger.Debug("[%s] Protocol: %s", logger.ModSession, protocolMgr.GetProtocolName())
 	return sess, nil
+}
+
+// dropCreating removes a session whose creation is failing and returns the
+// error to hand back. Plain sessions are dropped unconditionally. A task
+// session is dropped only while it is still the registered one: it has been
+// visible — and stoppable — since the locked phase, and a stop in between
+// already removed it and fired the exit callback. Such a task session yields
+// ErrStoppedWhileStarting instead of its creation error, so the caller
+// reports nothing more for it — and whatever is registered under its id now,
+// a newer dispatch of the same task, stays untouched.
+func (m *Manager) dropCreating(sess *Session, isTask bool, cause error) error {
+	m.mu.Lock()
+	if current := m.sessions[sess.ID]; isTask && current != sess {
+		m.mu.Unlock()
+		return ErrStoppedWhileStarting
+	}
+	delete(m.sessions, sess.ID)
+	m.mu.Unlock()
+	m.notifyRemoved(sess.ID)
+	return cause
 }
 
 // syncResumedMode brings a resumed session to the requested permission mode.

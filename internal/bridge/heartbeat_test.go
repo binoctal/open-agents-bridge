@@ -26,7 +26,7 @@ func newHeartbeatBridge(t *testing.T, status int) (*Bridge, *httptest.Server) {
 	b := &Bridge{
 		config: &config.Config{
 			// updateLastSeen derives the API base from the WS URL (ws->http).
-			ServerURL:   "ws" + strings.TrimPrefix(srv.URL, "http"),
+			ServerURL:    "ws" + strings.TrimPrefix(srv.URL, "http"),
 			MachineID:    "machine-hb",
 			MachineToken: "token-hb",
 		},
@@ -43,8 +43,8 @@ func TestHeartbeatNon2xxCountsAsFailure(t *testing.T) {
 
 	for i := 1; i <= 4; i++ {
 		b.updateLastSeen()
-		if b.heartbeatFailures != i {
-			t.Fatalf("after %d unauthorized heartbeats, failures = %d, want %d", i, b.heartbeatFailures, i)
+		if got := b.heartbeatFailures.Load(); got != int64(i) {
+			t.Fatalf("after %d unauthorized heartbeats, failures = %d, want %d", i, got, i)
 		}
 	}
 }
@@ -54,12 +54,12 @@ func TestHeartbeatNon2xxReconnectsOnFifthFailure(t *testing.T) {
 	// Sentinel: reconnect() clears stale session IDs when no sessions exist,
 	// which is the only session-free observable that it ran.
 	b.staleSessionIDs = []string{"sentinel"}
-	b.heartbeatFailures = 4
+	b.heartbeatFailures.Store(4)
 
 	b.updateLastSeen()
 
-	if b.heartbeatFailures != 5 {
-		t.Fatalf("failures = %d, want 5", b.heartbeatFailures)
+	if got := b.heartbeatFailures.Load(); got != 5 {
+		t.Fatalf("failures = %d, want 5", got)
 	}
 	if b.staleSessionIDs != nil {
 		t.Fatal("reconnect was not triggered on the 5th non-2xx heartbeat")
@@ -68,11 +68,11 @@ func TestHeartbeatNon2xxReconnectsOnFifthFailure(t *testing.T) {
 
 func TestHeartbeatSuccessResetsFailureCount(t *testing.T) {
 	b, _ := newHeartbeatBridge(t, http.StatusOK)
-	b.heartbeatFailures = 4
+	b.heartbeatFailures.Store(4)
 
 	b.updateLastSeen()
 
-	if b.heartbeatFailures != 0 {
-		t.Fatalf("failures = %d, want 0 after a 200 heartbeat", b.heartbeatFailures)
+	if got := b.heartbeatFailures.Load(); got != 0 {
+		t.Fatalf("failures = %d, want 0 after a 200 heartbeat", got)
 	}
 }

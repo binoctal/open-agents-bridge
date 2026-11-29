@@ -24,6 +24,7 @@ import (
 	"github.com/binoctal/open-agents-bridge/internal/command"
 	"github.com/binoctal/open-agents-bridge/internal/config"
 	"github.com/binoctal/open-agents-bridge/internal/crypto"
+	"github.com/binoctal/open-agents-bridge/internal/delegation"
 	"github.com/binoctal/open-agents-bridge/internal/deploysource"
 	"github.com/binoctal/open-agents-bridge/internal/logger"
 	"github.com/binoctal/open-agents-bridge/internal/loopdetect"
@@ -220,8 +221,10 @@ type Bridge struct {
 	// HTTP client for API requests (reused to avoid connection reset issues)
 	httpClient *http.Client
 
-	// Heartbeat failure tracking for dead-connection detection
-	heartbeatFailures int
+	// Heartbeat failure tracking for dead-connection detection. The heartbeat
+	// loop runs updateLastSeen in a goroutine per tick and two of them can
+	// overlap on a slow request, so the counter is atomic.
+	heartbeatFailures atomic.Int64
 
 	// Slow-retry mode after the reconnect time budget is exhausted
 	// (known issue #22): the bridge never gives up — it keeps trying once
@@ -296,6 +299,13 @@ type Bridge struct {
 	// mission would race `up --wait` against `stop`.
 	localPreviewInFlightMu sync.Mutex
 	localPreviewInFlight   map[string]bool
+
+	// add-local-delegation: the manager that runs delegated rounds on this
+	// machine, and the local entry the delegation commands reach it through.
+	// Both are nil until wireDelegation ran; the entry is also nil when it
+	// could not be made or is not listening. See delegation.go.
+	delegation      *delegation.Manager
+	delegationEntry *delegation.Entry
 }
 
 // taskMeta stores metadata for workflow tasks
@@ -493,13 +503,27 @@ func New(cfg *config.Config) (*Bridge, error) {
 		}
 	}
 
+	// add-local-delegation: the delegation manager and its local entry. Only
+	// built here; Start() starts them and Stop() stops them.
+	b.wireDelegation()
+
 	return b, nil
 }
 
 func (b *Bridge) Start() error {
+	// add-local-delegation: the local side first. The session output callback
+	// goes up now, before anything else, so a round that the local entry
+	// takes while the bridge is still waiting for the control plane reaches
+	// the delegation manager (no cloud session exists before connect()).
+	// See dispatchSessionOutput: a local-only session is handed to the
+	// manager there and never forwarded.
+	b.sessions.SetOutputCallback(b.dispatchSessionOutput)
+	b.startDelegation()
+
 	// 5e.1: no token leaves this process until the control plane proves its
 	// identity. Official builds retry with backoff instead of crash-looping.
 	if err := b.waitServerProof(); err != nil {
+		b.stopDelegation()
 		return err
 	}
 
@@ -521,8 +545,8 @@ func (b *Bridge) Start() error {
 	// All sendMessage calls are dispatched asynchronously to avoid deadlock
 	// between logger mutex and bridge mutex across goroutines — and through
 	// dispatchSessionOutput, strictly in per-session wire order (see the
-	// sessionDisp field comment).
-	b.sessions.SetOutputCallback(b.dispatchSessionOutput)
+	// sessionDisp field comment). The callback itself was already set at the
+	// top of Start(), before the delegation side started.
 	b.sessions.SetExitCallback(func(sessionID string, exitCode int, output []byte) {
 		go b.handleSessionExit(sessionID, exitCode, output)
 	})
@@ -614,6 +638,12 @@ func (b *Bridge) Start() error {
 }
 
 func (b *Bridge) Stop() {
+	// add-local-delegation: the local side goes first. The manager ends the
+	// round it is running and waits for its record (up to StopWait), so a
+	// delegation command that is waiting gets the result of that round; the
+	// entry stops once no command can be waiting.
+	b.stopDelegation()
+
 	// Stop keep-alive loop
 	b.stopKeepAlive()
 
@@ -827,7 +857,7 @@ func (b *Bridge) connect() error {
 	b.connMu.Unlock()
 
 	// Reset heartbeat failure counter on new connection
-	b.heartbeatFailures = 0
+	b.heartbeatFailures.Store(0)
 
 	b.logInfo("[%s] Connected to server successfully", logger.ModBridge)
 	return nil
@@ -1063,6 +1093,15 @@ func (b *Bridge) messageWorker() {
 // bare goroutine — order is only best-effort for a session producing 256+
 // unprocessed messages, which is already pathological.
 func (b *Bridge) dispatchSessionOutput(sessionID string, msg protocol.Message) {
+	// add-local-delegation 5.5: the outlet of a local-only session is the
+	// delegation manager alone. This is the first stop of every session
+	// message, so nothing behind it — the task watchdog, the dispatcher
+	// workers, the status tracker, the content scanner, the uplink — ever
+	// sees what a delegated session reports.
+	if b.handToDelegation(sessionID, msg) {
+		return
+	}
+
 	// Any protocol activity proves the turn is alive — push the task-idle
 	// watchdog forward (no-op for sessions without one).
 	b.resetTaskWatchdog(sessionID)
@@ -1136,6 +1175,17 @@ func (b *Bridge) forwardSessionOutput(sessionID string, msg protocol.Message) {
 		return
 	}
 	protocolName := sess.GetProtocolName()
+
+	// add-local-delegation 5.5: the same outlet for a message that reaches
+	// this function without going through dispatchSessionOutput. The session
+	// is in hand here, so its own mark decides — before the status tracker
+	// and the content scanner.
+	if sess.IsLocalOnly() {
+		if b.delegation != nil {
+			b.delegation.HandleSessionMessage(sessionID, msg)
+		}
+		return
+	}
 
 	// G18: derive agent status from the message stream before any forwarding
 	// — both protocols funnel through here, so one tracker covers PTY and ACP.
@@ -2535,7 +2585,9 @@ func (b *Bridge) handlePermissionResponse(msg Message) {
 		} else {
 			// Fallback: send to all ACP sessions (backward compatibility)
 			b.logDebug("[%s] No session mapping for permission %s, broadcasting to all ACP sessions", logger.ModPermission, idStr)
-			for _, sess := range b.sessions.List() {
+			// add-local-delegation 5.6: a delegated session takes no answer
+			// from the cloud, so the fallback skips the local-only ones.
+			for _, sess := range b.sessions.ListWithCloudOutlet() {
 				if sess.Protocol != nil && sess.Protocol.GetProtocolName() == "acp" {
 					b.logDebug("[%s] Sending permission response to ACP session: %s", logger.ModPermission, sess.ID)
 					sess.Protocol.SendMessage(protocol.Message{
@@ -3025,9 +3077,9 @@ func (b *Bridge) updateLastSeen() {
 	// Use the reused HTTP client instead of creating a new one
 	resp, err := b.httpClient.Do(req)
 	if err != nil {
-		b.heartbeatFailures++
-		b.logWarn("[%s] Heartbeat failed (%d/5): %v", logger.ModHeartbeat, b.heartbeatFailures, err)
-		if b.heartbeatFailures >= 5 {
+		failures := b.heartbeatFailures.Add(1)
+		b.logWarn("[%s] Heartbeat failed (%d/5): %v", logger.ModHeartbeat, failures, err)
+		if failures >= 5 {
 			b.logWarn("[%s] 5 consecutive heartbeat failures, reconnecting...", logger.ModHeartbeat)
 			b.reconnect()
 		}
@@ -3044,9 +3096,9 @@ func (b *Bridge) updateLastSeen() {
 	// persistent 401 (stale machine token) only ever DEBUG-logged and the
 	// reconnect that re-establishes the WebSocket never fired.
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		b.heartbeatFailures++
-		b.logWarn("[%s] Heartbeat returned status %d (%d/5)", logger.ModHeartbeat, resp.StatusCode, b.heartbeatFailures)
-		if b.heartbeatFailures >= 5 {
+		failures := b.heartbeatFailures.Add(1)
+		b.logWarn("[%s] Heartbeat returned status %d (%d/5)", logger.ModHeartbeat, resp.StatusCode, failures)
+		if failures >= 5 {
 			b.logWarn("[%s] 5 consecutive heartbeat failures, reconnecting...", logger.ModHeartbeat)
 			b.reconnect()
 		}
@@ -3054,7 +3106,7 @@ func (b *Bridge) updateLastSeen() {
 	}
 
 	// Reset failure counter on success
-	b.heartbeatFailures = 0
+	b.heartbeatFailures.Store(0)
 }
 
 func (b *Bridge) reconnect() {
@@ -3075,9 +3127,14 @@ func (b *Bridge) reconnect() {
 	// until stuck recovery re-dispatched, and the re-dispatch could idle
 	// forever (2026-09-22 prod probe, mission2).
 	activeSessions := b.sessions.Count()
-	deadIDs := b.sessions.StopDead()
+	stopped := b.sessions.StopDead()
+	// add-local-delegation 5.6: a delegated session is never reported to the
+	// cloud, not even as stopped. (StopDead already removed it, so its mark
+	// in the session manager is gone; the delegation manager still owns the
+	// id for the rest of this bridge run.)
+	deadIDs := b.withoutDelegated(stopped)
 	if len(deadIDs) > 0 {
-		b.logInfo("[%s] Cleaning up %d dead session(s) before reconnect (%d live session(s) kept)", logger.ModBridge, len(deadIDs), activeSessions-len(deadIDs))
+		b.logInfo("[%s] Cleaning up %d dead session(s) before reconnect (%d live session(s) kept)", logger.ModBridge, len(stopped), activeSessions-len(stopped))
 		b.staleSessionIDs = deadIDs
 	} else {
 		b.staleSessionIDs = nil
@@ -3131,11 +3188,15 @@ func (b *Bridge) sendSessionRestore() {
 // cleaned up during reconnect. Must be called only after the new WebSocket
 // connection is established.
 func (b *Bridge) notifyStaleSessionsStopped() {
-	if len(b.staleSessionIDs) == 0 {
+	// add-local-delegation 5.6: the list is filtered where it is made; this
+	// guards the outlet itself — a delegated session is never reported.
+	kept := b.withoutDelegated(b.staleSessionIDs)
+	b.staleSessionIDs = kept
+	if len(kept) == 0 {
 		return
 	}
 
-	for _, sessionID := range b.staleSessionIDs {
+	for _, sessionID := range kept {
 		b.logInfo("[%s] Notifying stale session stopped: %s", logger.ModSession, sessionID)
 		b.sendMessage(Message{
 			Type: "session:stopped",
@@ -3918,10 +3979,33 @@ func (b *Bridge) startTaskSession(jobId, taskId, agent, title, description, cont
 // (drainTaskQueue) so a queued task gets the identical lifecycle — including
 // the completion exit callback, which keys on the session's job/task metadata.
 func (b *Bridge) launchTaskSession(jobId, taskId, cli, workDir string, cols, rows int, permMode, prompt, title string, attempt int) bool {
+	// Record the task meta BEFORE the session exists. A session is visible —
+	// and stoppable — from the instant it is registered, while Connect() is
+	// still running, and handleSessionExit reports a task only when it finds
+	// meta. Written after StartTaskSession returned, a stop landing in
+	// between (a cancel during a slow handshake, an engine dying at startup)
+	// fired the exit callback into "no task meta" and the task sat until the
+	// execution timeout — caught once by the replay suite under -race, as a
+	// terminal that never came.
+	isWorktree := workDir != "."
+	meta := &taskMeta{
+		JobID:    jobId,
+		TaskID:   taskId,
+		Title:    title,
+		WorkDir:  workDir,
+		Worktree: isWorktree,
+		Attempt:  attempt,
+	}
+	b.taskMetaMu.Lock()
+	b.taskMeta[taskId] = meta
+	b.taskMetaMu.Unlock()
+
 	sess, err := b.sessions.StartTaskSession(cli, workDir, taskId, jobId, cols, rows, permMode)
 	if errors.Is(err, session.ErrTaskPoolFull) {
 		// Lost the race for the last slot between the caller's check and
 		// registration; the pool check is atomic with registration, so queue.
+		// The drained launch records the meta again.
+		b.forgetTaskMeta(taskId, meta)
 		b.logInfo("[%s] Process pool full at registration, queuing task %s", logger.ModWorkflow, taskId)
 		b.sessions.Enqueue(session.QueueItem{
 			CLIType: cli, WorkDir: workDir, SessionID: taskId, JobID: jobId,
@@ -3929,7 +4013,13 @@ func (b *Bridge) launchTaskSession(jobId, taskId, cli, workDir string, cols, row
 		})
 		return false
 	}
+	if errors.Is(err, session.ErrStoppedWhileStarting) {
+		// Stopped while its engine was starting: the exit callback has
+		// already reported this dispatch, and its meta went with it.
+		return true
+	}
 	if err != nil {
+		b.forgetTaskMeta(taskId, meta)
 		b.logInfo("[%s] Failed to create session for task %s: %v", logger.ModWorkflow, taskId, err)
 		b.sendMessage(Message{
 			Type: "workflow:task_error",
@@ -3971,24 +4061,10 @@ func (b *Bridge) launchTaskSession(jobId, taskId, cli, workDir string, cols, row
 	// Job/task metadata was written at registration (StartTaskSession), so
 	// the turn-end terminal check (taskTurnExitCode) and the task pool see it
 	// from the first instant — a fast agent answering the prompt can no
-	// longer outrun it (caught by the G17 replay suite under -race).
-
-	// Store task meta before the prompt too: a prompt-send failure below
-	// stops the session, and handleSessionExit only reports a task result
-	// when task meta exists — without this ordering a failed send would
-	// stop the session silently and park the task until the execution
-	// timeout.
-	isWorktree := workDir != "."
-	b.taskMetaMu.Lock()
-	b.taskMeta[taskId] = &taskMeta{
-		JobID:    jobId,
-		TaskID:   taskId,
-		Title:    title,
-		WorkDir:  workDir,
-		Worktree: isWorktree,
-		Attempt:  attempt,
-	}
-	b.taskMetaMu.Unlock()
+	// longer outrun it (caught by the G17 replay suite under -race). The
+	// bridge-side task meta was recorded before even that (see the top), so
+	// the prompt-send failure handled below stops a session whose result is
+	// reported, instead of parking the task until the execution timeout.
 
 	// Send the prompt to the CLI agent
 	if err := sess.Send(prompt); err != nil {
@@ -4009,6 +4085,17 @@ func (b *Bridge) launchTaskSession(jobId, taskId, cli, workDir string, cols, row
 	// of waiting for the platform-side timeout.
 	b.armTaskWatchdog(taskId)
 	return true
+}
+
+// forgetTaskMeta drops the meta a launch recorded when that launch did not
+// start the task after all. Only its own entry: a launch that came after it
+// for the same task owns the slot now.
+func (b *Bridge) forgetTaskMeta(taskId string, meta *taskMeta) {
+	b.taskMetaMu.Lock()
+	defer b.taskMetaMu.Unlock()
+	if b.taskMeta[taskId] == meta {
+		delete(b.taskMeta, taskId)
+	}
 }
 
 // drainTaskQueue starts queued tasks as pool capacity frees. Without it the
@@ -4847,7 +4934,9 @@ func (b *Bridge) handleWorkflowTaskGuidance(msg Message) {
 func (b *Bridge) handleACPQueryStatus(msg Message) {
 	b.logDebug("[%s] Received ACP status query", logger.ModSession)
 
-	sessions := b.sessions.List()
+	// add-local-delegation 5.6: the cloud may not hear of a delegated session,
+	// so the list leaves the local-only ones out.
+	sessions := b.sessions.ListWithCloudOutlet()
 	sessionInfos := make([]map[string]interface{}, 0, len(sessions))
 	hasACP := false
 

@@ -26,6 +26,7 @@ func TestBuildCapabilityReportPinsTheWireFields(t *testing.T) {
 		"sessionSpec":         1,
 		"missionDelivery":     1,
 		"localComposePreview": 1,
+		"delegation":          1,
 		"os":                  runtime.GOOS,
 	}
 	if len(report) != len(want) {

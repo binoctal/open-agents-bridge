@@ -9,19 +9,21 @@ Protocol Manager
 ├── ACP Adapter (优先)
 │   ├── JSON-RPC 2.0
 │   ├── stdio 通信
-│   └── 支持: Claude Code, Qwen Code, Goose, Gemini CLI
+│   └── 支持: Claude Code, Qwen Code, Goose, Gemini CLI, OpenCode, DSH, Cline, Codex
 └── PTY Adapter (兜底)
     ├── 伪终端
     ├── 原始输出
-    └── 支持: 所有 CLI 工具
+    └── 支持: claude-pty、aider，以及声明了两种命令的未知类型
 ```
+
+每个 CLI 类型用哪种传输，由命令表决定（`internal/session/manager.go` 的 `getCLICommand`）；完整的对照表与接入步骤见 `docs/CLI_INTEGRATION.md`。
 
 ## 使用方法
 
 ### 基本用法
 
 ```go
-import "github.com/open-agents/bridge/internal/protocol"
+import "github.com/binoctal/open-agents-bridge/internal/protocol"
 
 // 创建管理器
 manager := protocol.NewManager()
@@ -36,11 +38,13 @@ manager.Subscribe(func(msg protocol.Message) {
     }
 })
 
-// 连接（自动检测协议）
+// 连接。Command 与 Args 取自该 CLI 类型在命令表里的声明，
+// PTYFallbackAllowed 表示这个类型有没有 PTY 等价命令。
 config := protocol.AdapterConfig{
-    WorkDir: ".",
-    Command: "claude",
-    Args:    []string{"--experimental-acp"},
+    WorkDir:            ".",
+    Command:            "<命令表里该类型的 ACP 命令>",
+    Args:               nil,
+    PTYFallbackAllowed: false,
 }
 manager.Connect(config)
 
@@ -53,10 +57,11 @@ manager.SendMessage(protocol.Message{
 
 ### 协议检测
 
-Manager 会自动尝试以下顺序：
+Manager 按配置选择传输：
 
-1. **ACP** - 发送 `initialize` 请求，等待 3 秒
-2. **PTY** - 如果 ACP 失败，使用 PTY
+1. `ForceProtocol` 为 `pty` 时直接用 **PTY**。
+2. 否则先试 **ACP**——发送 `initialize` 请求，最多等 60 秒（`defaultACPHandshakeTimeout` 是唯一出处；给引擎冷启动留足时间）。
+3. ACP 失败且 `PTYFallbackAllowed` 为真时回退到 **PTY**；为假时直接失败（对 ACP 服务端做 PTY 回退会得到一个看着在线、每条消息都报解析错误的会话）。
 
 ### 消息类型
 
@@ -71,18 +76,25 @@ Manager 会自动尝试以下顺序：
 
 ### 支持的 CLI 工具
 
-#### ACP 协议
+#### 只用 ACP（握手失败直接失败，不回退）
 
-- Claude Code: `npx @zed-industries/claude-code-acp`
+- Claude Code: `@agentclientprotocol/claude-agent-acp`，固定版本，装在 `<配置目录>/agents/claude/`（装不上时回退到 `npx --yes`）
 - Qwen Code: `qwen-code --experimental-acp`
 - Goose: `goose acp`
 - Gemini CLI: `gemini-cli --acp`
+- OpenCode: `opencode acp`
+- DSH: `dsh --profile acp`
+- Cline: `cline`
+- Codex: `codex`
 
-#### PTY 协议（兜底）
+#### 只用 PTY
 
-- Cline
-- Codex
-- 所有其他 CLI 工具
+- `claude-pty`: `claude`
+- Aider: `aider --no-auto-commits --pretty`
+
+#### 先 ACP 后 PTY
+
+- 命令表里没有的名字（未知的自定义命令）
 
 ## 开发
 
@@ -125,5 +137,4 @@ func (a *MyAdapter) Connect(config AdapterConfig) error { /* ... */ }
 
 ## 参考
 
-- [ACP 协议规范](../../.kiro/specs/acp-protocol-integration/requirements.md)
-- [AionUi ACP 实现](../../demo/AionUi/src/agent/acp/)
+- [接入 CLI 的方式与命令表](../../docs/CLI_INTEGRATION.md)

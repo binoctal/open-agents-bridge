@@ -147,10 +147,14 @@ func TestResolveExecThreeStates(t *testing.T) {
 	}
 }
 
-// Real npm integration: skipped in short mode (downloads the actual package).
+// Real npm integration: downloads the actual package from the registry, so it
+// runs only when asked for (OA_REAL_NPM=1), and never in short mode.
 func TestEnsureInstalledRealNpm(t *testing.T) {
 	if testing.Short() {
 		t.Skip("downloads a real npm package")
+	}
+	if os.Getenv("OA_REAL_NPM") != "1" {
+		t.Skip("downloads a real npm package; set OA_REAL_NPM=1 to run it")
 	}
 	reset(t)
 	if _, err := os.Stat("/usr/bin/env"); err != nil {

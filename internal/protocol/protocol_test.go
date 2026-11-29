@@ -182,6 +182,11 @@ func TestACPIntegration(t *testing.T) {
 	}
 
 	manager := NewManager()
+	// echo cannot answer the ACP handshake, so Connect would sit through the
+	// whole handshake budget before falling back to PTY. The production
+	// budget is 60s on purpose (slow networks, cold npx downloads); this test
+	// is about the fallback, not the wait.
+	manager.SetACPHandshakeTimeout(2 * time.Second)
 	received := make(chan Message, 10)
 
 	manager.Subscribe(func(msg Message) {

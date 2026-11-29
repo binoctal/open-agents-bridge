@@ -257,6 +257,45 @@ func (m *Manager) GetProtocolName() string {
 	return adapter.Name()
 }
 
+// ReportedModel returns the model the engine last reported for the session,
+// or "" when the adapter reports none (not an ACP engine, or no report yet).
+func (m *Manager) ReportedModel() string {
+	m.mu.RLock()
+	adapter := m.adapter
+	m.mu.RUnlock()
+	a, ok := adapter.(*ACPAdapter)
+	if !ok {
+		return ""
+	}
+	return a.ReportedModel()
+}
+
+// ReportedAuthKind returns the kind of identity the engine last reported for
+// its own process, or "" when none was reported.
+func (m *Manager) ReportedAuthKind() string {
+	m.mu.RLock()
+	adapter := m.adapter
+	m.mu.RUnlock()
+	a, ok := adapter.(*ACPAdapter)
+	if !ok {
+		return ""
+	}
+	return a.ReportedAuthKind()
+}
+
+// LastActivity is when the engine last sent a frame or was sent one. False
+// for an adapter that keeps no such time (not an ACP engine, or none yet).
+func (m *Manager) LastActivity() (time.Time, bool) {
+	m.mu.RLock()
+	adapter := m.adapter
+	m.mu.RUnlock()
+	a, ok := adapter.(*ACPAdapter)
+	if !ok {
+		return time.Time{}, false
+	}
+	return a.LastActivity(), true
+}
+
 // Reconnect attempts to reconnect a disconnected session
 func (m *Manager) Reconnect(config AdapterConfig) error {
 	if m.IsConnected() {

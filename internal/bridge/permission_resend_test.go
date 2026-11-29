@@ -83,6 +83,19 @@ func expectNoFrame(t *testing.T, frames <-chan Message) {
 	}
 }
 
+// setPendingApprovals stages unanswered approvals for a test. It writes under
+// the bridge's own lock: a session:start that has just returned may still have
+// its re-send goroutine reading these maps, and a bare assignment from the test
+// goroutine raced with it under -race. sessions == nil leaves the id map alone.
+func setPendingApprovals(b *Bridge, entries map[string]Message, sessions map[string]string) {
+	b.permSessionMu.Lock()
+	defer b.permSessionMu.Unlock()
+	b.permPending = entries
+	if sessions != nil {
+		b.permSessionMap = sessions
+	}
+}
+
 // An approval written into a dead socket is never buffered offline, so the
 // engine waited for an answer nobody could give. A reconnect must re-emit
 // every unanswered request whose session is still alive, drop the rest, and
@@ -108,11 +121,13 @@ func TestPendingPermissionResentAfterReconnect(t *testing.T) {
 	}
 	frames := wsPair(t, b)
 
-	b.permPending = map[string]Message{
-		pendingPermKey("sess-perm", "p-live"): permReq("p-live", "sess-perm"),
-		pendingPermKey("sess-dead", "p-gone"): permReq("p-gone", "sess-dead"),
-	}
-	b.permSessionMap = map[string]string{"p-live": "sess-perm", "p-gone": "sess-dead"}
+	setPendingApprovals(b,
+		map[string]Message{
+			pendingPermKey("sess-perm", "p-live"): permReq("p-live", "sess-perm"),
+			pendingPermKey("sess-dead", "p-gone"): permReq("p-gone", "sess-dead"),
+		},
+		map[string]string{"p-live": "sess-perm", "p-gone": "sess-dead"},
+	)
 
 	b.resendPendingPermissions("")
 	expectPermFrame(t, frames, "p-live")
@@ -149,10 +164,10 @@ func TestPendingPermissionResentOnlyForResumedSession(t *testing.T) {
 		})
 	}
 	frames := wsPair(t, b)
-	b.permPending = map[string]Message{
+	setPendingApprovals(b, map[string]Message{
 		pendingPermKey("sess-a", "pa"): permReq("pa", "sess-a"),
 		pendingPermKey("sess-b", "pb"): permReq("pb", "sess-b"),
-	}
+	}, nil)
 
 	b.resendPendingPermissions("sess-b")
 	expectPermFrame(t, frames, "pb")
@@ -244,14 +259,13 @@ func TestPendingPermissionSameIDAcrossSessions(t *testing.T) {
 		})
 	}
 	frames := wsPair(t, b)
-	b.permPending = map[string]Message{}
-	b.permSessionMap = map[string]string{}
+	entries := map[string]Message{}
+	sessions := map[string]string{}
 	for _, sid := range []string{"sess-a", "sess-b"} {
-		b.permSessionMu.Lock()
-		b.permSessionMap["0"] = sid
-		b.permPending[pendingPermKey(sid, "0")] = permReq("0", sid)
-		b.permSessionMu.Unlock()
+		sessions["0"] = sid
+		entries[pendingPermKey(sid, "0")] = permReq("0", sid)
 	}
+	setPendingApprovals(b, entries, sessions)
 
 	b.resendPendingPermissions("")
 	for i := 0; i < 2; i++ {
@@ -292,10 +306,10 @@ func TestPendingPermissionClearedOnCancelAndStop(t *testing.T) {
 		})
 	}
 	frames := wsPair(t, b)
-	b.permPending = map[string]Message{
+	setPendingApprovals(b, map[string]Message{
 		pendingPermKey("sess-c", "1"): permReq("1", "sess-c"),
 		pendingPermKey("sess-s", "2"): permReq("2", "sess-s"),
-	}
+	}, nil)
 
 	b.handleSessionCancel(Message{Payload: map[string]interface{}{"sessionId": "sess-c"}})
 	b.handleSessionStop(Message{Payload: map[string]interface{}{"sessionId": "sess-s"}})
@@ -333,7 +347,7 @@ func TestPendingPermissionClearedWhenIdleWatchdogFires(t *testing.T) {
 		Timestamp: time.Now().UnixMilli(),
 	})
 	frames := wsPair(t, b)
-	b.permPending = map[string]Message{pendingPermKey("sess-w", "7"): permReq("7", "sess-w")}
+	setPendingApprovals(b, map[string]Message{pendingPermKey("sess-w", "7"): permReq("7", "sess-w")}, nil)
 
 	b.forwardSessionOutput("sess-w", protocol.Message{
 		Type:    protocol.MessageTypeError,
@@ -383,8 +397,10 @@ func TestPendingPermissionResentOnSessionStartReuse(t *testing.T) {
 		t.Fatal("session should exist")
 	}
 	frames := wsPair(t, b)
-	b.permPending = map[string]Message{pendingPermKey("sess-reuse", "0"): permReq("0", "sess-reuse")}
-	b.permSessionMap = map[string]string{"0": "sess-reuse"}
+	setPendingApprovals(b,
+		map[string]Message{pendingPermKey("sess-reuse", "0"): permReq("0", "sess-reuse")},
+		map[string]string{"0": "sess-reuse"},
+	)
 
 	start()
 	for {

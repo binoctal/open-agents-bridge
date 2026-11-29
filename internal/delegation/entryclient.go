@@ -1,0 +1,385 @@
+package delegation
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"sort"
+	"strings"
+
+	"github.com/binoctal/open-agents-bridge/internal/delegation/engine"
+)
+
+// The command line side of the local entry: what `open-agents-bridge delegate
+// …` does. It never starts a bridge and never starts a model process. It sends
+// one request to the socket of the bridge that is already running and prints
+// what comes back in the shape a background command is read by.
+
+// Exit codes of a delegation command.
+const (
+	// ExitOK: the command did what was asked.
+	ExitOK = 0
+	// ExitFailed: it was refused, or the round ended in another way than
+	// completed.
+	ExitFailed = 1
+	// ExitUsage: the command itself was wrong.
+	ExitUsage = 2
+	// ExitNoBridge: the bridge is not running, or speaks another version.
+	ExitNoBridge = 3
+)
+
+// ExitError is the failure of a delegation command, with the code the process
+// ends with.
+type ExitError struct {
+	Code    int
+	Message string
+}
+
+func (e *ExitError) Error() string { return e.Message }
+
+// ExitCode is what the command line reads to end with this code.
+func (e *ExitError) ExitCode() int { return e.Code }
+
+// Failure is the last line of a command that could not do what was asked. It
+// has a command and a status like any other answer, so the main session reads
+// one shape whatever happened.
+type Failure struct {
+	Command      string `json:"command"`
+	DelegationID string `json:"delegationId,omitempty"`
+	Status       string `json:"status"`
+	Reason       string `json:"reason"`
+}
+
+// Client runs one delegation command. The fields a test does not set get the
+// real one.
+type Client struct {
+	// Out receives what the main session reads: the id of the delegation
+	// first, the result last.
+	Out io.Writer
+	// Err receives the progress: the lines of the round as they come.
+	Err io.Writer
+	// Stdin is read when the message file is "-".
+	Stdin io.Reader
+	// Env is the environment the command inherited.
+	Env []string
+	// Dir is the working directory of the command.
+	Dir string
+	// ConfigDir is the configuration directory of the bridge.
+	ConfigDir string
+	// Engine is the one the commander runs on; `delegate open` needs it.
+	Engine engine.Engine
+	// ResolveMachine gives the machine identity of a machine name.
+	ResolveMachine func(name string) (string, error)
+	// Dial, Exec and NewRequestID are the outside world.
+	Dial         func(path string) (net.Conn, error)
+	Exec         func(program string, args, env []string) error
+	NewRequestID func() string
+}
+
+// Call is one delegation command as the command line parsed it.
+type Call struct {
+	Command      string
+	DelegationID string
+	Role         string
+	// MessageFile names the file the task is read from; "-" is the standard
+	// input.
+	MessageFile string
+	KeepRunning bool
+	Fresh       bool
+	Run         int
+	Follow      bool
+	Repo        string
+	Name        string
+	// Machine is what -d named, "" when nothing did.
+	Machine string
+	// Args are the words after -- of `delegate open`.
+	Args []string
+}
+
+// Run performs the command. It answers nil when the command did what was
+// asked, and otherwise an *ExitError — after writing a line the main session
+// can read as the last line of the output.
+func (c *Client) Run(call Call) error {
+	out, errw := c.Out, c.Err
+	if out == nil {
+		out = os.Stdout
+	}
+	if errw == nil {
+		errw = os.Stderr
+	}
+	role := call.Role
+	if call.Command == CmdStart {
+		role = RoleImplementer
+	}
+	fail := func(code int, format string, args ...any) error {
+		e := &ExitError{Code: code, Message: fmt.Sprintf(format, args...)}
+		c.printFailure(out, call, role, e.Message)
+		return e
+	}
+	if !peerSupported {
+		return fail(ExitNoBridge, "%s", ErrUnsupportedSystem.Error())
+	}
+	if c.ResolveMachine == nil || c.Dial == nil {
+		return errors.New("delegation command is not wired: no way to find the bridge")
+	}
+	dir := c.Dir
+	if dir == "" {
+		if wd, err := os.Getwd(); err == nil {
+			dir = wd
+		}
+	}
+	req := EntryRequest{
+		V:            EntryVersion,
+		RequestID:    c.requestID(),
+		Command:      call.Command,
+		DelegationID: call.DelegationID,
+		Role:         call.Role,
+		Fresh:        call.Fresh,
+		KeepRunning:  call.KeepRunning,
+		Run:          call.Run,
+		Follow:       call.Follow,
+		Repo:         call.Repo,
+		Name:         call.Name,
+		Cwd:          dir,
+	}
+	// The platform the command's environment points at is the one the main
+	// session inherited: the bridge cannot see it, the command tells it.
+	if c.Engine != nil {
+		req.CommanderHost = strings.TrimSpace(c.Engine.CommanderHost(c.Env))
+	}
+	if call.Command == CmdStart || call.Command == CmdSend {
+		message, err := c.message(call.MessageFile)
+		if err != nil {
+			return fail(ExitUsage, "读不到任务内容：%v", err)
+		}
+		req.Message = message
+	}
+	if code, message := req.problem(); code != "" {
+		exit := ExitUsage
+		if code == ErrCodeUnsupported {
+			exit = ExitNoBridge
+		}
+		return fail(exit, "%s", message)
+	}
+	machine, err := c.ResolveMachine(call.Machine)
+	if err != nil {
+		return fail(ExitUsage, "%v", err)
+	}
+	// The id is the first line of the output of a command that starts a
+	// round, whatever the round comes to.
+	if call.Command == CmdStart || call.Command == CmdSend {
+		fmt.Fprintln(out, "delegation_id="+call.DelegationID)
+	}
+	path := SocketPath(c.ConfigDir, machine)
+	conn, err := c.Dial(path)
+	if err != nil {
+		return fail(ExitNoBridge, "bridge 没有在运行（连不上 %s）。委托命令不会代为启动 bridge：请先运行 open-agents-bridge start -d <电脑名>，再重试这条命令", path)
+	}
+	defer conn.Close()
+	line, err := encodeLine(req)
+	if err != nil {
+		return fail(ExitUsage, "请求写不出来：%v", err)
+	}
+	if len(line)+1 > MaxRequestBytes {
+		return fail(ExitUsage, "请求超过 1 MiB：任务内容太长了")
+	}
+	// The request is written and the write side stays open: the bridge reads
+	// an end of file as the command being gone.
+	if _, err := conn.Write(append(line, '\n')); err != nil {
+		return fail(ExitNoBridge, "请求发不出去（%s）：%v", path, err)
+	}
+	return c.readAnswers(call, conn, out, errw, fail)
+}
+
+// readAnswers prints what the bridge answers until the result.
+func (c *Client) readAnswers(call Call, conn net.Conn, out, errw io.Writer, fail func(int, string, ...any) error) error {
+	reader := bufio.NewReader(conn)
+	for {
+		raw, err := reader.ReadBytes('\n')
+		if len(raw) == 0 {
+			return fail(ExitNoBridge, "bridge 在这条命令给出结果之前就断了连接（%s）。正在跑的这一轮会记为中断，bridge 不会自己重跑", call.Command)
+		}
+		var reply EntryReply
+		if jsonErr := json.Unmarshal(raw, &reply); jsonErr != nil {
+			return fail(ExitFailed, "bridge 的回答读不懂：%s", strings.TrimSpace(string(raw)))
+		}
+		switch reply.Type {
+		case ReplyEvent:
+			fmt.Fprintln(errw, reply.Line)
+		case ReplyDelegation:
+			fmt.Fprintln(out, "delegation_id="+reply.DelegationID)
+		case ReplyResult:
+			return c.finish(call, reply.Result, out, fail)
+		case ReplyError:
+			switch reply.Error {
+			case ErrCodeUnsupported:
+				return fail(ExitNoBridge, "bridge 和这条命令说的不是同一版委托协议（%s）。请重启 bridge 后重试", reply.Message)
+			case ErrCodeInternal:
+				return fail(ExitFailed, "bridge 处理不了这条命令：%s", reply.Message)
+			}
+			return fail(ExitUsage, "%s", reply.Message)
+		}
+		if err != nil {
+			// The line was cut, or nothing follows it.
+			return fail(ExitNoBridge, "bridge 在这条命令给出结果之前就断了连接（%s）。正在跑的这一轮会记为中断，bridge 不会自己重跑", call.Command)
+		}
+	}
+}
+
+// answerHead is what a result says about how the command ended.
+type answerHead struct {
+	Command  string `json:"command"`
+	Status   string `json:"status"`
+	Ready    *bool  `json:"ready"`
+	Followed bool   `json:"followed"`
+	Run      int    `json:"run"`
+	Reason   string `json:"reason"`
+}
+
+// finish prints the result as the last line and says how the command ended.
+func (c *Client) finish(call Call, blob json.RawMessage, out io.Writer, fail func(int, string, ...any) error) error {
+	if call.Command == CmdOpen {
+		return c.openMainSession(call, blob, out, fail)
+	}
+	fmt.Fprintln(out, string(blob))
+	var head answerHead
+	if err := json.Unmarshal(blob, &head); err != nil {
+		return fail(ExitFailed, "bridge 的结果读不懂：%s", strings.TrimSpace(string(blob)))
+	}
+	code, what := ExitOK, ""
+	switch {
+	case head.Command == CmdStatus && head.Ready != nil:
+		if !*head.Ready {
+			code, what = ExitFailed, "现在还不能开始委托，见 problems"
+		}
+	case head.Command == CmdLog:
+		// Showing what was recorded is a success whatever the round came to;
+		// following a round to its end is not.
+		switch {
+		case head.Run == 0:
+			code, what = ExitFailed, orEmpty(head.Reason, "没有可看的记录")
+		case head.Followed && head.Status != StatusCompleted:
+			code, what = ExitFailed, "这一轮"+StatusName(head.Status)
+		}
+	case head.Command != "":
+		if head.Status != "ok" && head.Status != "ready" {
+			code, what = ExitFailed, orEmpty(head.Reason, "状态是 "+head.Status)
+		}
+	default:
+		if head.Status != StatusCompleted {
+			code, what = ExitFailed, "这一轮"+StatusName(head.Status)
+		}
+	}
+	if code == ExitOK {
+		return nil
+	}
+	return &ExitError{Code: code, Message: call.Command + " 没有成功：" + what}
+}
+
+// openMainSession replaces the command line with the main session, started
+// the way the commander's row says. A refusal is a result like any other.
+func (c *Client) openMainSession(call Call, blob json.RawMessage, out io.Writer, fail func(int, string, ...any) error) error {
+	var reply OpenResult
+	if err := json.Unmarshal(blob, &reply); err != nil {
+		return fail(ExitFailed, "bridge 的结果读不懂：%s", strings.TrimSpace(string(blob)))
+	}
+	if reply.Status != "ready" {
+		fmt.Fprintln(out, string(blob))
+		return &ExitError{Code: ExitFailed, Message: "主会话不能按指挥者的配置启动：" + reply.Reason}
+	}
+	if c.Engine == nil || c.Exec == nil {
+		return fail(ExitUsage, "这条命令没有接引擎：不能启动主会话")
+	}
+	env := MainSessionEnv(c.Engine, c.Env, reply.Env)
+	if reply.Workspace != "" {
+		if err := os.Chdir(reply.Workspace); err != nil {
+			return fail(ExitFailed, "进不了委托工作区 %s：%v", reply.Workspace, err)
+		}
+	}
+	program, args := c.Engine.MainSessionCommand(reply.Model)
+	if err := c.Exec(program, append(args, call.Args...), env); err != nil {
+		return fail(ExitFailed, "主会话启动不了（%s）：%v", program, err)
+	}
+	return nil
+}
+
+// MainSessionEnv is the environment the main session is started with: the one
+// the command inherited, without anything that names an identity, a model or a
+// platform, plus what the bridge answered. A key the bridge answers replaces
+// the inherited one.
+func MainSessionEnv(eng engine.Engine, inherited []string, reply map[string]string) []string {
+	out := make([]string, 0, len(inherited)+len(reply))
+	for _, kv := range eng.SanitizeMainSessionEnv(inherited) {
+		name, _, _ := strings.Cut(kv, "=")
+		if _, replaced := reply[name]; !replaced {
+			out = append(out, kv)
+		}
+	}
+	keys := make([]string, 0, len(reply))
+	for key := range reply {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		out = append(out, key+"="+reply[key])
+	}
+	return out
+}
+
+// printFailure writes the line a failed command ends with: the shape of a
+// refused result for a round, a Failure for everything else.
+func (c *Client) printFailure(out io.Writer, call Call, role, reason string) {
+	var v any
+	switch call.Command {
+	case CmdStart, CmdSend:
+		v = refusedResult(call.DelegationID, role, errors.New(reason))
+	default:
+		v = Failure{Command: call.Command, DelegationID: call.DelegationID, Status: StatusFailed, Reason: reason}
+	}
+	line, err := encodeLine(v)
+	if err != nil {
+		return
+	}
+	fmt.Fprintln(out, string(line))
+}
+
+// message reads the task from its file, or from the standard input.
+func (c *Client) message(file string) (string, error) {
+	if file == "" {
+		return "", errors.New("--message 没有给：带一个文件，或 - 从标准输入读")
+	}
+	if file == "-" {
+		if c.Stdin == nil {
+			c.Stdin = os.Stdin
+		}
+		data, err := io.ReadAll(c.Stdin)
+		if err != nil {
+			return "", errors.New("标准输入读不了：" + err.Error())
+		}
+		return string(data), nil
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+// requestID makes the id that tells a round from a replay of the same
+// command.
+func (c *Client) requestID() string {
+	if c.NewRequestID != nil {
+		return c.NewRequestID()
+	}
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return fmt.Sprintf("req-%d", os.Getpid())
+	}
+	return hex.EncodeToString(buf[:])
+}

@@ -50,8 +50,10 @@ func waitTerminalDone(t *testing.T, a *ACPAdapter, terminalID string) *terminalS
 	for {
 		a.terminalMu.RLock()
 		state, ok := a.terminals[terminalID]
+		done := ok && state.done
 		a.terminalMu.RUnlock()
-		if ok && state.done {
+		// What the state holds was written before done, under the same lock.
+		if done {
 			return state
 		}
 		select {
