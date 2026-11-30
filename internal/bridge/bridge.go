@@ -1586,6 +1586,12 @@ func (b *Bridge) handleMessage(msg Message) {
 		// keep serving everything else meanwhile. The reply carries the
 		// correlationId, so ordering with other traffic does not matter.
 		go b.handleDelegationCommand(msg)
+	case "delegation:probe_models":
+		// add-delegation-engine-choice-and-machine-probe: the web's
+		// delegation card asks this machine to run the model-list probe
+		// where the platform lives (an intranet gateway the cloud cannot
+		// reach). Own goroutine for the same reason as delegation:command.
+		go b.handleDelegationProbeModels(msg)
 	default:
 		b.logDebug("[%s] Unknown message type: %s", logger.ModBridge, msg.Type)
 	}

@@ -112,6 +112,13 @@ func buildCapabilityReport(version, probeResult, probeDetail string, e2ee bool) 
 		// without the key (BRIDGE_UPGRADE_REQUIRED) because an old bridge
 		// silently ignores unknown message types — refusing beats a 10s hang.
 		"delegation_remote": 1,
+		// delegationEngines: the engines this bridge can run a delegation
+		// on, by the id the saved settings name
+		// (add-delegation-engine-choice-and-machine-probe, version 1).
+		// Sorted, so a report is byte-stable across runs. v1 has one
+		// engine; the key is what makes the web's engine dropdown real —
+		// a second engine appears here the day its launcher lands.
+		"delegationEngines": delegationEngineIDs(),
 		// os: host operating system (runtime.GOOS) so the web machine
 		// insights can group by real platform instead of guessing from
 		// user-chosen machine names.

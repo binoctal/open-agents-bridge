@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"runtime"
 	"testing"
 	"time"
@@ -31,13 +32,17 @@ func TestBuildCapabilityReportPinsTheWireFields(t *testing.T) {
 		// (delegation:command over the server WS) is wired, not just that
 		// the local entry exists. The API's steering gate keys on it.
 		"delegation_remote": 1,
+		// The engines a delegation may run on, sorted ids — the web's
+		// engine dropdown reads this. v1 has exactly one.
+		"delegationEngines": []string{"claude-code"},
 		"os":                runtime.GOOS,
 	}
 	if len(report) != len(want) {
 		t.Fatalf("report has %d fields, want %d: %+v", len(report), len(want), report)
 	}
 	for k, v := range want {
-		if report[k] != v {
+		// delegationEngines is a []string — not comparable with !=.
+		if !reflect.DeepEqual(report[k], v) {
 			t.Errorf("report[%q] = %v, want %v", k, report[k], v)
 		}
 	}

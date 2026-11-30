@@ -3,7 +3,9 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"os"
+	"sort"
 	"time"
 
 	"github.com/binoctal/open-agents-bridge/internal/agents"
@@ -32,6 +34,18 @@ const modDelegation = "delegation"
 var delegationEngines = func() map[string]engine.Engine {
 	eng := claudecode.New(claudecode.WithAdapterManifest(agents.ClaudeAgentManifest()))
 	return map[string]engine.Engine{eng.ID(): eng}
+}
+
+// delegationEngineIDs is the capability-report form of delegationEngines:
+// the ids alone, sorted, so the web's engine dropdown has a real source.
+func delegationEngineIDs() []string {
+	engines := delegationEngines()
+	ids := make([]string, 0, len(engines))
+	for id := range engines {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
 }
 
 // delegationPolicy is the local policy of a delegated session as the manager
@@ -229,4 +243,114 @@ func (b *Bridge) handleDelegationCommand(msg Message) {
 		b.logWarn("[%s] The answer to delegation:command %s could not be sent: %v",
 			modDelegation, cmd.CorrelationID, err)
 	}
+}
+
+// probeModelsTimeout bounds one model-list probe the server relayed: the
+// profile fetch and the platform ask together. The DO on the other end gives
+// up earlier (its ten-second contract, shortened by the route), so this is
+// the inner budget only — a probe that runs long still answers here, and the
+// late answer is dropped there.
+const probeModelsTimeout = 8 * time.Second
+
+// profileFetchTimeout bounds one read of a profile's plaintext variables.
+const profileFetchTimeout = 3 * time.Second
+
+// probeModelsEngineDefault is the engine id of a probe that names none: the
+// one engine of v1. The sender (the API) reads the id out of this bridge's
+// own capability report, so a probe naming an unknown id is version skew.
+const probeModelsEngineDefault = "claude-code"
+
+// handleDelegationProbeModels serves one delegation:probe_models the server
+// relayed for the web's delegation card
+// (add-delegation-engine-choice-and-machine-probe). The card asks before
+// anything is saved, so the profile's plaintext is fetched here with this
+// bridge's own machine token, used for one ListModels ask, and dropped —
+// never logged, never written anywhere. Own goroutine (see the dispatch
+// case): the read loop keeps serving everything else while the platform is
+// being asked.
+func (b *Bridge) handleDelegationProbeModels(msg Message) {
+	payload, _ := msg.Payload.(map[string]interface{})
+	if payload == nil {
+		b.logWarn("[%s] A delegation:probe_models arrived without a payload", modDelegation)
+		return
+	}
+	correlationID, _ := payload["correlationId"].(string)
+	profileID, _ := payload["profileId"].(string)
+	engineID, _ := payload["engine"].(string)
+	if engineID == "" {
+		engineID = probeModelsEngineDefault
+	}
+
+	var reply delegation.RemoteReply
+	if correlationID == "" || profileID == "" {
+		// Wire-level trouble only: the API always sends both. Same shape as
+		// the command path's malformed case, so the sender can tell a broken
+		// probe from a plain "no list".
+		reply = delegation.RemoteReply{
+			CorrelationID: correlationID, OK: false,
+			Refusal: "INTERNAL: a probe needs a correlationId and a profileId",
+		}
+	} else {
+		models, note := b.probeProfileModels(profileID, engineID)
+		data, err := json.Marshal(map[string]interface{}{"models": models, "note": note})
+		if err != nil {
+			data = []byte(`{"models":[],"note":"internal"}`)
+		}
+		reply = delegation.RemoteReply{CorrelationID: correlationID, OK: true, Data: data}
+	}
+	if err := b.sendMessage(Message{
+		Type:      "delegation:probe_models_result",
+		Payload:   reply,
+		Timestamp: time.Now().UnixMilli(),
+	}); err != nil {
+		b.logWarn("[%s] The answer to delegation:probe_models %s could not be sent: %v",
+			modDelegation, correlationID, err)
+	}
+}
+
+// probeProfileModels fetches one profile's variables with the machine token
+// and asks the engine's platform for its model list. Every failure is an
+// empty list with a note — the card's manual fallback — never an error,
+// mirroring the cloud-side probe's contract. The variables exist in memory
+// only for the duration of the ask.
+func (b *Bridge) probeProfileModels(profileID, engineID string) ([]string, string) {
+	if b.delegationEntry == nil {
+		// The delegation side is off for this run: no list from this machine.
+		return nil, "no_entry"
+	}
+	eng, ok := delegationEngines()[engineID]
+	if !ok {
+		return nil, "unknown_engine"
+	}
+	// Same posture as pullConfig: the machine token goes to the configured
+	// server over TLS, and only once the server's identity holds.
+	if err := serverproof.Ensure(b.config.ServerURL, nil); err != nil {
+		return nil, "unreachable"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), probeModelsTimeout)
+	defer cancel()
+	body, status, err := b.apiClient.GetWithStatusTimeout(
+		"/api/bridge/engine-profile/"+url.PathEscape(profileID), profileFetchTimeout)
+	if err != nil || status != 200 {
+		// Status and error class only; the fetch carries no variable values.
+		return nil, "profile_unavailable"
+	}
+	var fetched struct {
+		Profile struct {
+			ID   string            `json:"id"`
+			Name string            `json:"name"`
+			Env  map[string]string `json:"env"`
+		} `json:"profile"`
+	}
+	if err := json.Unmarshal(body, &fetched); err != nil || fetched.Profile.ID == "" {
+		return nil, "profile_unavailable"
+	}
+	models, err := eng.ListModels(ctx, engine.Profile{
+		ID: fetched.Profile.ID, Name: fetched.Profile.Name, Vars: fetched.Profile.Env,
+	}, nil)
+	if err != nil || len(models) == 0 {
+		return nil, "no_list"
+	}
+	sort.Strings(models)
+	return models, ""
 }
