@@ -251,6 +251,113 @@ func TestHandleDelegationProbeModelsMalformedRefuses(t *testing.T) {
 	}
 }
 
+func TestProbeHostLoginModelsAsksThePlatformWithTheProcessVars(t *testing.T) {
+	// The process credential is what a host-login session inherits: the probe
+	// must hand the engine exactly those variables.
+	t.Setenv("ANTHROPIC_AUTH_TOKEN", probeSecret)
+	t.Setenv("ANTHROPIC_BASE_URL", "https://gw.intranet.test")
+	srv, hits := probeCloud(t, 200, nil)
+	eng := &probeEngine{models: []string{"glm-5.4", "glm-5.3"}}
+	useProbeEngine(t, eng)
+	b := probeBridge(srv.URL, false)
+
+	models, note := b.probeHostLoginModels(eng.ID())
+
+	if note != "" {
+		t.Fatalf("note = %q, want empty", note)
+	}
+	if strings.Join(models, ",") != "glm-5.3,glm-5.4" {
+		t.Fatalf("models = %v, want sorted", models)
+	}
+	handed := eng.handed()
+	if handed.ID != "host-login" || handed.Vars["ANTHROPIC_AUTH_TOKEN"] != probeSecret {
+		t.Fatalf("engine handed %+v", handed)
+	}
+	if handed.Vars["ANTHROPIC_BASE_URL"] != "https://gw.intranet.test" {
+		t.Fatalf("engine handed %+v", handed)
+	}
+	if *hits != 0 {
+		t.Fatal("the cloud was read for a host-login probe, which reads no profile")
+	}
+}
+
+func TestProbeHostLoginModelsFailuresAreNotes(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		withoutEntry bool
+		engineID     string
+		eng          *probeEngine
+		note         string
+	}{
+		{"no entry", true, "probe-engine", &probeEngine{models: []string{"m"}}, "no_entry"},
+		{"unknown engine", false, "some-other-engine", &probeEngine{models: []string{"m"}}, "unknown_engine"},
+		{"engine error", false, "probe-engine", &probeEngine{err: errors.New("dial tcp: no route")}, "no_list"},
+		{"empty list", false, "probe-engine", &probeEngine{}, "no_list"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ANTHROPIC_API_KEY", probeSecret)
+			srv, hits := probeCloud(t, 200, nil)
+			useProbeEngine(t, tc.eng)
+			b := probeBridge(srv.URL, tc.withoutEntry)
+			models, note := b.probeHostLoginModels(tc.engineID)
+			if len(models) != 0 || note != tc.note {
+				t.Fatalf("%s: probe = (%v, %q), want no list with %q", tc.name, models, note, tc.note)
+			}
+			if *hits != 0 {
+				t.Fatal("the cloud was read for a host-login probe")
+			}
+		})
+	}
+}
+
+func TestHandleDelegationProbeModelsHostLoginSkipsTheProfileFetch(t *testing.T) {
+	t.Setenv("ANTHROPIC_AUTH_TOKEN", probeSecret)
+	srv, hits := probeCloud(t, 200, nil)
+	eng := &probeEngine{models: []string{"glm-5.4"}}
+	useProbeEngine(t, eng)
+	b := probeBridge(srv.URL, false)
+
+	b.handleDelegationProbeModels(Message{
+		Type:      "delegation:probe_models",
+		Payload:   map[string]any{"correlationId": "corr-h", "hostLogin": true, "engine": eng.ID()},
+		Timestamp: time.Now().UnixMilli(),
+	})
+
+	b.offlineMu.Lock()
+	buffered := append([]Message(nil), b.offlineBuf...)
+	b.offlineMu.Unlock()
+	if len(buffered) != 1 || buffered[0].Type != "delegation:probe_models_result" {
+		t.Fatalf("buffered = %+v, want one probe_models_result", buffered)
+	}
+	var reply delegation.RemoteReply
+	blob, _ := json.Marshal(buffered[0].Payload)
+	if err := json.Unmarshal(blob, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.CorrelationID != "corr-h" || !reply.OK {
+		t.Fatalf("reply = %+v", reply)
+	}
+	var data struct {
+		Models []string `json:"models"`
+		Note   string   `json:"note"`
+	}
+	if err := json.Unmarshal(reply.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(data.Models, ",") != "glm-5.4" || data.Note != "" {
+		t.Fatalf("data = %+v", data)
+	}
+	if strings.Contains(string(blob), probeSecret) {
+		t.Fatal("the answer leaks the process credential")
+	}
+	if *hits != 0 {
+		t.Fatal("the cloud was read for a host-login probe")
+	}
+	if eng.handed().ID != "host-login" {
+		t.Fatalf("engine handed %+v, want the host-login stand-in", eng.handed())
+	}
+}
+
 func TestDelegationEngineIDsIsSorted(t *testing.T) {
 	eng := &probeEngine{}
 	useProbeEngine(t, eng)

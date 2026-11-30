@@ -276,22 +276,30 @@ func (b *Bridge) handleDelegationProbeModels(msg Message) {
 	}
 	correlationID, _ := payload["correlationId"].(string)
 	profileID, _ := payload["profileId"].(string)
+	hostLogin, _ := payload["hostLogin"].(bool)
 	engineID, _ := payload["engine"].(string)
 	if engineID == "" {
 		engineID = probeModelsEngineDefault
 	}
 
 	var reply delegation.RemoteReply
-	if correlationID == "" || profileID == "" {
-		// Wire-level trouble only: the API always sends both. Same shape as
-		// the command path's malformed case, so the sender can tell a broken
-		// probe from a plain "no list".
+	if correlationID == "" || (profileID == "" && !hostLogin) {
+		// Wire-level trouble only: the API always sends a correlation id and
+		// either a profile or the host-login mark. Same shape as the command
+		// path's malformed case, so the sender can tell a broken probe from
+		// a plain "no list".
 		reply = delegation.RemoteReply{
 			CorrelationID: correlationID, OK: false,
-			Refusal: "INTERNAL: a probe needs a correlationId and a profileId",
+			Refusal: "INTERNAL: a probe needs a correlationId and a profileId or the host login",
 		}
 	} else {
-		models, note := b.probeProfileModels(profileID, engineID)
+		var models []string
+		var note string
+		if hostLogin {
+			models, note = b.probeHostLoginModels(engineID)
+		} else {
+			models, note = b.probeProfileModels(profileID, engineID)
+		}
 		data, err := json.Marshal(map[string]interface{}{"models": models, "note": note})
 		if err != nil {
 			data = []byte(`{"models":[],"note":"internal"}`)
@@ -347,6 +355,32 @@ func (b *Bridge) probeProfileModels(profileID, engineID string) ([]string, strin
 	}
 	models, err := eng.ListModels(ctx, engine.Profile{
 		ID: fetched.Profile.ID, Name: fetched.Profile.Name, Vars: fetched.Profile.Env,
+	}, nil)
+	if err != nil || len(models) == 0 {
+		return nil, "no_list"
+	}
+	sort.Strings(models)
+	return models, ""
+}
+
+// probeHostLoginModels asks the platform of the bridge process's own
+// environment — the one a host-login session inherits — for its model list.
+// No profile is fetched and no machine token is spent: the variables are
+// already in this process. Same contract as probeProfileModels: every
+// failure is an empty list with a note.
+func (b *Bridge) probeHostLoginModels(engineID string) ([]string, string) {
+	if b.delegationEntry == nil {
+		// The delegation side is off for this run: no list from this machine.
+		return nil, "no_entry"
+	}
+	eng, ok := delegationEngines()[engineID]
+	if !ok {
+		return nil, "unknown_engine"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), probeModelsTimeout)
+	defer cancel()
+	models, err := eng.ListModels(ctx, engine.Profile{
+		ID: "host-login", Name: "host login", Vars: claudecode.HostEnv(),
 	}, nil)
 	if err != nil || len(models) == 0 {
 		return nil, "no_list"

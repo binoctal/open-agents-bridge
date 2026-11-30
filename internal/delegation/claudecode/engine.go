@@ -128,6 +128,20 @@ func New(opts ...Option) *Engine {
 	return e
 }
 
+// HostEnv is the credential environment a host-login session runs with: the
+// bridge process's own interface address and credential variables. The model
+// probe hands it to ListModels so the host-login dropdown offers what the
+// host login can actually use.
+func HostEnv() map[string]string {
+	vars := make(map[string]string)
+	for _, key := range []string{envBaseURL, envAPIKey, envAuthToken, envOAuthToken} {
+		if v := os.Getenv(key); v != "" {
+			vars[key] = v
+		}
+	}
+	return vars
+}
+
 // ID is the value stored on the card.
 func (e *Engine) ID() string { return engineID }
 
