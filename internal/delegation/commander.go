@@ -51,7 +51,7 @@ func CommanderNoticeForHost(eng engine.Engine, commander RoleConfig, cfg *Config
 	case IdentityProfile:
 		p, ok := cfg.Profile(RoleCommander)
 		if !ok {
-			return "指挥者选的身份档案已经不存在，`delegate open` 会被拒；请到设置页的「委托」卡片重新选择"
+			return "指挥者选的身份档案已经不存在，`delegate open` 会被拒；请到网页的「委托」页重新选择"
 		}
 		configured := eng.ExecutorHost(engineProfile(p))
 		if !strings.EqualFold(configured, reported) {

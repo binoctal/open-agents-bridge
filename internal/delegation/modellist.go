@@ -134,7 +134,7 @@ func CheckModel(eng engine.Engine, configured string, list ModelList) string {
 	if list.Total > MaxModelsListed {
 		message += " 等共 " + strconv.Itoa(list.Total) + " 个"
 	}
-	return message + "。请到设置页的「委托」卡片改成其中一个"
+	return message + "。请到网页的「委托」页改成其中一个"
 }
 
 // head returns at most n items.

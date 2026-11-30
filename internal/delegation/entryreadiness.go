@@ -26,7 +26,7 @@ var ReadinessChecks = []string{CheckBridge, CheckCloud, CheckConfig, CheckProces
 
 // What to do about each kind of problem.
 const (
-	hintSettings   = "到设置页的「委托」卡片改正后保存，再运行一次 open-agents-bridge delegate status"
+	hintSettings   = "到网页的「委托」页改正后保存，再运行一次 open-agents-bridge delegate status"
 	hintCloud      = "等云端恢复、网络通了以后再运行一次 open-agents-bridge delegate status"
 	hintProcessEnv = "在不带这些变量的终端里重启 bridge"
 	hintManaged    = "请联系单位的管理员，或换一台没有托管配置的电脑"
@@ -149,7 +149,7 @@ func (e *Entry) readiness(ctx context.Context, req EntryRequest) Readiness {
 			}
 			check, hint := CheckConfig, hintSettings
 			if problem.Field == "installCommand" {
-				hint = "到设置页的「委托」卡片改正装依赖命令后保存，再运行 open-agents-bridge delegate init"
+				hint = "到网页的「委托」页改正装依赖命令后保存，再运行 open-agents-bridge delegate init"
 			}
 			fail(check, what, nil, hint)
 		}

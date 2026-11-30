@@ -86,7 +86,7 @@ func CheckSettings(s Settings, engines map[string]engine.Engine) []SettingsProbl
 	for _, kind := range []string{"task", "review", "acceptance"} {
 		template := templateOf(s, kind)
 		if problem := templateProblem(template); problem != "" {
-			add("templates."+kind, "%s%s：请到设置页的「委托」卡片改正", TemplateName(kind), problem)
+			add("templates."+kind, "%s%s：请到网页的「委托」页改正", TemplateName(kind), problem)
 		}
 	}
 	return out

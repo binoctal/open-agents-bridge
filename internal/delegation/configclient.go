@@ -131,7 +131,7 @@ func ClassifyAnswer(status int, body []byte) (*Config, *ConfigError) {
 		if status == http.StatusServiceUnavailable {
 			return nil, &ConfigError{Kind: ErrNotConfigured, Code: code, Message: "云端暂时拿不到委托配置，请稍后再试"}
 		}
-		return nil, &ConfigError{Kind: ErrNotConfigured, Code: code, Message: "还没有保存委托配置：请到设置页的「委托」卡片选好四个角色并保存"}
+		return nil, &ConfigError{Kind: ErrNotConfigured, Code: code, Message: "还没有保存委托配置：请到网页的「委托」页选好四个角色并保存"}
 	case "PROFILE_MISSING":
 		role := RoleName(payload.Error.Role)
 		which := role + "选的身份档案"
@@ -140,7 +140,7 @@ func ClassifyAnswer(status int, body []byte) (*Config, *ConfigError) {
 		}
 		return nil, &ConfigError{
 			Kind: ErrProfileMissing, Code: code, Role: payload.Error.Role, ProfileName: payload.Error.ProfileName,
-			Message: which + "已经不存在，请到设置页的「委托」卡片重新选择",
+			Message: which + "已经不存在，请到网页的「委托」页重新选择",
 		}
 	}
 	// Any other code (the user routes' answers, a future code) is not one

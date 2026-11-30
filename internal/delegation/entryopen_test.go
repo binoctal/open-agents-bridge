@@ -164,7 +164,7 @@ func TestEntryOpenRefusesWhatItCannotStart(t *testing.T) {
 			row.Identity = Identity{Kind: IdentityProfile, ProfileID: "gone"}
 		})
 		res, _ := askOpen(t, er.entry, "req-1", "")
-		refuseOpen(t, er, res, "指挥者选的身份档案在云端已经不存在，请到设置页的「委托」卡片重新选择")
+		refuseOpen(t, er, res, "指挥者选的身份档案在云端已经不存在，请到网页的「委托」页重新选择")
 	})
 
 	t.Run("a profile without a credential", func(t *testing.T) {

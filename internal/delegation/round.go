@@ -417,7 +417,7 @@ func (r *runner) loadConfig() {
 	row, _ := cfg.Settings.Role(r.req.Role)
 	p, ok := cfg.Profile(r.req.Role)
 	if !ok {
-		r.raise(StatusRefused, "「"+RoleName(r.req.Role)+"」选的身份档案在云端已经不存在，请到设置页的「委托」卡片重新选择")
+		r.raise(StatusRefused, "「"+RoleName(r.req.Role)+"」选的身份档案在云端已经不存在，请到网页的「委托」页重新选择")
 	}
 	r.row, r.prof, r.eng = row, p, r.m.opt.Engines[row.Engine]
 

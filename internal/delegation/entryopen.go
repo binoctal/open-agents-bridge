@@ -86,7 +86,7 @@ func (e *Entry) open(ctx context.Context, req EntryRequest, out replyWriter) {
 	case IdentityProfile:
 		p, ok := cfg.Profile(RoleCommander)
 		if !ok {
-			refuse("指挥者选的身份档案在云端已经不存在，请到设置页的「委托」卡片重新选择")
+			refuse("指挥者选的身份档案在云端已经不存在，请到网页的「委托」页重新选择")
 			return
 		}
 		profile := engineProfile(p)

@@ -363,7 +363,7 @@ func TestEntryInitSaysWhatWouldStopARound(t *testing.T) {
 	}
 	for _, want := range []string{
 		"roles.implementer.model：「执行者」的模型是空的",
-		"「评审者」选的身份档案在云端已经不存在，请到设置页的「委托」卡片重新选择",
+		"「评审者」选的身份档案在云端已经不存在，请到网页的「委托」页重新选择",
 		"roles.commander.model：「指挥者」的模型是空的",
 	} {
 		if !hasLine(res.Notices, want) {

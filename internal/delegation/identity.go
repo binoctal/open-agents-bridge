@@ -39,7 +39,7 @@ func Reconcile(cfg *Config, eng engine.Engine, processEnv []string) []IdentityPr
 		if !ok {
 			out = append(out, IdentityProblem{
 				Code: ProbProfileMissing, Role: role,
-				Message: "「" + RoleName(role) + "」选的身份档案在云端已经不存在，请到设置页的「委托」卡片重新选择",
+				Message: "「" + RoleName(role) + "」选的身份档案在云端已经不存在，请到网页的「委托」页重新选择",
 			})
 			continue
 		}

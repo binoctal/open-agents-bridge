@@ -284,7 +284,7 @@ func TestEntryReadinessChecksTheConfiguredModelsAgainstThePlatform(t *testing.T)
 	er.setRoleModel(RoleAcceptor, "haiku")
 	res, raw = askReadiness(t, e, "req-2")
 	p := onlyProblem(t, res, CheckConfig)
-	if p.Message != "「验收者」配置的模型「haiku」不在这个平台的模型清单里。清单里有：sonnet。请到设置页的「委托」卡片改成其中一个" ||
+	if p.Message != "「验收者」配置的模型「haiku」不在这个平台的模型清单里。清单里有：sonnet。请到网页的「委托」页改成其中一个" ||
 		p.Hint != hintSettings {
 		t.Errorf("problem = %+v", p)
 	}
