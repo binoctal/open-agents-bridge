@@ -54,8 +54,8 @@ func delegationEngineIDs() []string {
 type delegationPolicy struct{}
 
 // Decide answers one permission request of a delegated session.
-func (delegationPolicy) Decide(req protocol.PermissionRequest, workspaceDir, preset string) delegation.Decision {
-	return delegation.Decision(policy.Decide(req, workspaceDir, preset))
+func (delegationPolicy) Decide(req protocol.PermissionRequest, scope policy.Scope, preset string) delegation.Decision {
+	return delegation.Decision(policy.DecideIn(req, scope, preset))
 }
 
 // Env is the environment that points git of a workspace at the hooks the

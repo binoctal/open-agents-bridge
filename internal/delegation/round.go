@@ -380,14 +380,14 @@ func (r *runner) prepare() {
 	if err != nil {
 		r.raise(StatusRefused, PromptRefusal(templateKind(r.req.Role), err))
 	}
-	if err := workspace.Check(&workspace.Tree{Path: d.Workspace, SourceRepo: d.SourceRepo}); err != nil {
+	if err := d.CheckWorkspace(); err != nil {
 		r.raise(StatusRefused, "委托工作区不可用："+err.Error())
 	}
 
 	// 7. An explore round must leave the workspace as it found it: what it
 	// looks like now is what the end of the round is held to.
 	if r.req.Explore {
-		before, err := workspace.Fingerprint(d.Workspace)
+		before, err := d.Fingerprint()
 		if err != nil {
 			r.raise(StatusRefused, "看不清工作区现在的样子，调研轮不开始："+err.Error())
 		}
@@ -952,7 +952,7 @@ func (r *runner) decide(ls *liveSession, msg protocol.Message) {
 	if !ok {
 		return
 	}
-	d := r.m.opt.Decide.Decide(req, r.d.Workspace, r.preset)
+	d := r.m.opt.Decide.Decide(req, r.d.Scope(), r.preset)
 	once := req.AllowOnceOption()
 	var reply protocol.PermissionResponse
 	switch {
@@ -1181,7 +1181,7 @@ func (r *runner) runVerify(status string) {
 		return
 	}
 	v := &VerifyResult{Command: command, ExitCode: -1}
-	if reason := policy.CommandProblem(command, r.d.Workspace); reason != "" {
+	if reason := policy.CommandProblemIn(command, r.d.Scope()); reason != "" {
 		v.Problem = "委托终端的命令规则不允许：" + reason
 	} else {
 		r.stream.Note("跑验证命令：" + Cut(oneLine(command), MaxEventTextChars))
@@ -1207,7 +1207,7 @@ func (r *runner) checkExplore(status, reason string) (string, string) {
 	if !r.req.Explore || r.before == "" {
 		return status, reason
 	}
-	after, err := workspace.Fingerprint(r.d.Workspace)
+	after, err := r.d.Fingerprint()
 	switch {
 	case err != nil:
 		reason = joinReason(reason, "调研轮结束后看不清工作区："+err.Error())
@@ -1314,7 +1314,7 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 	// work of earlier rounds.
 	absolute := []string{}
 	if status != StatusRefused {
-		if files, err := workspace.ChangedFiles(r.d.Workspace); err == nil {
+		if files, err := r.d.ChangedFiles(); err == nil {
 			res.FilesChangedCount = len(files)
 			absolute = make([]string, len(files))
 			for i, file := range files {

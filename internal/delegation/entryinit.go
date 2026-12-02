@@ -31,11 +31,16 @@ type InitResult struct {
 	Skill string `json:"skill,omitempty"`
 	// LocalSettings says what became of the source repository's local
 	// settings: "copied", "kept" (already in the workspace) or "none".
-	LocalSettings string   `json:"localSettings,omitempty"`
-	Commander     string   `json:"commander,omitempty"`
-	Notices       []string `json:"notices"`
-	Next          string   `json:"next"`
-	Reason        string   `json:"reason,omitempty"`
+	LocalSettings string `json:"localSettings,omitempty"`
+	// Root holds every worktree when the project has sibling repositories;
+	// Repos are the worktrees besides Workspace — submodules and siblings
+	// (ADR 0005).
+	Root      string               `json:"root,omitempty"`
+	Repos     []workspace.RepoTree `json:"repos,omitempty"`
+	Commander string               `json:"commander,omitempty"`
+	Notices   []string             `json:"notices"`
+	Next      string               `json:"next"`
+	Reason    string               `json:"reason,omitempty"`
 }
 
 // InitInstall says how installing the dependencies went. Output is the end of
@@ -82,6 +87,8 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 	}
 
 	var tree workspace.Tree
+	var root string
+	var repos []workspace.RepoTree
 	if req.DelegationID != "" {
 		d, err := e.opt.Records.Load(req.DelegationID)
 		if err != nil {
@@ -89,7 +96,8 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 			return
 		}
 		tree = workspace.Tree{Path: d.Workspace, Branch: d.Branch, BaseCommit: d.BaseCommit, RepoKey: d.RepoKey, SourceRepo: d.SourceRepo}
-		if err := workspace.Check(&tree); err != nil {
+		root, repos = d.Root, d.Repos
+		if err := d.CheckWorkspace(); err != nil {
 			// The error says itself how to get a new workspace.
 			fail("这个委托的工作区不能用了：" + err.Error())
 			return
@@ -121,12 +129,19 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 			fail(reason)
 			return
 		}
-		made, err := workspace.CreateWorktree(e.opt.ConfigDir, repo, req.Name)
+		// The project is the repository, its submodules and the siblings
+		// added on the delegation page; --only keeps some of them.
+		made, err := workspace.CreateProject(workspace.ProjectSpec{ConfigDir: e.opt.ConfigDir, Repo: repo, Name: req.Name,
+			Siblings: cfg.Repos, Only: onlyList(req.Only)})
 		if err != nil {
 			fail("建不了委托工作区：" + err.Error())
 			return
 		}
-		tree = *made
+		tree, repos = made.Main, made.Repos
+		if made.Root != made.Main.Path {
+			root = made.Root
+		}
+		res.Notices = append(res.Notices, made.Skipped...)
 		id, err := e.opt.Records.MintID()
 		if err != nil {
 			fail("委托编号发不出来：" + err.Error())
@@ -136,7 +151,7 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 		if err := e.opt.Records.Create(Delegation{
 			ID: id, Name: res.Name, RepoKey: tree.RepoKey, SourceRepo: tree.SourceRepo, Project: tree.Project,
 			Workspace: tree.Path, Branch: tree.Branch, BaseCommit: tree.BaseCommit, CreatedAt: time.Now(),
-			VerifyCommand: command, NoVerify: req.NoVerify,
+			VerifyCommand: command, NoVerify: req.NoVerify, Root: root, Repos: repos,
 		}); err != nil {
 			fail("委托记录写不下来：" + err.Error())
 			return
@@ -144,6 +159,7 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 		res.DelegationID, res.VerifyCommand = id, command
 	}
 	res.Workspace, res.Branch, res.SourceRepo, res.BaseCommit = tree.Path, tree.Branch, tree.SourceRepo, tree.BaseCommit
+	res.Root, res.Repos = root, repos
 	// The id goes out first: the command line prints it before anything else,
 	// and the next steps take minutes.
 	if out.delegation(res.DelegationID) != nil {
@@ -274,4 +290,15 @@ func isStamp(s string) bool {
 		}
 	}
 	return true
+}
+
+// onlyList splits --only: names separated by commas, blanks dropped.
+func onlyList(only string) []string {
+	var out []string
+	for _, name := range strings.Split(only, ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
 }

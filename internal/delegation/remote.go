@@ -48,6 +48,7 @@ type RemoteArgs struct {
 	VerifyCommand string `json:"verifyCommand,omitempty"`
 	NoVerify      bool   `json:"noVerify,omitempty"`
 	Refresh       bool   `json:"refresh,omitempty"`
+	Only          string `json:"only,omitempty"`
 }
 
 // RemoteReply is the JSON body of a delegation:command_result message. ok is
@@ -94,6 +95,8 @@ func (c RemoteCommand) problem() (code, message string) {
 	case CmdInit, CmdStart, CmdSend, CmdStatus, CmdLog, CmdCancel:
 	case CmdOpen:
 		return ErrCodeBadRequest, "open 没有线上形式：它启动的是本机终端"
+	case CmdMerge:
+		return ErrCodeBadRequest, "merge 没有线上形式：它在本机的仓库里提交"
 	default:
 		return ErrCodeBadRequest, "没有「" + c.Command + "」这条线上委托命令"
 	}
@@ -167,7 +170,7 @@ func (e *Entry) ServeRemote(ctx context.Context, payload []byte) RemoteReply {
 		V: EntryVersion, RequestID: cmd.RequestID, Command: cmd.Command,
 		DelegationID: cmd.DelegationID, Role: cmd.Args.Role, Message: cmd.Args.Message,
 		Fresh: cmd.Args.Fresh, Explore: cmd.Args.Explore, Run: cmd.Args.Run, Repo: cmd.Args.Repo, Name: cmd.Args.Name,
-		VerifyCommand: cmd.Args.VerifyCommand, NoVerify: cmd.Args.NoVerify, Refresh: cmd.Args.Refresh,
+		VerifyCommand: cmd.Args.VerifyCommand, NoVerify: cmd.Args.NoVerify, Refresh: cmd.Args.Refresh, Only: cmd.Args.Only,
 	}
 	// The local entry refuses a malformed request before anything runs; the
 	// remote door only narrows, never loosens: the same check runs here, with

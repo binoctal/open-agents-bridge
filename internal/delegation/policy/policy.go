@@ -116,6 +116,23 @@ func defaultBridgeConfigDir() string {
 //     "approve") counts as unusable: the bridge's terminal gate decides by
 //     that pattern and would run the command.
 func Decide(req protocol.PermissionRequest, workspace, preset string) Decision {
+	return DecideIn(req, Scope{Root: workspace}, preset)
+}
+
+// Scope is what a delegated session's rules are judged against. Root is the
+// boundary: nothing outside it is written. Cwd is the directory the session
+// runs in, which relative paths are taken from; empty, it is Root. Repos are
+// the worktrees below Root whose .git and engine configuration are reserved;
+// empty, Root alone is one. A project delegation with sibling repositories
+// (ADR 0005) has its root above the main worktree, which is the Cwd.
+type Scope struct {
+	Root  string
+	Cwd   string
+	Repos []string
+}
+
+// DecideIn is Decide for a scope.
+func DecideIn(req protocol.PermissionRequest, scope Scope, preset string) Decision {
 	// An engine may spell its kind with capitals; the comparison takes the
 	// lower-cased form.
 	kind := strings.ToLower(strings.TrimSpace(req.Kind))
@@ -123,9 +140,9 @@ func Decide(req protocol.PermissionRequest, workspace, preset string) Decision {
 		return refuse(req, reasonMCP)
 	}
 	if kind == "execute" || strings.EqualFold(strings.TrimSpace(req.ToolName), "execute_bash") {
-		return decideCommand(req, workspace)
+		return decideCommand(req, scope)
 	}
-	rc, err := newRuleContext(workspace)
+	rc, err := newScopeContext(scope)
 	if err != nil {
 		return refuse(req, reasonNoContext)
 	}
@@ -157,8 +174,8 @@ func Decide(req protocol.PermissionRequest, workspace, preset string) Decision {
 // decideCommand applies the command rules to the terminal gate of a delegated
 // session. The rules do not depend on the preset: a read-only role may run
 // what the implementer may run.
-func decideCommand(req protocol.PermissionRequest, workspace string) Decision {
-	rc, err := newRuleContext(workspace)
+func decideCommand(req protocol.PermissionRequest, scope Scope) Decision {
+	rc, err := newScopeContext(scope)
 	if err != nil {
 		return refuse(req, reasonNoContext)
 	}
@@ -287,9 +304,11 @@ func hasToolLabel(req protocol.PermissionRequest, part string) bool {
 // ruleContext is what the rules of one request need: the workspace, the home
 // directory and the bridge configuration directory, all resolved.
 type ruleContext struct {
-	workspace string // resolved, absolute, an existing directory
-	home      string // resolved, absolute, an existing directory
-	configDir string // resolved; "" when unknown
+	workspace string   // resolved, absolute, an existing directory: the boundary
+	cwd       string   // resolved; relative paths are taken from it
+	repos     []string // resolved worktrees whose reserved paths are kept
+	home      string   // resolved, absolute, an existing directory
+	configDir string   // resolved; "" when unknown
 }
 
 var errUnresolvable = errors.New("path cannot be resolved")
@@ -324,6 +343,35 @@ func newRuleContext(workspace string) (*ruleContext, error) {
 		return nil, errUnresolvable
 	}
 	rc.workspace = root
+	rc.cwd = root
+	rc.repos = []string{root}
+	return rc, nil
+}
+
+// newScopeContext is newRuleContext for a scope. A Cwd or a repository that
+// does not resolve to a directory inside the root is an error.
+func newScopeContext(scope Scope) (*ruleContext, error) {
+	rc, err := newRuleContext(scope.Root)
+	if err != nil {
+		return nil, err
+	}
+	if scope.Cwd != "" {
+		cwd, err := resolvePath(scope.Cwd)
+		if err != nil || !isDir(cwd) || !within(rc.workspace, cwd) {
+			return nil, errUnresolvable
+		}
+		rc.cwd = cwd
+	}
+	if len(scope.Repos) > 0 {
+		rc.repos = nil
+		for _, repo := range scope.Repos {
+			resolved, err := resolvePath(repo)
+			if err != nil || !within(rc.workspace, resolved) {
+				return nil, errUnresolvable
+			}
+			rc.repos = append(rc.repos, resolved)
+		}
+	}
 	return rc, nil
 }
 
@@ -425,12 +473,12 @@ func (rc *ruleContext) absolute(p string) (string, error) {
 		return resolvePath(rc.home + strings.TrimPrefix(p, "~"))
 	}
 	if !filepath.IsAbs(p) {
-		if rc == nil || rc.workspace == "" {
+		if rc == nil || rc.cwd == "" {
 			return "", errUnresolvable
 		}
 		// Deliberately not filepath.Join: cleaning first would turn
 		// `link/..` into the workspace, whatever link points to.
-		p = rc.workspace + pathSeparator + p
+		p = rc.cwd + pathSeparator + p
 	}
 	return resolvePath(p)
 }
@@ -499,7 +547,17 @@ func (rc *ruleContext) writeReason(p string) string {
 // The names are compared without regard to case: on a file system that does
 // not tell .GIT from .git the one is the other.
 func (rc *ruleContext) reservedReason(target string) string {
-	rel, ok := strings.CutPrefix(target, rc.workspace+pathSeparator)
+	for _, repo := range rc.repos {
+		if reason := reservedIn(repo, target); reason != "" {
+			return reason
+		}
+	}
+	return ""
+}
+
+// reservedIn is reservedReason for one worktree.
+func reservedIn(repo, target string) string {
+	rel, ok := strings.CutPrefix(target, repo+pathSeparator)
 	if !ok {
 		return ""
 	}
@@ -583,7 +641,12 @@ func claudeCredentialFile(rel string) bool {
 // when they let it run. It is the rule a delegated session's terminal is held
 // to, applied to a command the bridge runs itself (the verify command).
 func CommandProblem(command, workspace string) string {
-	rc, err := newRuleContext(workspace)
+	return CommandProblemIn(command, Scope{Root: workspace})
+}
+
+// CommandProblemIn is CommandProblem for a scope.
+func CommandProblemIn(command string, scope Scope) string {
+	rc, err := newScopeContext(scope)
 	if err != nil {
 		return reasonNoContext
 	}

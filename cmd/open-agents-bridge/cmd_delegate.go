@@ -90,7 +90,7 @@ var (
 	delegateCmd = newDelegateCmd()
 )
 
-// newDelegateCmd makes `delegate` with its seven commands. Each command takes
+// newDelegateCmd makes `delegate` with its eight commands. Each command takes
 // the flags named for it — and no others.
 func newDelegateCmd() *cobra.Command {
 	delegate := &cobra.Command{
@@ -144,8 +144,13 @@ run again in the workspace of that delegation, and --verify-cmd or
 
 The source repository's .claude/settings.local.json is copied into the
 workspace without permissions and hooks; --refresh copies it again over the
-copy already there.`,
-			"machine", "repo", "name", "id", "verify-cmd", "no-verify-cmd", "refresh"),
+copy already there.
+
+The project is the repository, all its submodules and the sibling
+repositories added to the project on the delegation page: each gets a
+worktree, laid out as in the source. --only names the submodules and
+siblings to make worktrees of, separated by commas.`,
+			"machine", "repo", "name", "id", "verify-cmd", "no-verify-cmd", "refresh", "only"),
 		delegateCommand("start --id <id> --message <file>",
 			"Start the first round: the task goes to the implementer",
 			`Starts the first round of a delegation: the task goes to the
@@ -187,6 +192,14 @@ the workspace of that delegation. What follows -- is passed to claude.
 How the main session is started is up to you: started by hand, every other
 delegation command behaves the same.`,
 			"machine", "id"),
+		delegateCommand("merge --id <id> --commit-message <text>",
+			"Commit what the rounds changed, in every repository of the delegation",
+			`Commits what the rounds changed in each repository of the delegation —
+submodules first, then siblings, then the main repository, whose commit
+records the submodules' new commits — on the delegation's own branch in
+that repository. The source checkouts are not touched: the result says
+how to merge each branch into them. Local only.`,
+			"machine", "id", "commit-message"),
 	)
 	return delegate
 }
@@ -219,6 +232,7 @@ type delegateFlags struct {
 	verifyCmd                              string
 	keepRunning, fresh, explore, follow    bool
 	noVerifyCmd, refresh                   bool
+	only, commitMessage                    string
 	run                                    int
 }
 
@@ -250,6 +264,10 @@ func (f *delegateFlags) define(cmd *cobra.Command, name string) {
 		flags.BoolVar(&f.noVerifyCmd, "no-verify-cmd", false, "Make the delegation without a verify command")
 	case "refresh":
 		flags.BoolVar(&f.refresh, "refresh", false, "Copy the source repository's local settings into the workspace again")
+	case "only":
+		flags.StringVar(&f.only, "only", "", "Submodules and sibling repositories to make worktrees of, separated by commas (default: all)")
+	case "commit-message":
+		flags.StringVar(&f.commitMessage, "commit-message", "", "Message of the commit made in each repository")
 	case "run":
 		flags.IntVar(&f.run, "run", 0, "Round to show, counting from 1; 0 is the latest")
 	case "follow":
@@ -276,6 +294,7 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 	call.Explore = f.explore
 	call.VerifyCommand, call.NoVerify, call.Refresh = f.verifyCmd, f.noVerifyCmd, f.refresh
 	call.Repo, call.Name = f.repo, f.name
+	call.Only, call.CommitMessage = f.only, f.commitMessage
 	switch call.Command {
 	case delegation.CmdStart, delegation.CmdSend:
 		switch {
@@ -292,6 +311,13 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 			return f.usage(cmd, "--verify-cmd and --no-verify-cmd do not go together")
 		case f.id == "" && strings.TrimSpace(f.verifyCmd) == "" && !f.noVerifyCmd:
 			return f.usage(cmd, "--verify-cmd is required: the command the bridge runs after every round, or --no-verify-cmd to have none")
+		}
+	case delegation.CmdMerge:
+		switch {
+		case f.id == "":
+			return f.usage(cmd, "--id is required: the id printed by delegate init")
+		case strings.TrimSpace(f.commitMessage) == "":
+			return f.usage(cmd, "--commit-message is required")
 		}
 	case delegation.CmdLog, delegation.CmdCancel:
 		if f.id == "" {

@@ -483,7 +483,7 @@ func TestEntryRequestProblem(t *testing.T) {
 }
 
 // Every command is well-formed as the command line sends it, and only start,
-// send, cancel and log are about one delegation.
+// send, cancel, log and merge are about one delegation.
 func TestEntryRequestIsWellFormedAsTheCommandLineSendsIt(t *testing.T) {
 	const id = "dl-a1b2c3"
 	good := []struct {
@@ -510,6 +510,8 @@ func TestEntryRequestIsWellFormedAsTheCommandLineSendsIt(t *testing.T) {
 		{"cancel", EntryRequest{Command: CmdCancel, DelegationID: id}},
 		{"open", EntryRequest{Command: CmdOpen}},
 		{"open in a workspace", EntryRequest{Command: CmdOpen, DelegationID: id, Cwd: "/work/delegate-web"}},
+		{"init of some repositories of a project", EntryRequest{Command: CmdInit, Repo: "/work/repo", Only: "lib,shared", NoVerify: true}},
+		{"merge", EntryRequest{Command: CmdMerge, DelegationID: id, CommitMessage: "feat: x"}},
 	}
 	for _, c := range good {
 		req := c.req
@@ -518,14 +520,14 @@ func TestEntryRequestIsWellFormedAsTheCommandLineSendsIt(t *testing.T) {
 			t.Errorf("%s: a well-formed request was refused: %s %s", c.name, code, message)
 		}
 	}
-	if got := strings.Join(EntryCommands, " "); got != "init start send status log cancel open" {
+	if got := strings.Join(EntryCommands, " "); got != "init start send status log cancel open merge" {
 		t.Fatalf("the commands are %q", got)
 	}
 	for _, command := range EntryCommands {
 		req := request(command, "req-1", "")
 		req.NoVerify = command == CmdInit
 		code, message := req.problem()
-		aboutOne := command == CmdStart || command == CmdSend || command == CmdCancel || command == CmdLog
+		aboutOne := command == CmdStart || command == CmdSend || command == CmdCancel || command == CmdLog || command == CmdMerge
 		switch {
 		case aboutOne && code != ErrCodeBadRequest:
 			t.Errorf("%s without an id was not refused as a bad request: %q %s", command, code, message)

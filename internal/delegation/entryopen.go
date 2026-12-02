@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/binoctal/open-agents-bridge/internal/delegation/engine"
-	"github.com/binoctal/open-agents-bridge/internal/delegation/workspace"
 )
 
 // Kinds of identity `delegate open` answers with.
@@ -60,8 +59,7 @@ func (e *Entry) open(ctx context.Context, req EntryRequest, out replyWriter) {
 			refuse(err.Error())
 			return
 		}
-		tree := workspace.Tree{Path: d.Workspace, Branch: d.Branch, BaseCommit: d.BaseCommit, RepoKey: d.RepoKey, SourceRepo: d.SourceRepo}
-		if err := workspace.Check(&tree); err != nil {
+		if err := d.CheckWorkspace(); err != nil {
 			refuse("这个委托的工作区不能用了：" + err.Error())
 			return
 		}

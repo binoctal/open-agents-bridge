@@ -572,3 +572,48 @@ func TestResolvePathFollowsSymlinksComponentByComponent(t *testing.T) {
 		}
 	}
 }
+
+// A project delegation with a sibling (ADR 0005): the root holds app and
+// shared, the session runs in app. Both are writable, relative paths start
+// from app, each worktree keeps its .git and engine settings, and nothing
+// beside the root is.
+func TestScopeOfAProjectWithASibling(t *testing.T) {
+	f := newFixture(t)
+	app := filepath.Join(f.ws, "app")
+	shared := filepath.Join(f.ws, "shared")
+	for _, dir := range []string{app, shared} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scope := Scope{Root: f.ws, Cwd: app, Repos: []string{app, shared}}
+	cases := []struct {
+		path  string
+		allow bool
+	}{
+		{"main.go", true},
+		{filepath.Join(app, "main.go"), true},
+		{"../shared/x.go", true},
+		{filepath.Join(shared, "x.go"), true},
+		{"../shared/.git/config", false},
+		{filepath.Join(shared, ".claude", "settings.json"), false},
+		{".claude/settings.local.json", false},
+		{"../../outside.txt", false},
+	}
+	for _, c := range cases {
+		got := DecideIn(request("edit", "Edit", c.path, nil), scope, Standard)
+		if got.Allow != c.allow {
+			t.Errorf("edit %s: allow=%v (%s), want %v", c.path, got.Allow, got.Reason, c.allow)
+		}
+	}
+	if reason := CommandProblemIn("cat ../shared/x.go > ../shared/y.go", scope); reason != "" {
+		t.Errorf("command on the sibling refused: %s", reason)
+	}
+	if reason := CommandProblemIn("echo x > ../../escape", scope); reason == "" {
+		t.Errorf("command writing beside the root allowed")
+	}
+	// A cwd outside the root cannot be judged.
+	if got := DecideIn(request("edit", "Edit", "x", nil), Scope{Root: app, Cwd: shared}, Standard); got.Allow || got.Reason != reasonNoContext {
+		t.Errorf("cwd outside root: %+v", got)
+	}
+}

@@ -10,6 +10,9 @@ package delegation
 import (
 	"regexp"
 	"time"
+
+	"github.com/binoctal/open-agents-bridge/internal/delegation/policy"
+	"github.com/binoctal/open-agents-bridge/internal/delegation/workspace"
 )
 
 // Roles. The commander is the main session the user talks to; the other three
@@ -283,6 +286,74 @@ type Delegation struct {
 	// have neither, and run none.
 	VerifyCommand string `json:"verifyCommand,omitempty"`
 	NoVerify      bool   `json:"noVerify,omitempty"`
+	// Root holds every worktree of a project delegation with sibling
+	// repositories (ADR 0005); empty when the workspace is the only root.
+	Root string `json:"root,omitempty"`
+	// Repos are the worktrees besides Workspace — submodules and siblings —
+	// in the order they are merged back. Records made before projects have
+	// none: they are a project of one repository.
+	Repos []workspace.RepoTree `json:"repos,omitempty"`
+}
+
+// MainRepo is the main worktree as one of the project's repositories.
+func (d Delegation) MainRepo() workspace.RepoTree {
+	return workspace.RepoTree{Kind: workspace.KindMain, Name: d.Project, Rel: ".", Path: d.Workspace, Branch: d.Branch,
+		BaseCommit: d.BaseCommit, RepoKey: d.RepoKey, SourceRepo: d.SourceRepo}
+}
+
+// AllRepos lists the main worktree first, then the others.
+func (d Delegation) AllRepos() []workspace.RepoTree {
+	return append([]workspace.RepoTree{d.MainRepo()}, d.Repos...)
+}
+
+// MergeOrder is the order the repositories are merged back in: submodules
+// deepest first, then siblings, then the main repository.
+func (d Delegation) MergeOrder() []workspace.RepoTree {
+	return append(append([]workspace.RepoTree{}, d.Repos...), d.MainRepo())
+}
+
+// Scope is where the rounds of the delegation may write: below the root,
+// relative to the main worktree, with every worktree's own .git and engine
+// settings kept.
+func (d Delegation) Scope() policy.Scope {
+	if d.Root == "" && len(d.Repos) == 0 {
+		return policy.Scope{Root: d.Workspace}
+	}
+	root := d.Root
+	if root == "" {
+		root = d.Workspace
+	}
+	repos := []string{d.Workspace}
+	for _, r := range d.Repos {
+		repos = append(repos, r.Path)
+	}
+	return policy.Scope{Root: root, Cwd: d.Workspace, Repos: repos}
+}
+
+// ChangedFiles lists what changed in every worktree of the delegation,
+// relative to the main worktree.
+func (d Delegation) ChangedFiles() ([]string, error) {
+	if len(d.Repos) == 0 {
+		return workspace.ChangedFiles(d.Workspace)
+	}
+	return workspace.ProjectChangedFiles(d.Workspace, d.Repos)
+}
+
+// Fingerprint sums up every worktree of the delegation.
+func (d Delegation) Fingerprint() (string, error) {
+	if len(d.Repos) == 0 {
+		return workspace.Fingerprint(d.Workspace)
+	}
+	return workspace.ProjectFingerprint(d.Workspace, d.Repos)
+}
+
+// CheckWorkspace checks every worktree of the delegation.
+func (d Delegation) CheckWorkspace() error {
+	t := workspace.Tree{Path: d.Workspace, SourceRepo: d.SourceRepo}
+	if err := workspace.Check(&t); err != nil {
+		return err
+	}
+	return workspace.CheckRepos(d.Repos)
 }
 
 // Run is the record of one round: delegations/<id>/runs/<n>-<role>.json.

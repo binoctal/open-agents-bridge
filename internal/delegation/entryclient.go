@@ -98,10 +98,14 @@ type Call struct {
 	NoVerify      bool
 	// Refresh is init's --refresh.
 	Refresh bool
-	Run     int
-	Follow  bool
-	Repo    string
-	Name    string
+	// Only is init's --only.
+	Only string
+	// CommitMessage is merge's --commit-message.
+	CommitMessage string
+	Run           int
+	Follow        bool
+	Repo          string
+	Name          string
 	// Machine is what -d named, "" when nothing did.
 	Machine string
 	// Args are the words after -- of `delegate open`.
@@ -157,6 +161,8 @@ func (c *Client) Run(call Call) error {
 		VerifyCommand: call.VerifyCommand,
 		NoVerify:      call.NoVerify,
 		Refresh:       call.Refresh,
+		Only:          call.Only,
+		CommitMessage: call.CommitMessage,
 	}
 	// The platform the command's environment points at is the one the main
 	// session inherited: the bridge cannot see it, the command tells it.

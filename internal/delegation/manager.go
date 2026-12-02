@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/binoctal/open-agents-bridge/internal/delegation/engine"
+	"github.com/binoctal/open-agents-bridge/internal/delegation/policy"
 	"github.com/binoctal/open-agents-bridge/internal/delegation/workspace"
 	"github.com/binoctal/open-agents-bridge/internal/protocol"
 	"github.com/binoctal/open-agents-bridge/internal/session"
@@ -88,7 +90,7 @@ type Decision struct {
 
 // Decider is the local permission policy of delegated sessions.
 type Decider interface {
-	Decide(req protocol.PermissionRequest, workspaceDir, preset string) Decision
+	Decide(req protocol.PermissionRequest, scope policy.Scope, preset string) Decision
 }
 
 // HookDefence is the git-hook defence of delegated terminals.
@@ -434,6 +436,7 @@ func (m *Manager) Submit(req Request) (*Ticket, error) {
 	}
 	j := newJob(m, req, d.MaxRun)
 	j.lane = lane
+	j.locks = locksOf(d)
 	if err := m.opt.Store.SaveRun(j.row(StatusQueued, "")); err != nil {
 		return nil, fmt.Errorf("这一轮的记录写不了：%w", err)
 	}
@@ -609,7 +612,7 @@ func (m *Manager) Snapshot(delegationID string) (Snapshot, error) {
 		snap.CommandsDenied = orEmptyDenied(last.CommandsDenied)
 		snap.LastAssistantText = last.FinalMessage
 	}
-	if files, err := workspace.ChangedFiles(d.Workspace); err == nil {
+	if files, err := d.ChangedFiles(); err == nil {
 		// The count is of every file; the list itself keeps the first ones.
 		snap.FilesChangedCount = len(files)
 		if len(files) > MaxFilesChanged {
@@ -682,21 +685,56 @@ func (m *Manager) work() {
 	}
 }
 
-// next takes the first queued round whose lane is free out of the queue. A
-// round never passes an earlier one of its own lane. Called with m.mu held.
+// next takes the first queued round whose locks are all free out of the
+// queue. A round never passes an earlier one that wants one of its locks, so
+// a project's rounds and the rounds touching a shared sibling repository keep
+// their order. Called with m.mu held.
 func (m *Manager) next() *job {
 	busy := map[string]bool{}
 	for j := range m.running {
-		busy[j.lane] = true
+		for _, k := range j.lockKeys() {
+			busy[k] = true
+		}
 	}
 	for i, j := range m.queue {
-		if busy[j.lane] {
+		keys := j.lockKeys()
+		free := true
+		for _, k := range keys {
+			if busy[k] {
+				free = false
+				break
+			}
+		}
+		if !free {
+			for _, k := range keys {
+				busy[k] = true
+			}
 			continue
 		}
 		m.queue = append(m.queue[:i:i], m.queue[i+1:]...)
 		return j
 	}
 	return nil
+}
+
+// lockKeys are the locks a round holds while it runs: its lane and every
+// repository it changes besides its own.
+func (j *job) lockKeys() []string {
+	return append([]string{j.lane}, j.locks...)
+}
+
+// locksOf names the repositories of a project delegation that other projects
+// may share — its siblings — so only one delegation changes each at a time
+// (ADR 0005). Submodules are part of their parent's checkout and covered by
+// the lane.
+func locksOf(d Delegation) []string {
+	var out []string
+	for _, r := range d.Repos {
+		if r.Kind == workspace.KindSibling && r.SourceRepo != "" {
+			out = append(out, "sibling:"+filepath.Clean(r.SourceRepo))
+		}
+	}
+	return out
 }
 
 func (m *Manager) runRound(j *job) {
@@ -1104,6 +1142,9 @@ type job struct {
 
 	// lane is the lane the round runs in (laneOf).
 	lane string
+	// locks are the shared repositories the round holds besides its lane
+	// (locksOf).
+	locks []string
 
 	mu       sync.Mutex
 	queued   bool

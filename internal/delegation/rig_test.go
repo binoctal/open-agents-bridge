@@ -734,13 +734,14 @@ func (d *fakeDecider) refuseEverything(reason string) {
 	d.refuseAll = reason
 }
 
-func (d *fakeDecider) Decide(req protocol.PermissionRequest, workspaceDir, preset string) Decision {
+func (d *fakeDecider) Decide(req protocol.PermissionRequest, scope policy.Scope, preset string) Decision {
+	workspaceDir := scope.Root
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.asked = append(d.asked, askedPermission{req: req, preset: preset})
 	d.workspace, d.preset = workspaceDir, preset
 	if d.real {
-		return Decision(policy.Decide(req, workspaceDir, preset))
+		return Decision(policy.DecideIn(req, scope, preset))
 	}
 	if d.refuseAll != "" {
 		return Decision{Allow: false, Reason: d.refuseAll}

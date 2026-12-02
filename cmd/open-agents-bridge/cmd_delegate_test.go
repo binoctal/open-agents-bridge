@@ -172,7 +172,7 @@ func flagNames(cmd *cobra.Command) []string {
 // The help lists the seven commands, and nothing else to run.
 //
 // Spec scenario 「`delegate --help` 列出七条子命令」.
-func TestDelegateHelpListsItsSevenCommands(t *testing.T) {
+func TestDelegateHelpListsItsEightCommands(t *testing.T) {
 	c := newCLI(t)
 	if code := c.run(t, "delegate", "--help"); code != 0 {
 		t.Fatalf("exit code %d, errors:\n%s", code, c.errs.String())
@@ -195,7 +195,7 @@ func TestDelegateHelpListsItsSevenCommands(t *testing.T) {
 			listed = append(listed, fields[0])
 		}
 	}
-	want := []string{"cancel", "init", "log", "open", "send", "start", "status"}
+	want := []string{"cancel", "init", "log", "merge", "open", "send", "start", "status"}
 	if strings.Join(listed, " ") != strings.Join(want, " ") {
 		t.Fatalf("the help lists %q, not %q:\n%s", listed, want, c.out.String())
 	}
@@ -220,8 +220,9 @@ func TestDelegateCommandsTakeOnlyTheirOwnFlags(t *testing.T) {
 	c := newCLI(t)
 	want := map[string][]string{
 		"cancel": {"help", "id", "machine"},
-		"init":   {"help", "id", "machine", "name", "no-verify-cmd", "refresh", "repo", "verify-cmd"},
+		"init":   {"help", "id", "machine", "name", "no-verify-cmd", "only", "refresh", "repo", "verify-cmd"},
 		"log":    {"follow", "help", "id", "machine", "run"},
+		"merge":  {"commit-message", "help", "id", "machine"},
 		"open":   {"help", "id", "machine"},
 		"send":   {"explore", "fresh", "help", "id", "keep-running", "machine", "message", "role"},
 		"start":  {"explore", "help", "id", "keep-running", "machine", "message"},

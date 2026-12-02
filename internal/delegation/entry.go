@@ -44,10 +44,11 @@ const (
 	CmdLog    = "log"
 	CmdCancel = "cancel"
 	CmdOpen   = "open"
+	CmdMerge  = "merge"
 )
 
 // EntryCommands lists the commands in the order the help shows them.
-var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdStatus, CmdLog, CmdCancel, CmdOpen}
+var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdStatus, CmdLog, CmdCancel, CmdOpen, CmdMerge}
 
 // Codes of an error reply. UNSUPPORTED means the command and the bridge do
 // not speak the same protocol.
@@ -117,6 +118,11 @@ type EntryRequest struct {
 	// Refresh makes init copy the source repository's local settings into
 	// the workspace again, over the copy already there (ADR 0004).
 	Refresh bool `json:"refresh,omitempty"`
+	// Only names the submodules and sibling repositories init makes
+	// worktrees of, separated by commas; empty makes all (ADR 0005).
+	Only string `json:"only,omitempty"`
+	// CommitMessage is the commit message of merge.
+	CommitMessage string `json:"commitMessage,omitempty"`
 }
 
 // problem says why a request cannot be served, with the code of the error
@@ -192,6 +198,13 @@ func (r EntryRequest) problem() (code, message string) {
 	case CmdOpen:
 		if r.DelegationID != "" && !ValidID(r.DelegationID) {
 			return badID()
+		}
+	case CmdMerge:
+		switch {
+		case !ValidID(r.DelegationID):
+			return badID()
+		case strings.TrimSpace(r.CommitMessage) == "":
+			return ErrCodeBadRequest, "merge 必须带提交说明：--commit-message \"<说明>\""
 		}
 	default:
 		return ErrCodeBadRequest, "没有「" + r.Command + "」这条委托命令"
@@ -616,6 +629,8 @@ func (e *Entry) dispatch(ctx context.Context, req EntryRequest, out replyWriter,
 		e.init(ctx, req, out)
 	case CmdOpen:
 		e.open(ctx, req, out)
+	case CmdMerge:
+		e.merge(ctx, req, out)
 	}
 }
 
