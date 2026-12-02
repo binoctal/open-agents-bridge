@@ -2,6 +2,7 @@ package delegation
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -163,6 +164,11 @@ type runner struct {
 	row  RoleConfig
 	prof Profile
 	eng  engine.Engine
+	// source is the local config source of the role ("project", "global"),
+	// empty when it runs as a cloud profile (ADR 0005); snapshot is what the
+	// global source read this round.
+	source   string
+	snapshot []byte
 	// preset is the permission preset of the role: what the role may do is
 	// decided by the local policy from it.
 	preset string
@@ -426,7 +432,7 @@ func (r *runner) openRow() Run {
 // loadConfig pulls the config, re-checks it, and settles everything the
 // round runs with.
 func (r *runner) loadConfig() {
-	cfg, err := r.m.opt.PullConfig(r.ctx)
+	cfg, err := r.m.opt.PullConfig(r.ctx, delegationProject(r.d))
 	if err != nil {
 		r.stopping()
 		r.raise(StatusRefused, "拉不到委托配置："+err.Error())
@@ -437,11 +443,16 @@ func (r *runner) loadConfig() {
 		r.raise(StatusRefused, DescribeProblems(problems))
 	}
 	row, _ := cfg.Settings.Role(r.req.Role)
-	p, ok := cfg.Profile(r.req.Role)
-	if !ok {
-		r.raise(StatusRefused, "「"+RoleName(r.req.Role)+"」选的身份档案在云端已经不存在，请到网页的「委托」页重新选择")
+	r.row, r.eng = row, r.m.opt.Engines[row.Engine]
+	if IsLocalSource(row.Identity.Kind) {
+		r.loadLocalSource(row.Identity.Kind)
+	} else {
+		p, ok := cfg.Profile(r.req.Role)
+		if !ok {
+			r.raise(StatusRefused, "「"+RoleName(r.req.Role)+"」选的身份档案在云端已经不存在，请到网页的「委托」页重新选择")
+		}
+		r.prof = p
 	}
-	r.row, r.prof, r.eng = row, p, r.m.opt.Engines[row.Engine]
 
 	r.preset = PresetReadonly
 	if r.req.Role == RoleImplementer && !r.req.Explore {
@@ -492,7 +503,7 @@ func (r *runner) take() {
 	if sid != "" {
 		sess := r.m.opt.Sessions.Get(sid)
 		if sess != nil && sess.Protocol != nil && sess.Protocol.IsConnected() &&
-			CheckReadBackModel(r.eng, r.row.Model, sess.Protocol.ReportedModel()) == "" {
+			r.readBackProblem(sess.Protocol.ReportedModel()) == "" {
 			ls := &liveSession{sess: sess, id: sid, exposed: true}
 			r.m.own(sid, r.j)
 			r.opened = append(r.opened, ls)
@@ -546,6 +557,40 @@ func (r *runner) open(probe bool) *liveSession {
 	return ls
 }
 
+// loadLocalSource settles a role that reads its platform, credential and
+// model from this machine's config (ADR 0005). The global config is read
+// afresh every round, as a profile's credential is pulled every round; its
+// credentials join the values that never reach a file.
+func (r *runner) loadLocalSource(source string) {
+	local, ok := r.eng.(engine.LocalSources)
+	if !ok {
+		r.raise(StatusRefused, "「"+RoleName(r.req.Role)+"」的引擎不支持项目配置/全局配置，请选一个身份档案")
+	}
+	r.source = source
+	if source == IdentityGlobal {
+		snapshot, err := local.GlobalSnapshot()
+		if err != nil {
+			r.raise(StatusRefused, "读不了本机全局配置："+err.Error())
+		}
+		r.snapshot = snapshot
+		var doc struct {
+			Env map[string]any `json:"env"`
+		}
+		if json.Unmarshal(snapshot, &doc) == nil {
+			env := map[string]string{}
+			for k, v := range doc.Env {
+				if s, ok := v.(string); ok {
+					env[k] = s
+				}
+			}
+			r.m.rememberLocalEnv(r.eng, env)
+		}
+	}
+	if problem := local.LocalSourceProblem(source, r.d.Workspace, r.snapshot); problem != "" {
+		r.raise(StatusRefused, "「"+RoleName(r.req.Role)+"」"+problem)
+	}
+}
+
 // spec is what the session manager needs to start a session: the engine's
 // command, the identity the profile and the model give, and the environment
 // the terminals of the session start from.
@@ -558,6 +603,12 @@ func (r *runner) spec(id string) (session.DelegatedSessionSpec, error) {
 			return session.DelegatedSessionSpec{}, err
 		}
 		if err := os.Chmod(dir, 0o700); err != nil {
+			return session.DelegatedSessionSpec{}, err
+		}
+	}
+	if r.source != "" {
+		// The engine was checked to know local sources when the config loaded.
+		if err := r.eng.(engine.LocalSources).PrepareLocalConfig(r.source, configDir, r.snapshot, r.row.Model); err != nil {
 			return session.DelegatedSessionSpec{}, err
 		}
 	}
@@ -577,6 +628,7 @@ func (r *runner) spec(id string) (session.DelegatedSessionSpec, error) {
 			Model:     r.row.Model,
 			ConfigDir: configDir,
 			LogDir:    filepath.Join(configDir, agentLogsDir),
+			Source:    r.source,
 		}),
 		TerminalEnv: terminalEnv,
 	}, nil
@@ -617,10 +669,20 @@ func (r *runner) ready(ls *liveSession) {
 // that reports another model receives nothing.
 func (r *runner) readBack(ls *liveSession) string {
 	reported := ls.sess.Protocol.ReportedModel()
-	if refusal := CheckReadBackModel(r.eng, r.row.Model, reported); refusal != "" {
+	if refusal := r.readBackProblem(reported); refusal != "" {
 		r.raise(StatusRefused, refusal)
 	}
 	return SessionModel(r.eng, r.row.Model, reported)
+}
+
+// readBackProblem is CheckReadBackModel for this round's role. A role that
+// follows its local config ("跟随配置", ADR 0005) has no model to hold the
+// session to: whatever it reports is what it runs on.
+func (r *runner) readBackProblem(reported string) string {
+	if r.row.Model == "" && r.source != "" {
+		return ""
+	}
+	return CheckReadBackModel(r.eng, r.row.Model, reported)
 }
 
 // firstUse proves, once per role and configuration in this bridge run, that

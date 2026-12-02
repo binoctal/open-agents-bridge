@@ -18,6 +18,10 @@ import (
 // ModelListUnavailable is the note of a role whose platform gave no list.
 const ModelListUnavailable = "这个平台不提供模型清单"
 
+// ModelListLocalSource is the note of a role whose platform is named by a
+// local config source: no list is asked for.
+const ModelListLocalSource = "这个角色用本机配置，不查模型清单"
+
 // modelListTimeout bounds one request for a list; the adapter's own limit is
 // shorter, this is the backstop.
 const modelListTimeout = 8 * time.Second
@@ -53,8 +57,12 @@ func RoleKey(cfg *Config, eng engine.Engine, role string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	p, ok := cfg.Profile(role)
-	if !ok {
+	var p Profile
+	source := ""
+	if IsLocalSource(row.Identity.Kind) {
+		// A local source: its identity is the source and the project.
+		source = row.Identity.Kind + ":" + cfg.Project
+	} else if p, ok = cfg.Profile(role); !ok {
 		return "", false
 	}
 	blob, err := json.Marshal(struct {
@@ -62,7 +70,8 @@ func RoleKey(cfg *Config, eng engine.Engine, role string) (string, bool) {
 		Engine  string
 		Model   string
 		Profile Profile
-	}{role, row.Engine, row.Model, p})
+		Source  string `json:",omitempty"`
+	}{role, row.Engine, row.Model, p, source})
 	if err != nil {
 		return "", false
 	}
@@ -80,6 +89,11 @@ func (c *ModelCache) List(ctx context.Context, eng engine.Engine, cfg *Config, r
 	key, ok := RoleKey(cfg, eng, role)
 	if !ok {
 		return ModelList{Unverified: true, Note: "这个角色还没有选身份档案"}
+	}
+	if row, _ := cfg.Settings.Role(role); IsLocalSource(row.Identity.Kind) {
+		// The platform of a local source is in files of this machine; the
+		// bridge does not ask it for a list.
+		return ModelList{Unverified: true, Note: ModelListLocalSource}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -121,7 +135,8 @@ func fetchModelList(ctx context.Context, eng engine.Engine, cfg *Config, role st
 // list to check against — and else the refusal, which names the configured
 // model and what the platform has instead.
 func CheckModel(eng engine.Engine, configured string, list ModelList) string {
-	if list.Unverified {
+	// No configured model: the role follows its config, nothing to check.
+	if list.Unverified || configured == "" {
 		return ""
 	}
 	for _, id := range list.Models {

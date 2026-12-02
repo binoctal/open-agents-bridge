@@ -220,7 +220,7 @@ func TestDelegateCommandsTakeOnlyTheirOwnFlags(t *testing.T) {
 	c := newCLI(t)
 	want := map[string][]string{
 		"cancel": {"help", "id", "machine"},
-		"init":   {"help", "id", "machine", "name", "no-verify-cmd", "repo", "verify-cmd"},
+		"init":   {"help", "id", "machine", "name", "no-verify-cmd", "refresh", "repo", "verify-cmd"},
 		"log":    {"follow", "help", "id", "machine", "run"},
 		"open":   {"help", "id", "machine"},
 		"send":   {"explore", "fresh", "help", "id", "keep-running", "machine", "message", "role"},

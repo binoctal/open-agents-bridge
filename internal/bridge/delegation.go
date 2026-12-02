@@ -77,7 +77,7 @@ func (b *Bridge) wireDelegation() {
 	engines := delegationEngines()
 	processEnv := os.Environ()
 
-	pullConfig := func(ctx context.Context) (*delegation.Config, error) {
+	pullConfig := func(ctx context.Context, project string) (*delegation.Config, error) {
 		// 5e.1: the pull carries the machine token, and the entry listens
 		// before the control plane has proved its identity. The pull refuses
 		// until it has — the same check connect() makes before the token
@@ -88,7 +88,7 @@ func (b *Bridge) wireDelegation() {
 				Message: "bridge 还没有确认云端的身份，暂时拿不到委托配置：" + err.Error(),
 			}
 		}
-		return delegation.PullConfig(ctx, b.apiClient)
+		return delegation.PullConfig(ctx, b.apiClient, project)
 	}
 
 	store := delegation.NewStore(configDir)

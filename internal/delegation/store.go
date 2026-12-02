@@ -590,8 +590,11 @@ type Redactor struct{ values []string }
 // short value cannot turn ordinary words into marks.
 func NewRedactor(values []string) *Redactor {
 	var kept []string
+	seen := map[string]bool{}
 	for _, v := range values {
-		if len([]rune(v)) >= 4 {
+		// Values are added again every round; each is kept once.
+		if len([]rune(v)) >= 4 && !seen[v] {
+			seen[v] = true
 			kept = append(kept, v)
 		}
 	}

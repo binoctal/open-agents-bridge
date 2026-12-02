@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -64,11 +65,18 @@ func (e *ConfigError) Error() string { return e.Message }
 // PullConfig fetches the delegation config once. The result lives in memory
 // only; on any failure it is nil and the error says which of the classes it
 // was — so a caller can never start a session on a config it did not get.
-func PullConfig(ctx context.Context, getter StatusGetter) (*Config, error) {
+// A non-empty project asks for that project's card and sibling repositories
+// (ADR 0005); the cloud answers with the account card when the project has
+// none of its own.
+func PullConfig(ctx context.Context, getter StatusGetter, project string) (*Config, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, &ConfigError{Kind: ErrUnreachable, Message: unreachableMessage(err)}
 	}
-	body, status, err := getter.GetWithStatusTimeout(ConfigPath, PullTimeout)
+	path := ConfigPath
+	if project != "" {
+		path += "?project=" + url.QueryEscape(project)
+	}
+	body, status, err := getter.GetWithStatusTimeout(path, PullTimeout)
 	if status == 0 {
 		// No answer at all: the request itself failed.
 		return nil, &ConfigError{Kind: ErrUnreachable, Message: unreachableMessage(err)}

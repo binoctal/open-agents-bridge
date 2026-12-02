@@ -107,7 +107,7 @@ type Options struct {
 	Engines map[string]engine.Engine
 	// PullConfig fetches the delegation config from the cloud and honours
 	// the context it is given.
-	PullConfig func(ctx context.Context) (*Config, error)
+	PullConfig func(ctx context.Context, project string) (*Config, error)
 	// ProcessEnv is the environment the bridge process runs with; a
 	// delegated session starts from it.
 	ProcessEnv []string
@@ -956,24 +956,43 @@ func (m *Manager) rememberConfig(cfg *Config) {
 	values := m.opt.Store.HiddenValues()
 	for role, p := range cfg.Profiles {
 		row, _ := cfg.Settings.Role(role)
-		credentials := map[string]bool{}
-		if eng := m.opt.Engines[row.Engine]; eng != nil {
-			for _, name := range eng.CredentialNames() {
-				credentials[name] = true
-			}
-		}
-		for name, value := range p.Env {
-			switch {
-			case value == "":
-			case credentials[name]:
-				values = append(values, value)
-			case strings.HasSuffix(name, "_MODEL"):
-			case utf8.RuneCountInString(value) >= secretRunes:
-				values = append(values, value)
-			}
-		}
+		values = append(values, secretsOf(m.opt.Engines[row.Engine], p.Env)...)
 	}
 	m.opt.Store.SetRedactor(NewRedactor(values))
+}
+
+// rememberLocalEnv does for the env of a local config source what
+// rememberConfig does for a profile's: its credentials never reach a file.
+func (m *Manager) rememberLocalEnv(eng engine.Engine, env map[string]string) {
+	if len(env) == 0 {
+		return
+	}
+	values := append(m.opt.Store.HiddenValues(), secretsOf(eng, env)...)
+	m.opt.Store.SetRedactor(NewRedactor(values))
+}
+
+// secretsOf picks the values of an env that must never reach a file: those
+// under a credential name the engine knows, and any other value long enough
+// to be one, except a model name.
+func secretsOf(eng engine.Engine, env map[string]string) []string {
+	credentials := map[string]bool{}
+	if eng != nil {
+		for _, name := range eng.CredentialNames() {
+			credentials[name] = true
+		}
+	}
+	var values []string
+	for name, value := range env {
+		switch {
+		case value == "":
+		case credentials[name]:
+			values = append(values, value)
+		case strings.HasSuffix(name, "_MODEL"):
+		case utf8.RuneCountInString(value) >= secretRunes:
+			values = append(values, value)
+		}
+	}
+	return values
 }
 
 // resultOf rebuilds the result a caller gets for a round that is over.

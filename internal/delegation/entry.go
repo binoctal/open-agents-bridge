@@ -114,6 +114,9 @@ type EntryRequest struct {
 	// delegation has none (ADR 0005).
 	VerifyCommand string `json:"verifyCommand,omitempty"`
 	NoVerify      bool   `json:"noVerify,omitempty"`
+	// Refresh makes init copy the source repository's local settings into
+	// the workspace again, over the copy already there (ADR 0004).
+	Refresh bool `json:"refresh,omitempty"`
 }
 
 // problem says why a request cannot be served, with the code of the error
@@ -275,7 +278,7 @@ type EntryOptions struct {
 	// Records keeps the delegations.
 	Records *Store
 	// PullConfig fetches the config from the cloud.
-	PullConfig func(ctx context.Context) (*Config, error)
+	PullConfig func(ctx context.Context, project string) (*Config, error)
 	// Engines are the engines this bridge knows, by id.
 	Engines map[string]engine.Engine
 	// ProcessEnv is the environment the bridge process runs in.
@@ -747,4 +750,24 @@ func (b *lineBuffer) next() (string, bool) {
 	line := b.lines[0]
 	b.lines = b.lines[1:]
 	return line, true
+}
+
+// requestProject is the project a command works in, the label its config is
+// pulled for (ADR 0005): the delegation's when the command names one, else
+// that of the repository (or working directory) it was run for.
+func (e *Entry) requestProject(req EntryRequest) string {
+	if req.DelegationID != "" {
+		if d, err := e.opt.Records.Load(req.DelegationID); err == nil {
+			return delegationProject(d)
+		}
+		return ""
+	}
+	dir := req.Repo
+	if dir == "" {
+		dir = req.Cwd
+	}
+	if dir == "" {
+		return ""
+	}
+	return projectOf(dir)
 }

@@ -108,7 +108,8 @@ func readSettingsDoc(path string) (doc settingsDoc, ok bool) {
 // again while one is live. It refuses what would let the engine act without
 // asking the local policy:
 //
-//   - the private settings of the role (the bridge writes nothing there);
+//   - the private settings of the role (the bridge writes only platform,
+//     credential and model keys there, for a local config source);
 //   - a trust record in the private file the engine keeps beside them — the
 //     allow rules of the workspace's project settings apply only in a
 //     workspace that record says is trusted;
@@ -128,7 +129,7 @@ func (e *Engine) SessionSettingsProblem(workspace, configDir string) string {
 	case !ok:
 		return "「" + private + "」读不出来（不是合法的 JSON），而委托会话启动时会读它"
 	case len(decidingKeys(doc)) > 0:
-		return "「" + private + "」里有 " + strings.Join(decidingKeys(doc), "、") + "；bridge 不写这个文件" + howTo
+		return "「" + private + "」里有 " + strings.Join(decidingKeys(doc), "、") + "；bridge 只在这里写平台、凭据与模型" + howTo
 	}
 
 	if problem := trustProblem(filepath.Join(configDir, ".claude.json")); problem != "" {

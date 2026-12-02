@@ -118,7 +118,7 @@ func (e *Entry) readiness(ctx context.Context, req EntryRequest) Readiness {
 		}
 	}
 
-	cfg, err := e.opt.PullConfig(ctx)
+	cfg, err := e.opt.PullConfig(ctx, e.requestProject(req))
 	pulled := err == nil
 	if err != nil {
 		// The cloud that cannot be reached, does not know the route, has not
@@ -171,6 +171,16 @@ func (e *Entry) readiness(ctx context.Context, req EntryRequest) Readiness {
 			fail(CheckManagedConfig, managedHeadline+"（"+what+"）", names, hintManaged)
 		default:
 			fail(CheckConfig, problem.Message, problem.Names, hintSettings)
+		}
+	}
+
+	// Roles that read the project's or the machine's own settings need a
+	// platform and credentials there.
+	if pulled {
+		if where := e.requestWorkspace(req); where != "" {
+			for _, problem := range LocalSourceProblems(cfg, engines, where) {
+				fail(CheckConfig, problem, nil, hintSettings)
+			}
 		}
 	}
 

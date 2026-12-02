@@ -140,8 +140,12 @@ of its output go into the result), or --no-verify-cmd to have none.
 
 With --id there is nothing to make: the install command and the skill are
 run again in the workspace of that delegation, and --verify-cmd or
---no-verify-cmd replaces what the delegation runs after a round.`,
-			"machine", "repo", "name", "id", "verify-cmd", "no-verify-cmd"),
+--no-verify-cmd replaces what the delegation runs after a round.
+
+The source repository's .claude/settings.local.json is copied into the
+workspace without permissions and hooks; --refresh copies it again over the
+copy already there.`,
+			"machine", "repo", "name", "id", "verify-cmd", "no-verify-cmd", "refresh"),
 		delegateCommand("start --id <id> --message <file>",
 			"Start the first round: the task goes to the implementer",
 			`Starts the first round of a delegation: the task goes to the
@@ -214,7 +218,7 @@ type delegateFlags struct {
 	machine, id, name, repo, message, role string
 	verifyCmd                              string
 	keepRunning, fresh, explore, follow    bool
-	noVerifyCmd                            bool
+	noVerifyCmd, refresh                   bool
 	run                                    int
 }
 
@@ -244,6 +248,8 @@ func (f *delegateFlags) define(cmd *cobra.Command, name string) {
 		flags.StringVar(&f.verifyCmd, "verify-cmd", "", "Command the bridge runs in the workspace after every round of the implementer, e.g. \"go test ./...\"")
 	case "no-verify-cmd":
 		flags.BoolVar(&f.noVerifyCmd, "no-verify-cmd", false, "Make the delegation without a verify command")
+	case "refresh":
+		flags.BoolVar(&f.refresh, "refresh", false, "Copy the source repository's local settings into the workspace again")
 	case "run":
 		flags.IntVar(&f.run, "run", 0, "Round to show, counting from 1; 0 is the latest")
 	case "follow":
@@ -268,7 +274,7 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 	call.DelegationID, call.Role, call.MessageFile = f.id, f.role, f.message
 	call.KeepRunning, call.Fresh, call.Run, call.Follow = f.keepRunning, f.fresh, f.run, f.follow
 	call.Explore = f.explore
-	call.VerifyCommand, call.NoVerify = f.verifyCmd, f.noVerifyCmd
+	call.VerifyCommand, call.NoVerify, call.Refresh = f.verifyCmd, f.noVerifyCmd, f.refresh
 	call.Repo, call.Name = f.repo, f.name
 	switch call.Command {
 	case delegation.CmdStart, delegation.CmdSend:

@@ -47,6 +47,7 @@ type RemoteArgs struct {
 	// VerifyCommand and NoVerify are init's, as on the command line.
 	VerifyCommand string `json:"verifyCommand,omitempty"`
 	NoVerify      bool   `json:"noVerify,omitempty"`
+	Refresh       bool   `json:"refresh,omitempty"`
 }
 
 // RemoteReply is the JSON body of a delegation:command_result message. ok is
@@ -166,7 +167,7 @@ func (e *Entry) ServeRemote(ctx context.Context, payload []byte) RemoteReply {
 		V: EntryVersion, RequestID: cmd.RequestID, Command: cmd.Command,
 		DelegationID: cmd.DelegationID, Role: cmd.Args.Role, Message: cmd.Args.Message,
 		Fresh: cmd.Args.Fresh, Explore: cmd.Args.Explore, Run: cmd.Args.Run, Repo: cmd.Args.Repo, Name: cmd.Args.Name,
-		VerifyCommand: cmd.Args.VerifyCommand, NoVerify: cmd.Args.NoVerify,
+		VerifyCommand: cmd.Args.VerifyCommand, NoVerify: cmd.Args.NoVerify, Refresh: cmd.Args.Refresh,
 	}
 	// The local entry refuses a malformed request before anything runs; the
 	// remote door only narrows, never loosens: the same check runs here, with

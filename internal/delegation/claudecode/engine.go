@@ -95,6 +95,9 @@ type Engine struct {
 	// adapterManifest is the package manifest of the installed adapter: the
 	// file that says which Node.js a session needs.
 	adapterManifest string
+	// globalConfigDir overrides this machine's global config directory in
+	// tests; empty means CLAUDE_CONFIG_DIR or ~/.claude.
+	globalConfigDir string
 }
 
 // Option configures an engine at construction.
@@ -117,6 +120,12 @@ func WithManagedSettings(path string) Option {
 // from it the Node.js a session needs; without it a fixed floor is used.
 func WithAdapterManifest(path string) Option {
 	return func(e *Engine) { e.adapterManifest = path }
+}
+
+// WithGlobalConfigDir names the directory the global config source reads
+// (ADR 0005) instead of CLAUDE_CONFIG_DIR or ~/.claude.
+func WithGlobalConfigDir(dir string) Option {
+	return func(e *Engine) { e.globalConfigDir = dir }
 }
 
 // New returns the Claude Code engine.
@@ -217,7 +226,13 @@ func (e *Engine) LaunchEnv(in engine.LaunchInput) map[string]string {
 	for k, v := range in.Profile.Vars {
 		out[k] = v
 	}
-	out[envManaged] = "1"
+	// A local config source leaves the platform, credential and model to the
+	// settings files (ADR 0005): with the switch set, the engine would ignore
+	// them. The session still runs with a private config directory the bridge
+	// prepared (PrepareLocalConfig) and with the model pins, when set.
+	if in.Source == "" {
+		out[envManaged] = "1"
+	}
 	out[envTelemetry] = "1"
 	out[envErrorReport] = "1"
 	out[envNonEssential] = "1"

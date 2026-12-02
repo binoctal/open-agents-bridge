@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/binoctal/open-agents-bridge/internal/delegation/engine"
 	"github.com/binoctal/open-agents-bridge/internal/delegation/policy"
 	"github.com/binoctal/open-agents-bridge/internal/delegation/workspace"
 )
@@ -27,11 +28,14 @@ type InitResult struct {
 	VerifyCommand string       `json:"verifyCommand,omitempty"`
 	Install       *InitInstall `json:"install,omitempty"`
 	// Skill is "ok" once the skill is in the workspace.
-	Skill     string   `json:"skill,omitempty"`
-	Commander string   `json:"commander,omitempty"`
-	Notices   []string `json:"notices"`
-	Next      string   `json:"next"`
-	Reason    string   `json:"reason,omitempty"`
+	Skill string `json:"skill,omitempty"`
+	// LocalSettings says what became of the source repository's local
+	// settings: "copied", "kept" (already in the workspace) or "none".
+	LocalSettings string   `json:"localSettings,omitempty"`
+	Commander     string   `json:"commander,omitempty"`
+	Notices       []string `json:"notices"`
+	Next          string   `json:"next"`
+	Reason        string   `json:"reason,omitempty"`
 }
 
 // InitInstall says how installing the dependencies went. Output is the end of
@@ -63,7 +67,7 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 		_ = out.result(res)
 	}
 
-	cfg, err := e.opt.PullConfig(ctx)
+	cfg, err := e.opt.PullConfig(ctx, e.requestProject(req))
 	if err != nil {
 		fail("拉不到委托配置：" + err.Error())
 		return
@@ -159,6 +163,21 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 		return
 	}
 
+	// The source repository's local settings follow the workspace, without
+	// what decides a permission; --refresh copies them again.
+	status, err := e.copyLocalSettings(cfg, tree, req.Refresh)
+	if err != nil {
+		fail("工作区已建好，但本机设置没复制过来：" + err.Error())
+		return
+	}
+	res.LocalSettings = status
+	// A role that reads the project's or the machine's own settings needs a
+	// platform and credentials there; without them no round could start.
+	if problems := LocalSourceProblems(cfg, e.roleEngines(cfg), tree.Path); len(problems) > 0 {
+		fail(strings.Join(problems, "；"))
+		return
+	}
+
 	// What would stop a round, or only the main session, is said here too:
 	// the user reads it before starting the main session, not after.
 	for _, problem := range CheckSettings(cfg.Settings, e.opt.Engines) {
@@ -174,6 +193,34 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 	res.Next = "先 cd " + tree.Path + "，在里面启动主会话（指挥者），再运行 open-agents-bridge delegate start --id " +
 		res.DelegationID + " --message - 发第一轮"
 	_ = out.result(res)
+}
+
+// copyLocalSettings copies the source repository's local settings into the
+// workspace once per engine of the delegation that has local sources, and
+// keeps the copy out of git. It says what it did, "none" when no engine copies.
+func (e *Entry) copyLocalSettings(cfg *Config, tree workspace.Tree, overwrite bool) (string, error) {
+	status := "none"
+	seen := map[string]bool{}
+	for _, eng := range e.roleEngines(cfg) {
+		local, ok := eng.(engine.LocalSources)
+		if !ok || seen[eng.ID()] {
+			continue
+		}
+		seen[eng.ID()] = true
+		got, rel, err := local.CopyLocalSettings(tree.SourceRepo, tree.Path, overwrite)
+		if err != nil {
+			return "", err
+		}
+		if got == "copied" {
+			if err := workspace.ExcludeFile(tree.Path, rel); err != nil {
+				return "", err
+			}
+		}
+		if got != "none" {
+			status = got
+		}
+	}
+	return status, nil
 }
 
 // verifyRefusal says why the verify command cannot be saved, "" when it can

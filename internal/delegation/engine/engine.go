@@ -34,6 +34,11 @@ type LaunchInput struct {
 	ConfigDir string
 	// LogDir, when set, is where the engine writes its own host log.
 	LogDir string
+	// Source, when set, is the local config source the role reads its
+	// platform, credential and model from ("project" or "global", ADR 0005)
+	// instead of Profile. The engine then leaves its settings files in charge
+	// of those, and pins the model only when Model is set.
+	Source string
 }
 
 // Problem names one reason a profile or an environment cannot carry a
@@ -129,6 +134,38 @@ type ModelReport interface {
 	// when the report is not a model name — it names something else of the
 	// engine's and says nothing about the model.
 	ModelIn(reported string) string
+}
+
+// Local config sources of a delegated role (ADR 0005).
+const (
+	SourceProject = "project"
+	SourceGlobal  = "global"
+)
+
+// LocalSources is optional: an engine implements it when a delegated role may
+// take its platform, credential and model from this machine's own config
+// files — the project's or the machine's global one — instead of a cloud
+// profile. Nothing of those files is ever sent anywhere.
+type LocalSources interface {
+	// GlobalSnapshot reads this machine's global config and keeps only what
+	// names a platform, a credential or a model. nil when there is nothing.
+	GlobalSnapshot() ([]byte, error)
+	// LocalSourceProblem tells why a source cannot carry a role, "" when its
+	// config names a platform address or a credential. workspace is the
+	// directory the session works in; snapshot is what GlobalSnapshot gave.
+	LocalSourceProblem(source, workspace string, snapshot []byte) string
+	// PrepareLocalConfig writes into a role's private config directory what
+	// its session is to read: for the global source the snapshot, and for
+	// either source the model pins when a model is set.
+	PrepareLocalConfig(source, configDir string, snapshot []byte, model string) error
+	// CopyLocalSettings copies the source repository's local, uncommitted
+	// settings file into the workspace without the keys that decide a
+	// permission (permissions, hooks). It never changes or uploads the
+	// source. A file already in the workspace is kept unless overwrite.
+	// It says what it did: "copied", "kept" or "none" (nothing to copy), and
+	// the file's path relative to the workspace, for the caller to keep out
+	// of git.
+	CopyLocalSettings(sourceRepo, workspace string, overwrite bool) (status, rel string, err error)
 }
 
 // SettingsGuard is optional: an engine implements it when files the engine

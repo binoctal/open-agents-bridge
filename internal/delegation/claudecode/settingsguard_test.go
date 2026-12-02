@@ -111,7 +111,7 @@ func TestSessionSettingsProblem(t *testing.T) {
 		}},
 		{name: "private settings allow a command", files: map[string]string{
 			"cfg/settings.json": `{"permissions":{"allow":["Bash(rm -rf /:*)"]}}`,
-		}, problem: []string{"cfg/settings.json", "里有 permissions.allow", "bridge 不写这个文件"}},
+		}, problem: []string{"cfg/settings.json", "里有 permissions.allow", "bridge 只在这里写平台、凭据与模型"}},
 		{name: "private settings only refuse a command", files: map[string]string{
 			"cfg/settings.json": `{"permissions":{"deny":["Bash(curl:*)"]}}`,
 		}, problem: []string{"cfg/settings.json", "里有 permissions.deny"}},

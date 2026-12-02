@@ -61,6 +61,10 @@ type RunStat struct {
 	FilesChangedCount   int       `json:"filesChangedCount"`
 	CommandsDeniedCount int       `json:"commandsDeniedCount"`
 	Verdict             string    `json:"verdict,omitempty"`
+	// Explore marks a read-only explore round; VerifyExitCode is the exit of
+	// the verify command after the round, nil when it did not run.
+	Explore        bool `json:"explore,omitempty"`
+	VerifyExitCode *int `json:"verifyExitCode,omitempty"`
 }
 
 // StatUsed is the usage of one round on the stats channel.
@@ -110,6 +114,15 @@ func StatFromRun(d Delegation, run Run) (RunStat, bool) {
 	}
 	if run.Verdict != nil {
 		st.Verdict = *run.Verdict
+	}
+	st.Explore = run.Explore
+	if v := run.Verify; v != nil {
+		// The API takes -1 (did not run to an exit) through 255.
+		code := v.ExitCode
+		if code < -1 || code > 255 {
+			code = -1
+		}
+		st.VerifyExitCode = &code
 	}
 	if u := run.Usage; u != nil {
 		src := u.Source
@@ -196,6 +209,19 @@ func (r *StatsReporter) Backfill() error {
 
 // projectOf names the project of a source repository; tests replace it.
 var projectOf = workspace.ProjectName
+
+// delegationProject is the project label of a delegation: the one recorded
+// at init, or for a record made before projects were named, its source
+// repository's.
+func delegationProject(d Delegation) string {
+	if d.Project != "" {
+		return d.Project
+	}
+	if d.SourceRepo != "" {
+		return projectOf(d.SourceRepo)
+	}
+	return ""
+}
 
 func (r *StatsReporter) statsOf(d Delegation) ([]RunStat, error) {
 	// A record made before projects were named gets one from its source

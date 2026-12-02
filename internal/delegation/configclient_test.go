@@ -159,7 +159,7 @@ func TestPullConfig(t *testing.T) {
 
 	t.Run("成功", func(t *testing.T) {
 		g := &fakeGetter{body: []byte(goodConfigBody), status: 200}
-		cfg, err := PullConfig(ctx, g)
+		cfg, err := PullConfig(ctx, g, "")
 		if err != nil || cfg == nil {
 			t.Fatalf("want a config, got %v / %v", cfg, err)
 		}
@@ -181,7 +181,7 @@ func TestPullConfig(t *testing.T) {
 			{404, `{"error":{"code":"NOT_CONFIGURED"}}`, ErrNotConfigured},
 			{409, `{"error":{"code":"PROFILE_MISSING","role":"acceptor"}}`, ErrProfileMissing},
 		} {
-			cfg, err := PullConfig(ctx, &fakeGetter{body: []byte(tc.body), status: tc.status})
+			cfg, err := PullConfig(ctx, &fakeGetter{body: []byte(tc.body), status: tc.status}, "")
 			var ce *ConfigError
 			if cfg != nil || !errors.As(err, &ce) || ce.Kind != tc.kind {
 				t.Fatalf("status %d: cfg=%v err=%v, want kind %s and no config", tc.status, cfg, err, tc.kind)
@@ -195,13 +195,13 @@ func TestPullConfig(t *testing.T) {
 			"超时":   &netOpError{timeout: true},
 			"取消":   context.Canceled,
 		} {
-			cfg, got := PullConfig(ctx, &fakeGetter{status: 0, err: err})
+			cfg, got := PullConfig(ctx, &fakeGetter{status: 0, err: err}, "")
 			var ce *ConfigError
 			if cfg != nil || !errors.As(got, &ce) || ce.Kind != ErrUnreachable {
 				t.Fatalf("%s: cfg=%v err=%v, want unreachable and no config", name, cfg, got)
 			}
 		}
-		cfg, got := PullConfig(ctx, &fakeGetter{status: 0, err: nil})
+		cfg, got := PullConfig(ctx, &fakeGetter{status: 0, err: nil}, "")
 		var ce *ConfigError
 		if cfg != nil || !errors.As(got, &ce) || ce.Kind != ErrUnreachable {
 			t.Fatalf("no status and no error: cfg=%v err=%v", cfg, got)
@@ -212,7 +212,7 @@ func TestPullConfig(t *testing.T) {
 		cancelled, cancel := context.WithCancel(ctx)
 		cancel()
 		g := &fakeGetter{body: []byte(goodConfigBody), status: 200}
-		cfg, err := PullConfig(cancelled, g)
+		cfg, err := PullConfig(cancelled, g, "")
 		var ce *ConfigError
 		if cfg != nil || !errors.As(err, &ce) || ce.Kind != ErrUnreachable || len(g.paths) != 0 {
 			t.Fatalf("cfg=%v err=%v paths=%v", cfg, err, g.paths)
@@ -235,7 +235,7 @@ func TestPullConfigAgainstAClosedPort(t *testing.T) {
 	addr := listener.Addr().String()
 	listener.Close()
 	client := api.NewClient(&config.Config{ServerURL: "ws://" + addr, MachineToken: "machine-token"})
-	cfg, err := PullConfig(context.Background(), client)
+	cfg, err := PullConfig(context.Background(), client, "")
 	var ce *ConfigError
 	if cfg != nil || !errors.As(err, &ce) || ce.Kind != ErrUnreachable {
 		t.Fatalf("cfg=%v err=%v, want unreachable and no config", cfg, err)
@@ -291,7 +291,7 @@ func TestPullConfigTimeout(t *testing.T) {
 	PullTimeout = 300 * time.Millisecond
 	defer func() { PullTimeout = saved }()
 	started := time.Now()
-	cfg, err := PullConfig(context.Background(), client)
+	cfg, err := PullConfig(context.Background(), client, "")
 	close(release)
 	var ce *ConfigError
 	if cfg != nil || !errors.As(err, &ce) || ce.Kind != ErrUnreachable || !strings.Contains(err.Error(), "超时") {

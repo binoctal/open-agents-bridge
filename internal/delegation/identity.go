@@ -35,6 +35,11 @@ func Reconcile(cfg *Config, eng engine.Engine, processEnv []string) []IdentityPr
 	var out []IdentityProblem
 	profiles := map[string]engine.Profile{}
 	for _, role := range DelegatedRoles {
+		// A local config source has no cloud profile to check: its settings
+		// live on this machine and are checked at init (ADR 0005).
+		if row, ok := cfg.Settings.Role(role); ok && IsLocalSource(row.Identity.Kind) {
+			continue
+		}
 		p, ok := cfg.Profile(role)
 		if !ok {
 			out = append(out, IdentityProblem{

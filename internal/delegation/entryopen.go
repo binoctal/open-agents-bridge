@@ -37,7 +37,7 @@ func (e *Entry) open(ctx context.Context, req EntryRequest, out replyWriter) {
 	res := OpenResult{Command: CmdOpen, Status: StatusRefused}
 	refuse := func(reason string) { res.Reason = reason; _ = out.result(res) }
 
-	cfg, err := e.opt.PullConfig(ctx)
+	cfg, err := e.opt.PullConfig(ctx, e.requestProject(req))
 	if err != nil {
 		refuse("拉不到委托配置：" + err.Error())
 		return

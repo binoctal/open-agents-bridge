@@ -96,10 +96,12 @@ type Call struct {
 	// VerifyCommand and NoVerify are init's --verify-cmd and --no-verify-cmd.
 	VerifyCommand string
 	NoVerify      bool
-	Run           int
-	Follow        bool
-	Repo          string
-	Name          string
+	// Refresh is init's --refresh.
+	Refresh bool
+	Run     int
+	Follow  bool
+	Repo    string
+	Name    string
 	// Machine is what -d named, "" when nothing did.
 	Machine string
 	// Args are the words after -- of `delegate open`.
@@ -154,6 +156,7 @@ func (c *Client) Run(call Call) error {
 		Cwd:           dir,
 		VerifyCommand: call.VerifyCommand,
 		NoVerify:      call.NoVerify,
+		Refresh:       call.Refresh,
 	}
 	// The platform the command's environment points at is the one the main
 	// session inherited: the bridge cannot see it, the command tells it.

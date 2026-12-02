@@ -163,6 +163,18 @@ func mkdirExact(dir string) error {
 // one write, and only when the rule is not there yet: nothing that is
 // already in it is rewritten.
 func excludeSkillDir(workspace, rel string) error {
+	return appendExclude(workspace, "/"+rel+"/", excludeComment(rel))
+}
+
+// ExcludeFile keeps rel, a file inside the workspace that the bridge copied
+// in, out of git: a rule in the repository's shared info/exclude, added the
+// same way as the skill directory's.
+func ExcludeFile(workspace, rel string) error {
+	return appendExclude(workspace, "/"+filepath.ToSlash(rel),
+		"# open-agents-bridge delegate: "+rel+" is copied into delegation workspaces from the source repository; it is kept out of git. Local to this clone.")
+}
+
+func appendExclude(workspace, rule, comment string) error {
 	common, err := gitOutput(workspace, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return fmt.Errorf("找不到「%s」共用的 info/exclude：%w", workspace, err)
@@ -171,7 +183,6 @@ func excludeSkillDir(workspace, rel string) error {
 	if err := mkdirExact(filepath.Dir(exclude)); err != nil {
 		return fmt.Errorf("建不了「%s」所在的目录：%w", exclude, err)
 	}
-	rule := "/" + rel + "/"
 
 	// O_APPEND makes the one write below land whole, even when another init
 	// adds the same entry at the same moment (the worst case is a harmless
@@ -188,7 +199,7 @@ func excludeSkillDir(workspace, rel string) error {
 	if hasRule(old, rule) {
 		return nil
 	}
-	entry := excludeComment(rel) + "\n" + rule + "\n"
+	entry := comment + "\n" + rule + "\n"
 	if len(old) > 0 && old[len(old)-1] != '\n' {
 		entry = "\n" + entry
 	}

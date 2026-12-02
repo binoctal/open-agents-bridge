@@ -56,7 +56,9 @@ func CheckSettings(s Settings, engines map[string]engine.Engine) []SettingsProbl
 		if engines[row.Engine] == nil {
 			add(field+".engine", "「%s」的引擎是「%s」，这个 bridge 不认识", RoleName(role), row.Engine)
 		}
-		if problem := modelProblem(row.Model); problem != "" {
+		// A local config source may leave the model to its config ("跟随配置").
+		followsConfig := row.Model == "" && IsLocalSource(row.Identity.Kind)
+		if problem := modelProblem(row.Model); problem != "" && !followsConfig {
 			add(field+".model", "「%s」的模型%s", RoleName(role), problem)
 		}
 		switch row.Identity.Kind {
@@ -68,6 +70,15 @@ func CheckSettings(s Settings, engines map[string]engine.Engine) []SettingsProbl
 			// Only the commander may run as whoever is logged in here.
 			if IsDelegatedRole(role) {
 				add(field+".identity", "「%s」不能用本机登录，请选一个身份档案", RoleName(role))
+			}
+		case IdentityProject, IdentityGlobal:
+			if !IsDelegatedRole(role) {
+				add(field+".identity", "「%s」不能用本机配置来源", RoleName(role))
+			} else if eng := engines[row.Engine]; eng != nil {
+				// An engine this bridge does not know is said under .engine.
+				if _, ok := eng.(engine.LocalSources); !ok {
+					add(field+".identity", "「%s」的引擎「%s」只能用身份档案；项目配置/全局配置只给 Claude Code", RoleName(role), row.Engine)
+				}
 			}
 		default:
 			add(field+".identity", "「%s」的身份写法不认识", RoleName(role))

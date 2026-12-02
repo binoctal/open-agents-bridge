@@ -50,7 +50,18 @@ func RoleName(role string) string {
 const (
 	IdentityHostLogin = "host-login"
 	IdentityProfile   = "profile"
+	// The two local config sources of a delegated Claude Code role (ADR 0005):
+	// the project's own .claude settings, or this machine's global ~/.claude.
+	// The credentials stay on the machine; the cloud only names the source.
+	IdentityProject = "project"
+	IdentityGlobal  = "global"
 )
+
+// IsLocalSource reports whether an identity kind reads its config from this
+// machine (project or global) instead of a cloud profile.
+func IsLocalSource(kind string) bool {
+	return kind == IdentityProject || kind == IdentityGlobal
+}
 
 // Presets of the implementer permission. Reviewer and acceptor are always
 // read-only.
@@ -142,6 +153,13 @@ type Profile struct {
 type Config struct {
 	Settings Settings           `json:"settings"`
 	Profiles map[string]Profile `json:"profiles"`
+	// Source says whose card this is: "project" (the project's own) or
+	// "account". Empty from a cloud before per-project cards (ADR 0005).
+	Source string `json:"source,omitempty"`
+	// Project is the label the config was pulled for, when one was given.
+	Project string `json:"project,omitempty"`
+	// Repos are the sibling repositories added to the project by hand.
+	Repos []string `json:"repos,omitempty"`
 }
 
 // Statuses of a round.
