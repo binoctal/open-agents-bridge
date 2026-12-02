@@ -75,18 +75,20 @@ description: 把编码工作委托出去时使用（open-agents-bridge delegate 
 
 v1 写 Claude Code 的做法，以及被用户授权线上指挥时云端会话里的做法（最后一小节）。委托命令都不会代你启动 bridge。
 
-七条子命令，都要带 `open-agents-bridge delegate` 前缀：
+八条子命令，都要带 `open-agents-bridge delegate` 前缀：
 
 | 子命令 | 什么时候用 |
 |--------|------------|
 | `status` | 开工前查就绪；它也列出已有的委托 |
 | `init [--repo <路径>] [--name <短名>] --verify-cmd "<命令>"` | 另建一个委托：新的编号和新的工作区，从 `--repo` 的当前提交出发（不带就是当前目录所在的仓库），不带未提交的改动。`--verify-cmd` 必填：执行者每轮完成后 bridge 在工作区里跑它（如 `go test ./...`、`npm test`），问用户要；确实没有时用 `--no-verify-cmd` |
+| `init … --only <名字,…>` | 项目有子模块或兄弟仓库时默认每个仓库各开一个工作树（结果里的 `repos`，路径相对主工作区，如 `../shared`）；只要其中几个时用 `--only` |
 | `init --id <编号>` | 对已有的工作区重跑装依赖和装 skill：装依赖失败之后，或用户改了装依赖的命令之后；带 `--verify-cmd` 或 `--no-verify-cmd` 时同时改掉验证命令 |
 | `start --id <编号> --message - [--explore]` | 第一轮：把任务书发给执行者；带 `--explore` 是调研轮 |
 | `send --id <编号> --role <角色> --message -` | 之后的每一轮；角色是 `implementer`、`reviewer`、`acceptor` 之一 |
 | `status --id <编号>` | 随时查这个委托：在跑的轮次、最近的事件、改动的文件、被拒的命令。不影响在跑的那一轮 |
 | `log --id <编号> [--run <序号>] [--follow]` | 某一轮的完整记录：完整答复、改动文件的绝对路径 |
 | `cancel --id <编号>` | 取消这个委托；用户说“停”的时候用 |
+| `merge --id <编号> --commit-message "<说明>"` | 验收通过、用户同意提交时用：把每个仓库的改动分别提交到各自的委托分支（先子模块、后主仓库），不动原检出；结果的 `next` 是把各分支合进原仓库的命令，转告用户。只能在本机用 |
 | `open` | 给用户在终端里用的：按卡片配置在当前目录启动主会话。你已经在主会话里，用不着它 |
 
 ### Claude Code
