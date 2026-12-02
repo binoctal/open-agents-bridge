@@ -220,7 +220,7 @@ func TestDelegateCommandsTakeOnlyTheirOwnFlags(t *testing.T) {
 	c := newCLI(t)
 	want := map[string][]string{
 		"cancel": {"help", "id", "machine"},
-		"init":   {"help", "id", "machine", "name", "repo"},
+		"init":   {"help", "id", "machine", "name", "no-verify-cmd", "repo", "verify-cmd"},
 		"log":    {"follow", "help", "id", "machine", "run"},
 		"open":   {"help", "id", "machine"},
 		"send":   {"explore", "fresh", "help", "id", "keep-running", "machine", "message", "role"},
@@ -577,8 +577,11 @@ func TestDelegateTalksToTheBridgeOfTheMachine(t *testing.T) {
 		t.Fatalf("status: exit code %d, output:\n%s%s", code, c.out.String(), c.errs.String())
 	}
 	// `init` hears the id of the delegation before its result.
-	if code := c.run(t, "delegate", "init", "-d", testMachineName); code != delegation.ExitOK {
+	if code := c.run(t, "delegate", "init", "-d", testMachineName, "--verify-cmd", "go test ./..."); code != delegation.ExitOK {
 		t.Fatalf("init: exit code %d, output:\n%s%s", code, c.out.String(), c.errs.String())
+	}
+	if asked = b.asked(t); asked[len(asked)-1].VerifyCommand != "go test ./..." {
+		t.Errorf("init asked %+v, want the verify command passed on", asked[len(asked)-1])
 	}
 	if lines = c.lines(t); len(lines) != 2 || lines[0] != "delegation_id="+testDelegation || !strings.Contains(lines[1], `"command":"init"`) {
 		t.Errorf("init printed %q", lines)
@@ -795,4 +798,35 @@ func daemons(t *testing.T) int {
 		}
 	}
 	return count
+}
+
+// A new delegation names its verify command, or says it has none (ADR 0005);
+// the command line says so before anything is sent.
+func TestDelegateInitWantsAVerifyCommand(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"neither", nil, "--verify-cmd is required"},
+		{"both", []string{"--verify-cmd", "make test", "--no-verify-cmd"}, "do not go together"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCLI(t)
+			args := append([]string{"delegate", "init", "-d", testMachineName}, tc.args...)
+			if code := c.run(t, args...); code != delegation.ExitUsage {
+				t.Fatalf("exit code %d, want %d", code, delegation.ExitUsage)
+			}
+			if !strings.Contains(c.out.String()+c.errs.String(), tc.want) {
+				t.Errorf("output does not say %q:\n%s%s", tc.want, c.out.String(), c.errs.String())
+			}
+		})
+	}
+	// With --id the delegation exists: no verify flag is needed.
+	c := newCLI(t)
+	listenFakeBridge(t, c, answering)
+	if code := c.run(t, "delegate", "init", "-d", testMachineName, "--id", testDelegation); code != delegation.ExitOK {
+		t.Fatalf("init --id: exit code %d, output:\n%s%s", code, c.out.String(), c.errs.String())
+	}
 }

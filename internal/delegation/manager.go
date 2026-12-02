@@ -61,6 +61,12 @@ var (
 	ErrFreshRole = errors.New("只有执行者可以带 --fresh：评审者和验收者每一轮都用新会话")
 	// ErrExploreRole: an explore round is a mode of the implementer.
 	ErrExploreRole = errors.New("只有执行者可以带 --explore：调研轮是执行者只读代码、交回报告的一种运行方式")
+	// ErrVerifyRequired: a new delegation names its verify command (ADR 0005).
+	ErrVerifyRequired = errors.New("新委托必须给验证命令：--verify-cmd \"<每轮之后在工作区跑的命令>\"，确实没有时用 --no-verify-cmd 显式跳过")
+	// ErrVerifyBoth: the two say opposite things.
+	ErrVerifyBoth = errors.New("--verify-cmd 和 --no-verify-cmd 不能同时给")
+	// ErrVerifyMultiLine: the verify command is one line.
+	ErrVerifyMultiLine = errors.New("验证命令只能是一行；多步请用 && 连起来，或写成脚本")
 )
 
 // Sessions is what the round manager needs from the session manager. The
@@ -956,6 +962,22 @@ func fitResult(res Result) Result {
 	}
 	for size() > MaxResultBytes && (len(res.FilesChanged) > 1 || len(res.CommandsDenied) > 1) {
 		trim()
+	}
+	// The verify output is a tail: what it ended with is what matters, so
+	// it is cut from the front. The Verify value is copied first; the record
+	// shares the pointer.
+	if res.Verify != nil && size() > MaxResultBytes {
+		v := *res.Verify
+		res.Verify = &v
+		for size() > MaxResultBytes && v.Output != "" {
+			out := []rune(v.Output)
+			if len(out) <= 2*utf8.RuneCountInString(TruncatedMark) {
+				v.Output = ""
+			} else {
+				v.Output = TruncatedMark + string(out[len(out)/2:])
+			}
+			res.Verify.Output = v.Output
+		}
 	}
 	for size() > MaxResultBytes && res.Reason != "" {
 		res.Reason = halve(res.Reason)

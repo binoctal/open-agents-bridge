@@ -134,9 +134,14 @@ Examples:
 what the saved install command asks for and with the skill of the main
 session. The id of the delegation is printed first, the result last.
 
+A new delegation needs --verify-cmd, the command the bridge runs in the
+workspace after every round of the implementer (its exit code and the tail
+of its output go into the result), or --no-verify-cmd to have none.
+
 With --id there is nothing to make: the install command and the skill are
-run again in the workspace of that delegation.`,
-			"machine", "repo", "name", "id"),
+run again in the workspace of that delegation, and --verify-cmd or
+--no-verify-cmd replaces what the delegation runs after a round.`,
+			"machine", "repo", "name", "id", "verify-cmd", "no-verify-cmd"),
 		delegateCommand("start --id <id> --message <file>",
 			"Start the first round: the task goes to the implementer",
 			`Starts the first round of a delegation: the task goes to the
@@ -207,7 +212,9 @@ func delegateCommand(use, short, long string, flags ...string) *cobra.Command {
 // delegateFlags are the flags of one delegation command.
 type delegateFlags struct {
 	machine, id, name, repo, message, role string
+	verifyCmd                              string
 	keepRunning, fresh, explore, follow    bool
+	noVerifyCmd                            bool
 	run                                    int
 }
 
@@ -233,6 +240,10 @@ func (f *delegateFlags) define(cmd *cobra.Command, name string) {
 		flags.BoolVar(&f.fresh, "fresh", false, "Start from a new session instead of the implementer's last one (implementer only)")
 	case "explore":
 		flags.BoolVar(&f.explore, "explore", false, "Explore round: the implementer reads the code and reports back without changing any file (implementer only)")
+	case "verify-cmd":
+		flags.StringVar(&f.verifyCmd, "verify-cmd", "", "Command the bridge runs in the workspace after every round of the implementer, e.g. \"go test ./...\"")
+	case "no-verify-cmd":
+		flags.BoolVar(&f.noVerifyCmd, "no-verify-cmd", false, "Make the delegation without a verify command")
 	case "run":
 		flags.IntVar(&f.run, "run", 0, "Round to show, counting from 1; 0 is the latest")
 	case "follow":
@@ -257,6 +268,7 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 	call.DelegationID, call.Role, call.MessageFile = f.id, f.role, f.message
 	call.KeepRunning, call.Fresh, call.Run, call.Follow = f.keepRunning, f.fresh, f.run, f.follow
 	call.Explore = f.explore
+	call.VerifyCommand, call.NoVerify = f.verifyCmd, f.noVerifyCmd
 	call.Repo, call.Name = f.repo, f.name
 	switch call.Command {
 	case delegation.CmdStart, delegation.CmdSend:
@@ -267,6 +279,13 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 			return f.usage(cmd, "--message is required: a file, or - for the standard input")
 		case f.role == "" && call.Command == delegation.CmdSend:
 			return f.usage(cmd, "--role is required: implementer, reviewer or acceptor")
+		}
+	case delegation.CmdInit:
+		switch {
+		case f.verifyCmd != "" && f.noVerifyCmd:
+			return f.usage(cmd, "--verify-cmd and --no-verify-cmd do not go together")
+		case f.id == "" && strings.TrimSpace(f.verifyCmd) == "" && !f.noVerifyCmd:
+			return f.usage(cmd, "--verify-cmd is required: the command the bridge runs after every round, or --no-verify-cmd to have none")
 		}
 	case delegation.CmdLog, delegation.CmdCancel:
 		if f.id == "" {

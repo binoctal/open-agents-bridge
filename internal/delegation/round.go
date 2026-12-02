@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/binoctal/open-agents-bridge/internal/delegation/engine"
+	"github.com/binoctal/open-agents-bridge/internal/delegation/policy"
 	"github.com/binoctal/open-agents-bridge/internal/delegation/workspace"
 	"github.com/binoctal/open-agents-bridge/internal/protocol"
 	"github.com/binoctal/open-agents-bridge/internal/session"
@@ -200,6 +201,8 @@ type runner struct {
 	// before is the fingerprint of the workspace when an explore round took
 	// its session; "" for any other round, or before it got that far.
 	before string
+	// verify is the verify command's run after the round, nil when none ran.
+	verify *VerifyResult
 }
 
 func newRunner(m *Manager, j *job) *runner {
@@ -1058,7 +1061,6 @@ func (r *runner) sink(ev Event) {
 // end closes the round: its sessions, its event stream, its record, and
 // hands out its result.
 func (r *runner) end(status, reason string) {
-	now := time.Now()
 	r.blockEnd()
 	if r.authKind == nil && r.task != nil {
 		if kind := r.task.sess.Protocol.ReportedAuthKind(); kind != "" {
@@ -1066,6 +1068,9 @@ func (r *runner) end(status, reason string) {
 		}
 	}
 	r.settleSessions(status)
+	// The verify command's time counts toward the round (ADR 0005).
+	r.runVerify(status)
+	now := time.Now()
 	if !r.headed {
 		r.stream.Header(r.req.DelegationID, r.n, orEmpty(r.row.Model, unknownModel), r.limit)
 	}
@@ -1100,6 +1105,37 @@ func (r *runner) end(status, reason string) {
 		// Off this goroutine: a slow cloud never holds up the round.
 		go r.m.opt.OnRoundEnd(r.d.ID)
 	}
+}
+
+// runVerify runs the delegation's verify command in the workspace after a
+// completed round of the implementer, explore rounds aside: they changed
+// nothing to verify. It runs under the rules of a delegated terminal and with
+// its git hooks, so it cannot do what the round itself was not allowed to.
+// Its outcome is evidence attached to the result, not a verdict: the round's
+// status stays as it is.
+func (r *runner) runVerify(status string) {
+	command := r.d.VerifyCommand
+	if command == "" || status != StatusCompleted || r.req.Role != RoleImplementer || r.req.Explore {
+		return
+	}
+	v := &VerifyResult{Command: command, ExitCode: -1}
+	if reason := policy.CommandProblem(command, r.d.Workspace); reason != "" {
+		v.Problem = "委托终端的命令规则不允许：" + reason
+	} else {
+		r.stream.Note("跑验证命令：" + Cut(oneLine(command), MaxEventTextChars))
+		env := append(os.Environ(), r.m.opt.Hooks.Env(r.hooks)...)
+		got := workspace.RunVerify(r.ctx, r.d.Workspace, command, env)
+		v.ExitCode, v.Output, v.ElapsedMs, v.Problem = got.ExitCode, got.Output, got.ElapsedMs, got.Problem
+	}
+	switch {
+	case v.Problem != "":
+		r.stream.Note("验证命令没有跑完：" + Cut(oneLine(v.Problem), MaxEventTextChars))
+	case v.ExitCode == 0:
+		r.stream.Note("验证命令通过（退出码 0）")
+	default:
+		r.stream.Note(fmt.Sprintf("验证命令失败（退出码 %d）", v.ExitCode))
+	}
+	r.verify = v
 }
 
 // checkExplore holds an explore round to the workspace it found: one that
@@ -1183,6 +1219,7 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		Verdict:               nil,
 		Reason:                reason,
 		Explore:               r.req.Explore,
+		Verify:                r.verify,
 		Record:                r.m.opt.Store.RunPath(r.d.ID, r.n, r.req.Role),
 		ElapsedMs:             now.Sub(r.started).Milliseconds(),
 	}
@@ -1247,6 +1284,7 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		RequestID:             r.req.RequestID,
 		Source:                r.req.Source,
 		Explore:               r.req.Explore,
+		Verify:                r.verify,
 		Session:               kind,
 		Model:                 r.modelNow,
 		ConfiguredModel:       r.row.Model,

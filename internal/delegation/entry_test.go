@@ -458,6 +458,13 @@ func TestEntryRequestProblem(t *testing.T) {
 		{"init with an id and a repo", func(r *EntryRequest) { r.Command, r.Repo = CmdInit, "/repo" }, ErrCodeBadRequest, "带 --id 重跑时不接 --repo 和 --name"},
 		{"init with a relative repo", func(r *EntryRequest) { r.Command, r.DelegationID, r.Repo = CmdInit, "", "../repo" }, ErrCodeBadRequest, "--repo 必须是绝对路径"},
 		{"init with a relative cwd", func(r *EntryRequest) { r.Command, r.DelegationID, r.Cwd = CmdInit, "", "." }, ErrCodeBadRequest, "cwd 必须是绝对路径"},
+		{"init without a verify command", func(r *EntryRequest) { r.Command, r.DelegationID, r.Cwd = CmdInit, "", "/work/repo" }, ErrCodeBadRequest, "新委托必须给验证命令"},
+		{"init with both verify flags", func(r *EntryRequest) {
+			r.Command, r.DelegationID, r.Cwd, r.VerifyCommand, r.NoVerify = CmdInit, "", "/work/repo", "make test", true
+		}, ErrCodeBadRequest, "不能同时给"},
+		{"init with a verify command of two lines", func(r *EntryRequest) {
+			r.Command, r.DelegationID, r.Cwd, r.VerifyCommand = CmdInit, "", "/work/repo", "make\nmake test"
+		}, ErrCodeBadRequest, "只能是一行"},
 		{"open with a bad id", func(r *EntryRequest) { r.Command, r.DelegationID = CmdOpen, "x" }, ErrCodeBadRequest, "委托编号格式不对"},
 	}
 	for _, c := range cases {
@@ -483,9 +490,10 @@ func TestEntryRequestIsWellFormedAsTheCommandLineSendsIt(t *testing.T) {
 		name string
 		req  EntryRequest
 	}{
-		{"init in the working directory", EntryRequest{Command: CmdInit, Cwd: "/work/repo"}},
-		{"init of a repository with a name", EntryRequest{Command: CmdInit, Repo: "/work/repo", Name: "web"}},
+		{"init in the working directory", EntryRequest{Command: CmdInit, Cwd: "/work/repo", VerifyCommand: "go test ./..."}},
+		{"init of a repository with a name", EntryRequest{Command: CmdInit, Repo: "/work/repo", Name: "web", NoVerify: true}},
 		{"init run again", EntryRequest{Command: CmdInit, DelegationID: id}},
+		{"init run again with a verify command", EntryRequest{Command: CmdInit, DelegationID: id, VerifyCommand: "npm test"}},
 		{"start", EntryRequest{Command: CmdStart, DelegationID: id, Message: "m"}},
 		{"start kept running", EntryRequest{Command: CmdStart, DelegationID: id, Message: "m", KeepRunning: true}},
 		{"send", EntryRequest{Command: CmdSend, DelegationID: id, Role: RoleImplementer, Message: "m"}},
@@ -515,6 +523,7 @@ func TestEntryRequestIsWellFormedAsTheCommandLineSendsIt(t *testing.T) {
 	}
 	for _, command := range EntryCommands {
 		req := request(command, "req-1", "")
+		req.NoVerify = command == CmdInit
 		code, message := req.problem()
 		aboutOne := command == CmdStart || command == CmdSend || command == CmdCancel || command == CmdLog
 		switch {

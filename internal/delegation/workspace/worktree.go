@@ -172,7 +172,7 @@ func worktreeReady(repo, path, base string) bool {
 
 // adviceNewWorkspace says how a delegation whose workspace is gone gets a new
 // one. It is part of the error, so every caller of Check passes it on.
-const adviceNewWorkspace = "运行 open-agents-bridge delegate init --repo <仓库路径> 另建一个"
+const adviceNewWorkspace = "运行 open-agents-bridge delegate init --repo <仓库路径> --verify-cmd \"<验证命令>\" 另建一个"
 
 // Check reports whether a recorded workspace is still a registered worktree
 // of its repository whose path exists. A directory that merely sits at the

@@ -578,3 +578,17 @@ func claudeCredentialFile(rel string) bool {
 	}
 	return false
 }
+
+// CommandProblem says why the command rules refuse command in workspace, ""
+// when they let it run. It is the rule a delegated session's terminal is held
+// to, applied to a command the bridge runs itself (the verify command).
+func CommandProblem(command, workspace string) string {
+	rc, err := newRuleContext(workspace)
+	if err != nil {
+		return reasonNoContext
+	}
+	if strings.TrimSpace(command) == "" {
+		return reasonNoCommand
+	}
+	return rc.judgeCommand(command)
+}

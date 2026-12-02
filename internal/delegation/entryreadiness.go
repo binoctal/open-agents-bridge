@@ -255,7 +255,7 @@ func (e *Entry) readiness(ctx context.Context, req EntryRequest) Readiness {
 	case !res.Ready:
 		res.Next = "先按 problems 里的 hint 处理，再运行一次 open-agents-bridge delegate status"
 	case len(res.Delegations) == 0:
-		res.Next = "运行 open-agents-bridge delegate init --repo <仓库路径>，建一个委托工作区"
+		res.Next = "运行 open-agents-bridge delegate init --repo <仓库路径> --verify-cmd \"<验证命令>\"，建一个委托工作区"
 	default:
 		res.Next = "到委托工作区里运行 open-agents-bridge delegate start --id <编号> --message -，发出第一轮；已有的委托见 delegations"
 	}

@@ -364,7 +364,7 @@ func TestEntryReadinessWithoutADelegationSaysToMakeOne(t *testing.T) {
 	if res.Delegations == nil || len(res.Delegations) != 0 || !strings.Contains(raw, `"delegations":[]`) {
 		t.Errorf("delegations = %+v; want an empty list", res.Delegations)
 	}
-	if res.Next != "运行 open-agents-bridge delegate init --repo <仓库路径>，建一个委托工作区" {
+	if res.Next != "运行 open-agents-bridge delegate init --repo <仓库路径> --verify-cmd \"<验证命令>\"，建一个委托工作区" {
 		t.Errorf("next = %q", res.Next)
 	}
 }

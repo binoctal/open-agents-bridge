@@ -365,7 +365,7 @@ func TestCheckReportsWhetherTheWorkspaceIsStillARegisteredWorktree(t *testing.T)
 
 	// A workspace that is gone for good says how to get a new one, whatever
 	// the caller: init, open and a round all show this error as it is.
-	const advice = "运行 open-agents-bridge delegate init --repo <仓库路径> 另建一个"
+	const advice = "运行 open-agents-bridge delegate init --repo <仓库路径> --verify-cmd \"<验证命令>\" 另建一个"
 	for _, nothing := range []*Tree{nil, {}} {
 		if err := Check(nothing); err == nil || !strings.Contains(err.Error(), advice) {
 			t.Errorf("Check without a recorded workspace = %v, want it to say how to get a new one", err)

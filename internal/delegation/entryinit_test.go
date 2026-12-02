@@ -24,6 +24,9 @@ func (r *rig) installCommand(command string) {
 func initRequest(requestID, repo, name, id string) EntryRequest {
 	req := request(CmdInit, requestID, id)
 	req.Repo, req.Name = repo, name
+	// A new delegation says whether it has a verify command (ADR 0005); the
+	// tests that are about it set one.
+	req.NoVerify = id == ""
 	return req
 }
 
@@ -279,6 +282,14 @@ func TestEntryInitRefusesWhatItCannotServe(t *testing.T) {
 		failed(t, er, before, res, made, 1, "装依赖命令不可用：装依赖命令必须是单行")
 	})
 
+	t.Run("a verify command the rules refuse", func(t *testing.T) {
+		er, c, made := newCases(t)
+		req := initRequest("req-1", er.repo, "web", "")
+		req.NoVerify, req.VerifyCommand = false, "git push"
+		before, res, _ := readInit(t, c, req)
+		failed(t, er, before, res, made, 1, "验证命令不能用")
+	})
+
 	t.Run("a directory that is not a repository", func(t *testing.T) {
 		er, c, made := newCases(t)
 		before, res, _ := readInit(t, c, initRequest("req-1", t.TempDir(), "web", ""))
@@ -314,7 +325,7 @@ func TestEntryInitRefusesWhatItCannotServe(t *testing.T) {
 		if res.Status != StatusFailed || !strings.HasPrefix(res.Reason, "这个委托的工作区不能用了：") {
 			t.Fatalf("init = %+v; want a failure about the workspace", res)
 		}
-		for _, want := range []string{"不存在了", "delegate init --repo <仓库路径> 另建一个"} {
+		for _, want := range []string{"不存在了", "delegate init --repo <仓库路径> --verify-cmd \"<验证命令>\" 另建一个"} {
 			if !strings.Contains(res.Reason, want) {
 				t.Errorf("reason %q does not say %q", res.Reason, want)
 			}
@@ -371,4 +382,47 @@ func TestEntryInitSaysWhatWouldStopARound(t *testing.T) {
 		}
 	}
 	assertNoSecret(t, raw)
+}
+
+// ADR 0005「验证命令必填」: init saves the verify command on the delegation and
+// says it in its result; init --id with a verify flag replaces it.
+func TestEntryInitSavesTheVerifyCommand(t *testing.T) {
+	er := newEntryRig(t)
+	er.installCommand("mkdir -p node_modules")
+	req := initRequest("req-1", er.repo, "web", "")
+	req.NoVerify, req.VerifyCommand = false, "  go test ./...  "
+	_, res, _ := readInit(t, dialEntry(t, er.entry), req)
+	if res.Status != "ok" || res.VerifyCommand != "go test ./..." {
+		t.Fatalf("init = %+v; want ok with the verify command", res)
+	}
+	d, err := er.store.Load(res.DelegationID)
+	if err != nil || d.VerifyCommand != "go test ./..." || d.NoVerify {
+		t.Fatalf("record = %+v, %v; want the verify command saved", d, err)
+	}
+
+	again := initRequest("req-2", "", "", res.DelegationID)
+	again.VerifyCommand = "npm test"
+	if _, got, _ := readInit(t, dialEntry(t, er.entry), again); got.Status != "ok" || got.VerifyCommand != "npm test" {
+		t.Fatalf("init --id = %+v; want the new verify command", got)
+	}
+	if d, _ = er.store.Load(res.DelegationID); d.VerifyCommand != "npm test" {
+		t.Fatalf("record VerifyCommand = %q after init --id", d.VerifyCommand)
+	}
+
+	off := initRequest("req-3", "", "", res.DelegationID)
+	off.NoVerify = true
+	if _, got, _ := readInit(t, dialEntry(t, er.entry), off); got.Status != "ok" || got.VerifyCommand != "" {
+		t.Fatalf("init --id --no-verify-cmd = %+v", got)
+	}
+	if d, _ = er.store.Load(res.DelegationID); d.VerifyCommand != "" || !d.NoVerify {
+		t.Fatalf("record = %+v after --no-verify-cmd", d)
+	}
+
+	// Without a verify flag, init --id leaves the record as it is.
+	if _, got, _ := readInit(t, dialEntry(t, er.entry), initRequest("req-4", "", "", res.DelegationID)); got.Status != "ok" {
+		t.Fatalf("init --id = %+v", got)
+	}
+	if d, _ = er.store.Load(res.DelegationID); !d.NoVerify {
+		t.Fatalf("record = %+v; init --id without a flag changed it", d)
+	}
 }

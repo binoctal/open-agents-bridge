@@ -1,0 +1,103 @@
+package delegation
+
+import (
+	"strings"
+	"testing"
+)
+
+// withVerify saves a verify command on the rig's delegation, as init does.
+func withVerify(t *testing.T, r *rig, command string) {
+	t.Helper()
+	d, err := r.store.Load(r.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.VerifyCommand = command
+	if err := r.store.Save(d); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ADR 0005「验证命令必填」: after a completed round of the implementer the
+// bridge runs the verify command in the workspace, and its exit code and the
+// tail of its output go into both the result and the record.
+func TestVerifyRunsAfterACompletedImplementerRound(t *testing.T) {
+	r := newRig(t)
+	withVerify(t, r, "test -f here/x.txt && echo verified")
+	r.plan(RoleImplementer, script("work", "edit here/x.txt done", "text 做完了"))
+	res := r.wait(r.submit(RoleImplementer, "work"))
+	assertStatus(t, res, StatusCompleted)
+	if res.Verify == nil {
+		t.Fatal("Result.Verify = nil, want the verify run")
+	}
+	if res.Verify.ExitCode != 0 || res.Verify.Problem != "" || !strings.Contains(res.Verify.Output, "verified") {
+		t.Errorf("Verify = %+v, want exit 0 with its output", *res.Verify)
+	}
+	if res.Verify.Command != "test -f here/x.txt && echo verified" {
+		t.Errorf("Verify.Command = %q", res.Verify.Command)
+	}
+	if run := r.run(res.Run); run.Verify == nil || run.Verify.ExitCode != 0 {
+		t.Errorf("Run.Verify = %+v, want the verify run recorded", run.Verify)
+	}
+}
+
+// A failing verify command is evidence, not a verdict: the round completed.
+func TestAFailingVerifyLeavesTheRoundCompleted(t *testing.T) {
+	r := newRig(t)
+	withVerify(t, r, "test -f no-such-file")
+	r.plan(RoleImplementer, script("work", "text 做完了"))
+	res := r.wait(r.submit(RoleImplementer, "work"))
+	assertStatus(t, res, StatusCompleted)
+	if res.Verify == nil || res.Verify.ExitCode != 1 {
+		t.Errorf("Verify = %+v, want exit 1", res.Verify)
+	}
+}
+
+// The verify command is held to the rules of a delegated terminal.
+func TestAVerifyCommandTheRulesRefuseDoesNotRun(t *testing.T) {
+	r := newRig(t)
+	withVerify(t, r, "git push")
+	r.plan(RoleImplementer, script("work", "text 做完了"))
+	res := r.wait(r.submit(RoleImplementer, "work"))
+	assertStatus(t, res, StatusCompleted)
+	if res.Verify == nil || res.Verify.ExitCode != -1 || !strings.Contains(res.Verify.Problem, "命令规则") {
+		t.Errorf("Verify = %+v, want refused by the command rules", res.Verify)
+	}
+}
+
+// Reviewers, explore rounds and rounds that did not complete run no verify.
+func TestVerifyRunsOnlyAfterACompletedImplementerRound(t *testing.T) {
+	r := newRig(t)
+	withVerify(t, r, "echo verified")
+	r.plan(RoleImplementer, script("look", "text 看过了"))
+	r.plan(RoleReviewer, script("review", "text 没问题"))
+	if res := r.wait(r.submit(RoleImplementer, "look", explore)); res.Verify != nil {
+		t.Errorf("explore round Verify = %+v, want none", *res.Verify)
+	}
+	if res := r.wait(r.submit(RoleReviewer, "review")); res.Verify != nil {
+		t.Errorf("reviewer round Verify = %+v, want none", *res.Verify)
+	}
+}
+
+// A delegation made before verify commands runs none.
+func TestADelegationWithoutAVerifyCommandRunsNone(t *testing.T) {
+	r := newRig(t)
+	r.plan(RoleImplementer, script("work", "text 做完了"))
+	if res := r.wait(r.submit(RoleImplementer, "work")); res.Verify != nil {
+		t.Errorf("Verify = %+v, want none", *res.Verify)
+	}
+}
+
+// The result keeps the end of a long verify output when it has to shrink.
+func TestFitResultCutsTheVerifyOutputFromTheFront(t *testing.T) {
+	long := strings.Repeat("noise ", MaxResultBytes/3) + "THE END"
+	res := Result{DelegationID: "dl-abc123", FilesChanged: []string{}, CommandsDenied: []DeniedCommand{},
+		Verify: &VerifyResult{Command: "x", Output: long}}
+	got := fitResult(res)
+	if !strings.HasSuffix(got.Verify.Output, "THE END") || len(got.Verify.Output) >= len(long) {
+		t.Errorf("Verify.Output = %d bytes ending %q", len(got.Verify.Output), got.Verify.Output[max(0, len(got.Verify.Output)-10):])
+	}
+	if res.Verify.Output != long {
+		t.Error("fitResult changed the caller's Verify")
+	}
+}

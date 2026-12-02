@@ -109,6 +109,11 @@ type EntryRequest struct {
 	Name          string `json:"name,omitempty"`
 	Cwd           string `json:"cwd,omitempty"`
 	CommanderHost string `json:"commanderBaseUrlHost,omitempty"`
+	// VerifyCommand is the command init saves for the bridge to run after
+	// every round of the implementer; NoVerify says, explicitly, that the
+	// delegation has none (ADR 0005).
+	VerifyCommand string `json:"verifyCommand,omitempty"`
+	NoVerify      bool   `json:"noVerify,omitempty"`
 }
 
 // problem says why a request cannot be served, with the code of the error
@@ -172,6 +177,14 @@ func (r EntryRequest) problem() (code, message string) {
 			if where.value != "" && !filepath.IsAbs(where.value) {
 				return ErrCodeBadRequest, where.flag + " 必须是绝对路径：" + where.value
 			}
+		}
+		switch {
+		case r.VerifyCommand != "" && r.NoVerify:
+			return ErrCodeBadRequest, ErrVerifyBoth.Error()
+		case strings.ContainsAny(r.VerifyCommand, "\r\n"):
+			return ErrCodeBadRequest, ErrVerifyMultiLine.Error()
+		case r.DelegationID == "" && strings.TrimSpace(r.VerifyCommand) == "" && !r.NoVerify:
+			return ErrCodeBadRequest, ErrVerifyRequired.Error()
 		}
 	case CmdOpen:
 		if r.DelegationID != "" && !ValidID(r.DelegationID) {

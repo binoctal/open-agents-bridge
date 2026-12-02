@@ -259,6 +259,12 @@ type Delegation struct {
 	// MaxRun is the number of the last round; round numbers only grow.
 	MaxRun    int       `json:"maxRun"`
 	CreatedAt time.Time `json:"createdAt"`
+	// VerifyCommand runs in the workspace after every completed round of the
+	// implementer that is not an explore round (ADR 0005). NoVerify records
+	// that init was told there is none; records made before verify commands
+	// have neither, and run none.
+	VerifyCommand string `json:"verifyCommand,omitempty"`
+	NoVerify      bool   `json:"noVerify,omitempty"`
 }
 
 // Run is the record of one round: delegations/<id>/runs/<n>-<role>.json.
@@ -279,6 +285,8 @@ type Run struct {
 	// Explore marks an explore round of the implementer: read-only, on a
 	// session of its own.
 	Explore bool `json:"explore,omitempty"`
+	// Verify is the verify command's run after the round, when there was one.
+	Verify *VerifyResult `json:"verify,omitempty"`
 	// Session is "fresh" or "continued" once a session was taken.
 	Session         string `json:"session,omitempty"`
 	Model           string `json:"model,omitempty"`
@@ -333,12 +341,27 @@ type Result struct {
 	Source *Source `json:"source,omitempty"`
 	// Explore marks an explore round: its answer is a report, and it
 	// changed no file.
-	Explore   bool    `json:"explore,omitempty"`
-	Usage     *Usage  `json:"usage"`
-	Verdict   *string `json:"verdict"`
-	Reason    string  `json:"reason,omitempty"`
-	Record    string  `json:"record"`
-	ElapsedMs int64   `json:"elapsedMs"`
+	Explore bool `json:"explore,omitempty"`
+	// Verify is the delegation's verify command as the bridge ran it after
+	// the round: objective evidence for the acceptor and the commander. Its
+	// failure does not change Status; the round did what it did.
+	Verify    *VerifyResult `json:"verify,omitempty"`
+	Usage     *Usage        `json:"usage"`
+	Verdict   *string       `json:"verdict"`
+	Reason    string        `json:"reason,omitempty"`
+	Record    string        `json:"record"`
+	ElapsedMs int64         `json:"elapsedMs"`
+}
+
+// VerifyResult is one run of a delegation's verify command. ExitCode is -1
+// when it did not run to an exit (refused, timed out, cancelled); Problem then
+// says why. Output is the tail of what it printed.
+type VerifyResult struct {
+	Command   string `json:"command"`
+	ExitCode  int    `json:"exitCode"`
+	Output    string `json:"output"`
+	ElapsedMs int64  `json:"elapsedMs"`
+	Problem   string `json:"problem,omitempty"`
 }
 
 var idPattern = regexp.MustCompile(`^dl-[a-z0-9]{6}$`)

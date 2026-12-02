@@ -52,16 +52,27 @@ func InstallDeps(ctx context.Context, tree *Tree, installCommand string) (string
 		return "", fmt.Errorf("委托工作区「%s」不存在了", tree.Path)
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, installTimeout)
+	output, _, err := runShell(ctx, tree.Path, installCommand, installLabel, installTimeout, os.Environ(), maxInstallTail)
+	return output, err
+}
+
+// runShell runs one configured command line through sh in dir, bounded by
+// limit and by ctx, with env as its environment. It keeps the last tail bytes
+// of what the command printed and returns them with the exit code (-1 when
+// the command did not exit on its own: it timed out, was cancelled or could
+// not start). An error names the exit status, the timeout or the reason the
+// command could not start; label is what it calls the command.
+func runShell(ctx context.Context, dir, command, label string, limit time.Duration, env []string, tail int) (string, int, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	// Checked here, not left to exec: a context that is done already must
 	// not let the command start at all.
 	if err := ctx.Err(); err != nil {
-		return "", fmt.Errorf("%s %q 没有启动：%w", installLabel, installCommand, err)
+		return "", -1, fmt.Errorf("%s %q 没有启动：%w", label, command, err)
 	}
-	cmd := exec.CommandContext(ctx, "sh", "-c", installCommand)
-	cmd.Dir = tree.Path
-	cmd.Env = os.Environ()
+	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	cmd.Dir = dir
+	cmd.Env = env
 	// The timeout has to take the whole tool chain down, not only the shell.
 	setProcessGroup(cmd)
 	cmd.Cancel = func() error {
@@ -70,14 +81,18 @@ func InstallDeps(ctx context.Context, tree *Tree, installCommand string) (string
 	}
 	// Something the command leaves running must not hold the result back.
 	cmd.WaitDelay = installWaitDelay
-	tail := &tailWriter{limit: maxInstallTail}
+	w := &tailWriter{limit: tail}
 	// One writer for both: the lines keep the order the command wrote them.
-	cmd.Stdout = tail
-	cmd.Stderr = tail
+	cmd.Stdout = w
+	cmd.Stderr = w
 
 	started := time.Now()
 	err := cmd.Run()
-	output := tail.tail()
+	output := w.tail()
+	code := -1
+	if cmd.ProcessState != nil && cmd.ProcessState.Exited() {
+		code = cmd.ProcessState.ExitCode()
+	}
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		// The caller's context may be shorter than the limit: say how long it
@@ -86,18 +101,18 @@ func InstallDeps(ctx context.Context, tree *Tree, installCommand string) (string
 		if elapsed == 0 {
 			elapsed = time.Since(started).Round(time.Millisecond)
 		}
-		return output, fmt.Errorf("%s %q 在 %s 内没有跑完：%w",
-			installLabel, installCommand, elapsed, context.DeadlineExceeded)
+		return output, -1, fmt.Errorf("%s %q 在 %s 内没有跑完：%w",
+			label, command, elapsed, context.DeadlineExceeded)
 	case ctx.Err() != nil:
-		return output, fmt.Errorf("%s %q 被取消了：%w", installLabel, installCommand, ctx.Err())
+		return output, -1, fmt.Errorf("%s %q 被取消了：%w", label, command, ctx.Err())
 	case err == nil:
-		return output, nil
+		return output, code, nil
 	case cmd.ProcessState != nil && cmd.ProcessState.Success():
 		// The command finished well; only something it left behind kept its
 		// output pipe open past WaitDelay.
-		return output, nil
+		return output, 0, nil
 	default:
-		return output, fmt.Errorf("%s %q 失败了（%s）", installLabel, installCommand, endStatus(cmd, err))
+		return output, code, fmt.Errorf("%s %q 失败了（%s）", label, command, endStatus(cmd, err))
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/binoctal/open-agents-bridge/internal/delegation/policy"
 	"github.com/binoctal/open-agents-bridge/internal/delegation/workspace"
 )
 
@@ -13,15 +14,18 @@ import (
 // delegation goes out on a line of its own before it, so a command knows the
 // id even when the installing of the dependencies fails.
 type InitResult struct {
-	Command      string       `json:"command"`
-	Status       string       `json:"status"`
-	DelegationID string       `json:"delegationId,omitempty"`
-	Name         string       `json:"name,omitempty"`
-	Workspace    string       `json:"workspace,omitempty"`
-	Branch       string       `json:"branch,omitempty"`
-	SourceRepo   string       `json:"sourceRepo,omitempty"`
-	BaseCommit   string       `json:"baseCommit,omitempty"`
-	Install      *InitInstall `json:"install,omitempty"`
+	Command      string `json:"command"`
+	Status       string `json:"status"`
+	DelegationID string `json:"delegationId,omitempty"`
+	Name         string `json:"name,omitempty"`
+	Workspace    string `json:"workspace,omitempty"`
+	Branch       string `json:"branch,omitempty"`
+	SourceRepo   string `json:"sourceRepo,omitempty"`
+	BaseCommit   string `json:"baseCommit,omitempty"`
+	// VerifyCommand is what the bridge runs after every round of the
+	// implementer; empty when the delegation has none.
+	VerifyCommand string       `json:"verifyCommand,omitempty"`
+	Install       *InitInstall `json:"install,omitempty"`
 	// Skill is "ok" once the skill is in the workspace.
 	Skill     string   `json:"skill,omitempty"`
 	Commander string   `json:"commander,omitempty"`
@@ -54,7 +58,7 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 			res.Next = "按 reason 处理后，运行 open-agents-bridge delegate init --id " + res.DelegationID +
 				"：工作区已经建好，这一条只把剩下的装完"
 		} else {
-			res.Next = "按 reason 处理后，运行 open-agents-bridge delegate init --repo <仓库路径>"
+			res.Next = "按 reason 处理后，运行 open-agents-bridge delegate init --repo <仓库路径> --verify-cmd \"<验证命令>\""
 		}
 		_ = out.result(res)
 	}
@@ -86,11 +90,32 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 			fail("这个委托的工作区不能用了：" + err.Error())
 			return
 		}
-		res.DelegationID, res.Name = d.ID, d.Name
+		// A verify command given again replaces the saved one: the delegation
+		// was made before verify commands, or the command changed.
+		if req.VerifyCommand != "" || req.NoVerify {
+			command := strings.TrimSpace(req.VerifyCommand)
+			if reason := verifyRefusal(command, d.Workspace); reason != "" {
+				fail(reason)
+				return
+			}
+			d.VerifyCommand, d.NoVerify = command, req.NoVerify
+			if err := e.opt.Records.Save(d); err != nil {
+				fail("委托记录写不下来：" + err.Error())
+				return
+			}
+		}
+		res.DelegationID, res.Name, res.VerifyCommand = d.ID, d.Name, d.VerifyCommand
 	} else {
 		repo := req.Repo
 		if repo == "" {
 			repo = req.Cwd
+		}
+		// The verify command is judged before anything is made: a refused one
+		// leaves no workspace behind.
+		command := strings.TrimSpace(req.VerifyCommand)
+		if reason := verifyRefusal(command, repo); reason != "" {
+			fail(reason)
+			return
 		}
 		made, err := workspace.CreateWorktree(e.opt.ConfigDir, repo, req.Name)
 		if err != nil {
@@ -107,11 +132,12 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 		if err := e.opt.Records.Create(Delegation{
 			ID: id, Name: res.Name, RepoKey: tree.RepoKey, SourceRepo: tree.SourceRepo, Project: tree.Project,
 			Workspace: tree.Path, Branch: tree.Branch, BaseCommit: tree.BaseCommit, CreatedAt: time.Now(),
+			VerifyCommand: command, NoVerify: req.NoVerify,
 		}); err != nil {
 			fail("委托记录写不下来：" + err.Error())
 			return
 		}
-		res.DelegationID = id
+		res.DelegationID, res.VerifyCommand = id, command
 	}
 	res.Workspace, res.Branch, res.SourceRepo, res.BaseCommit = tree.Path, tree.Branch, tree.SourceRepo, tree.BaseCommit
 	// The id goes out first: the command line prints it before anything else,
@@ -148,6 +174,19 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 	res.Next = "先 cd " + tree.Path + "，在里面启动主会话（指挥者），再运行 open-agents-bridge delegate start --id " +
 		res.DelegationID + " --message - 发第一轮"
 	_ = out.result(res)
+}
+
+// verifyRefusal says why the verify command cannot be saved, "" when it can
+// (or when there is none). It is held to the rules of a delegated terminal:
+// the bridge runs it in the workspace, unattended, after every round.
+func verifyRefusal(command, dir string) string {
+	if command == "" {
+		return ""
+	}
+	if reason := policy.CommandProblem(command, dir); reason != "" {
+		return "验证命令不能用（委托终端的命令规则不允许）：" + reason
+	}
+	return ""
 }
 
 // skillDir is where the skill goes: where the engine of the commander — the

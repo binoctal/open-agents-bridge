@@ -22,6 +22,8 @@ description: 把编码工作委托出去时使用（open-agents-bridge delegate 
 
 - 例外只在用户发话时才有，比如用户说“跳过评审”。
 - 同一批问题返工 2 次仍没通过（评审或验收都算），停下来问用户，不要自己一直循环。
+- 任务没写清、或要先摸清代码再定方案时，先发一轮调研（`start --explore` 或 `send --role implementer --explore`）：执行者只读代码、交回报告，不改任何文件；据报告写任务书再发实现轮。
+- 发给验收者的说明里附上最近一次 `verify` 的命令、退出码和输出尾部，作为客观证据。
 - 返工时把评审意见或验收意见交给执行者；评审请求写上任务书和改了哪些文件；验收说明写上用户原话、完成标准和怎么运行验证。怎么运行验证只写测试、检查、构建一类验收者能跑的命令；要它多验证什么，先让执行者把检查写成工作区里的脚本。
 
 ## 分工
@@ -40,7 +42,7 @@ description: 把编码工作委托出去时使用（open-agents-bridge delegate 
 
 - **每一轮开始前**：把待办清单更新一步。清单里实现、评审、返工、验收各一项，标明现在走到哪一项。
 - **每一轮结束**：先向用户报告，再发下一条命令。顺序固定：这一轮是谁（角色和实际用的模型）、结果、用时；改了哪些文件；测试是否通过；被拒了什么；评审或验收的结论；下一步。没有发生的项直接省略。
-- 测试一项写执行者答复里报告的验证和结果；它没报告，就写“没有报告”。这一轮不是“完成”的，照实写状态和原因。
+- 测试一项先写结果里 `verify` 的命令和退出码——那是 bridge 在这一轮之后自己跑的验证命令，比执行者的自述可信；再补执行者答复里报告的验证。两样都没有，就写“没有报告”。`verify` 失败时，下一步是带着它的输出尾部让执行者返工，不要进验收。这一轮不是“完成”的，照实写状态和原因。
 
 执行者一轮的报告长这样：
 
@@ -78,9 +80,9 @@ v1 写 Claude Code 的做法，以及被用户授权线上指挥时云端会话�
 | 子命令 | 什么时候用 |
 |--------|------------|
 | `status` | 开工前查就绪；它也列出已有的委托 |
-| `init [--repo <路径>] [--name <短名>]` | 另建一个委托：新的编号和新的工作区，从 `--repo` 的当前提交出发（不带就是当前目录所在的仓库），不带未提交的改动 |
-| `init --id <编号>` | 对已有的工作区重跑装依赖和装 skill：装依赖失败之后，或用户改了装依赖的命令之后 |
-| `start --id <编号> --message -` | 第一轮：把任务书发给执行者 |
+| `init [--repo <路径>] [--name <短名>] --verify-cmd "<命令>"` | 另建一个委托：新的编号和新的工作区，从 `--repo` 的当前提交出发（不带就是当前目录所在的仓库），不带未提交的改动。`--verify-cmd` 必填：执行者每轮完成后 bridge 在工作区里跑它（如 `go test ./...`、`npm test`），问用户要；确实没有时用 `--no-verify-cmd` |
+| `init --id <编号>` | 对已有的工作区重跑装依赖和装 skill：装依赖失败之后，或用户改了装依赖的命令之后；带 `--verify-cmd` 或 `--no-verify-cmd` 时同时改掉验证命令 |
+| `start --id <编号> --message - [--explore]` | 第一轮：把任务书发给执行者；带 `--explore` 是调研轮 |
 | `send --id <编号> --role <角色> --message -` | 之后的每一轮；角色是 `implementer`、`reviewer`、`acceptor` 之一 |
 | `status --id <编号>` | 随时查这个委托：在跑的轮次、最近的事件、改动的文件、被拒的命令。不影响在跑的那一轮 |
 | `log --id <编号> [--run <序号>] [--follow]` | 某一轮的完整记录：完整答复、改动文件的绝对路径 |
@@ -91,7 +93,7 @@ v1 写 Claude Code 的做法，以及被用户授权线上指挥时云端会话�
 
 - **发一轮**：用 Bash 工具运行 `start` 或 `send`，并设 `run_in_background: true`。一轮通常比前台命令的上限长；命令退出时你会被唤醒，不用守着。
 - **传消息**：用 heredoc 从标准输入传（`--message -`）。定界符加单引号，消息里的 `$` 和反引号才不会被 shell 展开；消息里不要出现单独一行的 `MSG`。也可以改用 `--message <文件>`。
-- **读结果**：标准输出最后一行是 JSON。常用字段：`status`、`role`、`model`（实际用的模型）、`elapsedMs`、`finalMessage`（完整答复，过长时被截断，完整的看 `log`）；执行者那轮另有 `filesChanged` 和 `commandsDenied`，验收那轮另有 `verdict`。文件路径相对委托工作区。
+- **读结果**：标准输出最后一行是 JSON。常用字段：`status`、`role`、`model`（实际用的模型）、`elapsedMs`、`finalMessage`（完整答复，过长时被截断，完整的看 `log`）；执行者那轮另有 `filesChanged` 和 `commandsDenied`，以及 `verify`（验证命令的 `command`、`exitCode`、`output` 尾部；没跑完时 `exitCode` 是 -1、`problem` 写原因）；调研轮带 `explore: true`、没有 `verify`；验收那轮另有 `verdict`。验证失败不改变这一轮的 `status`。文件路径相对委托工作区。
 - **退出码**：0 是完成；1 是这一轮以别的状态结束，原因在 JSON 里；2 是命令写错了；3 是 bridge 没在运行或版本太旧。
 - **状态**：`completed` 完成、`refused` 已拒绝、`failed` 失败、`cancelled` 已取消、`timed_out` 超时、`stalled` 卡死、`interrupted` 中断。
   - `refused`、`failed`：把原因原样告诉用户，不要自己改配置重试。
@@ -100,7 +102,7 @@ v1 写 Claude Code 的做法，以及被用户授权线上指挥时云端会话�
   - 退出码 3：告诉用户，请用户处理 bridge，不要自己去启动它。
 - **看进度**：发出第一轮时告诉用户两件事：输入 `/tasks` 打开正在跑的那条命令，看实时输出；按 `Ctrl+T` 看待办清单。你自己要查进度，用 `status --id <编号>` 或 `log --follow`。
 - **待办清单**：用 TodoWrite 工具维护。
-- **可选参数**：`send --fresh` 只对执行者有效，不续用它上一次的会话；`--keep-running` 让这一轮在你退出之后照样跑完。
+- **可选参数**：`send --fresh` 只对执行者有效，不续用它上一次的会话；`--explore` 只对执行者有效，是只读的调研轮，改了文件这一轮判失败，也不打断执行者保留的会话；`--keep-running` 让这一轮在你退出之后照样跑完。
 
 发一轮评审的例子：
 
@@ -133,9 +135,9 @@ curl -sS -X POST "$API_BASE_URL/api/delegations/command" \
 | command | args | 回什么 |
 |---------|------|--------|
 | `status` | `{}`，或 `{delegationId}` | 不带编号：这台电脑的就绪情况和委托列表；带编号：这个委托的快照（当前轮次、轮次表） |
-| `init` | `{repo}`（本机绝对路径）新建；`{delegationId}` 补装 | 建委托的结果——但装依赖以分钟计，线上等不到回执，见下面「超时」 |
-| `start` | `{delegationId, message}` | 受理回执：编号、第几轮、`running`/`queued`，不等这一轮跑完 |
-| `send` | `{delegationId, role, message}`（implementer 可加 `fresh`） | 同上 |
+| `init` | `{repo, verifyCommand}`（本机绝对路径 + 验证命令；没有时 `noVerify: true`）新建；`{delegationId}` 补装 | 建委托的结果——但装依赖以分钟计，线上等不到回执，见下面「超时」 |
+| `start` | `{delegationId, message}`（可加 `explore`） | 受理回执：编号、第几轮、`running`/`queued`，不等这一轮跑完 |
+| `send` | `{delegationId, role, message}`（implementer 可加 `fresh`、`explore`） | 同上 |
 | `log` | `{delegationId, run?}` | 那一轮的状态、答复、改动文件、被拒命令、验收判定，外加最后几十行事件 |
 | `cancel` | `{delegationId}` | 取消在跑或排队的那一轮 |
 

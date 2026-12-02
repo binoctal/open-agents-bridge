@@ -93,10 +93,13 @@ type Call struct {
 	KeepRunning bool
 	Fresh       bool
 	Explore     bool
-	Run         int
-	Follow      bool
-	Repo        string
-	Name        string
+	// VerifyCommand and NoVerify are init's --verify-cmd and --no-verify-cmd.
+	VerifyCommand string
+	NoVerify      bool
+	Run           int
+	Follow        bool
+	Repo          string
+	Name          string
 	// Machine is what -d named, "" when nothing did.
 	Machine string
 	// Args are the words after -- of `delegate open`.
@@ -136,19 +139,21 @@ func (c *Client) Run(call Call) error {
 		}
 	}
 	req := EntryRequest{
-		V:            EntryVersion,
-		RequestID:    c.requestID(),
-		Command:      call.Command,
-		DelegationID: call.DelegationID,
-		Role:         call.Role,
-		Fresh:        call.Fresh,
-		Explore:      call.Explore,
-		KeepRunning:  call.KeepRunning,
-		Run:          call.Run,
-		Follow:       call.Follow,
-		Repo:         call.Repo,
-		Name:         call.Name,
-		Cwd:          dir,
+		V:             EntryVersion,
+		RequestID:     c.requestID(),
+		Command:       call.Command,
+		DelegationID:  call.DelegationID,
+		Role:          call.Role,
+		Fresh:         call.Fresh,
+		Explore:       call.Explore,
+		KeepRunning:   call.KeepRunning,
+		Run:           call.Run,
+		Follow:        call.Follow,
+		Repo:          call.Repo,
+		Name:          call.Name,
+		Cwd:           dir,
+		VerifyCommand: call.VerifyCommand,
+		NoVerify:      call.NoVerify,
 	}
 	// The platform the command's environment points at is the one the main
 	// session inherited: the bridge cannot see it, the command tells it.
