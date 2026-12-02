@@ -85,7 +85,7 @@ open-agents-bridge service uninstall # 卸载服务
 |------|------|
 | `delegate init [--repo <path>] [--name <name>] [--id <id>]` | 建委托工作区——一个 worktree，在自己的分支 `delegate/<name>-<timestamp>` 上，在里面跑保存的安装命令、装上主会话的 skill——先打印 `delegation_id=<id>`。带 `--id` 时不新建：在该工作区里再跑一次安装命令和 skill。 |
 | `delegate start --id <id> --message <file>` | 开始第一轮：任务交给执行者。 |
-| `delegate send --id <id> --role <role> --message <file>` | 给 `implementer`（执行者）、`reviewer`（评审者）或 `acceptor`（验收者）一个任务。`--fresh` 从新的执行者会话开始，不接着上一个。 |
+| `delegate send --id <id> --role <role> --message <file>` | 给 `implementer`（执行者）、`reviewer`（评审者）或 `acceptor`（验收者）一个任务。`--fresh` 从新的执行者会话开始，不接着上一个。`--explore`（仅执行者，`start` 也可用）是调研轮：执行者只读代码、交回报告，用单独的会话；工作区有改动则这一轮判失败。 |
 | `delegate status [--id <id>]` | 查看一个委托；不带 `--id` 时查看这台电脑现在能不能开始委托。 |
 | `delegate log --id <id> [--run <n>]` | 查看一轮的记录。`--follow` 一直显示到这一轮结束。 |
 | `delegate cancel --id <id>` | 取消正在跑或排队等待的一轮。 |
@@ -108,7 +108,7 @@ open-agents-bridge service uninstall # 卸载服务
 
 一行是已用时间加一个类型：`读` 读取，`改` 修改，`跑` 命令，`被拒` 被本机策略拒绝的请求，`探活` 某类角色首次使用时的检查，`原因` 这一轮为何这样结束（没有完成时才有），角色名（`执行者` / `评审者` / `验收者`）是答复一段的首行。静默两分钟后重复最后一行：`仍在进行，最近：…`。
 
-一轮的结果带 `delegationId`、`run`、`role`、`status`、`model`、`authKind`（会话自己报的身份）、`session`（`fresh` 或 `continued`）、`finalMessage` 与 `finalMessageTruncated`、`filesChanged`（相对工作区，最多 200 条）与 `filesChangedCount`、`filesChangedTruncated`、`commandsDenied`（`command`、`reason`）与 `commandsDeniedCount`、`commandsDeniedTruncated`、`usage`、`verdict`（`PASS`、`FAIL` 或 `unknown`，仅验收轮次）、`reason`（没有完成时：怎么结束的）、`record`（这一轮的记录文件）和 `elapsedMs`。状态取值：`queued`、`running`、`completed`、`refused`、`failed`、`cancelled`、`timed_out`、`stalled`、`interrupted`。
+一轮的结果带 `delegationId`、`run`、`role`、`status`、`model`、`authKind`（会话自己报的身份）、`session`（`fresh` 或 `continued`）、`finalMessage` 与 `finalMessageTruncated`、`filesChanged`（相对工作区，最多 200 条）与 `filesChangedCount`、`filesChangedTruncated`、`commandsDenied`（`command`、`reason`）与 `commandsDeniedCount`、`commandsDeniedTruncated`、`usage`、`verdict`（`PASS`、`FAIL` 或 `unknown`，仅验收轮次）、`explore`（调研轮为 true）、`reason`（没有完成时：怎么结束的）、`record`（这一轮的记录文件）和 `elapsedMs`。状态取值：`queued`、`running`、`completed`、`refused`、`failed`、`cancelled`、`timed_out`、`stalled`、`interrupted`。
 
 `delegate status --id <id>` 打印一份快照：`delegationId`、`workspace`、`branch`、`recordDir`、`current`（`run`、`role`、`status`、`elapsedMs`、`limitMs`；没有轮次在跑时为 `null`）、`recentEvents`（最近十行）、`filesChanged` 与 `filesChangedCount`、`filesChangedTruncated`、`commandsDenied`、`lastAssistantText`、`rounds`（`run`、`role`、`status`、`elapsedMs`、`verdict`、`filesChangedCount`、`deniedCount`）。不带 `--id` 时打印一份就绪检查：`ready`、`checks`（`bridge`、`cloud`、`config`、`processEnv`、`managedConfig`、`toolchain`）、`problems`（`check`、`message`、`hint`）、`notices`、`commander`、每个角色的 `models`、`delegations` 和 `next`。
 

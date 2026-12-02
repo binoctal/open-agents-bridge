@@ -144,13 +144,13 @@ implementer. The task is read from a file, or from the standard input when
 the file is -.
 
 It is the same as delegate send --role implementer.`,
-			"machine", "id", "message", "keep-running"),
+			"machine", "id", "message", "keep-running", "explore"),
 		delegateCommand("send --id <id> --role <role> --message <file>",
 			"Give a task to the implementer, a reviewer or the acceptor",
 			`Gives a task to one role: the implementer, a reviewer or the
 acceptor. The task is read from a file, or from the standard input when
 the file is -.`,
-			"machine", "id", "role", "message", "keep-running", "fresh"),
+			"machine", "id", "role", "message", "keep-running", "fresh", "explore"),
 		delegateCommand("status [--id <id>]",
 			"Show a delegation, or whether this machine can start one",
 			`Shows a delegation: whether a round is running, and how its rounds
@@ -207,7 +207,7 @@ func delegateCommand(use, short, long string, flags ...string) *cobra.Command {
 // delegateFlags are the flags of one delegation command.
 type delegateFlags struct {
 	machine, id, name, repo, message, role string
-	keepRunning, fresh, follow             bool
+	keepRunning, fresh, explore, follow    bool
 	run                                    int
 }
 
@@ -231,6 +231,8 @@ func (f *delegateFlags) define(cmd *cobra.Command, name string) {
 		flags.BoolVar(&f.keepRunning, "keep-running", false, "Let the round run to its end when this command goes away before it")
 	case "fresh":
 		flags.BoolVar(&f.fresh, "fresh", false, "Start from a new session instead of the implementer's last one (implementer only)")
+	case "explore":
+		flags.BoolVar(&f.explore, "explore", false, "Explore round: the implementer reads the code and reports back without changing any file (implementer only)")
 	case "run":
 		flags.IntVar(&f.run, "run", 0, "Round to show, counting from 1; 0 is the latest")
 	case "follow":
@@ -254,6 +256,7 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 	}
 	call.DelegationID, call.Role, call.MessageFile = f.id, f.role, f.message
 	call.KeepRunning, call.Fresh, call.Run, call.Follow = f.keepRunning, f.fresh, f.run, f.follow
+	call.Explore = f.explore
 	call.Repo, call.Name = f.repo, f.name
 	switch call.Command {
 	case delegation.CmdStart, delegation.CmdSend:

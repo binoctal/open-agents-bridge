@@ -197,6 +197,9 @@ type runner struct {
 	// aborting is true once the round is being stopped: what the session
 	// still reports no longer gives the round a status of its own.
 	aborting bool
+	// before is the fingerprint of the workspace when an explore round took
+	// its session; "" for any other round, or before it got that far.
+	before string
 }
 
 func newRunner(m *Manager, j *job) *runner {
@@ -224,6 +227,7 @@ func (r *runner) round() {
 		}()
 		r.prepare()
 	}()
+	status, reason = r.checkExplore(status, reason)
 	r.end(status, reason)
 }
 
@@ -359,7 +363,11 @@ func (r *runner) prepare() {
 
 	// 6. The prompt comes from the cloud's template and nowhere else, and
 	// the workspace must be there to receive it.
-	prompt, err := RenderPrompt(TemplateFor(r.cfg.Settings, r.req.Role), r.req.Message)
+	message := r.req.Message
+	if r.req.Explore {
+		message = ExploreNote + message
+	}
+	prompt, err := RenderPrompt(TemplateFor(r.cfg.Settings, r.req.Role), message)
 	if err != nil {
 		r.raise(StatusRefused, PromptRefusal(templateKind(r.req.Role), err))
 	}
@@ -367,14 +375,24 @@ func (r *runner) prepare() {
 		r.raise(StatusRefused, "委托工作区不可用："+err.Error())
 	}
 
-	// 7. A session — continued or new — whose model reads back as configured.
+	// 7. An explore round must leave the workspace as it found it: what it
+	// looks like now is what the end of the round is held to.
+	if r.req.Explore {
+		before, err := workspace.Fingerprint(d.Workspace)
+		if err != nil {
+			r.raise(StatusRefused, "看不清工作区现在的样子，调研轮不开始："+err.Error())
+		}
+		r.before = before
+	}
+
+	// 8. A session — continued or new — whose model reads back as configured.
 	r.take()
 
-	// 8. The first round of a role under a configuration proves the role
+	// 9. The first round of a role under a configuration proves the role
 	// can answer at all.
 	r.firstUse()
 
-	// 9. The task: written down first, so a round that sent it always has a
+	// 10. The task: written down first, so a round that sent it always has a
 	// record of what it sent.
 	if err := r.m.opt.Store.WritePrompt(d.ID, r.n, r.req.Role, prompt); err != nil {
 		r.raise(StatusFailed, "任务内容记不下来，这一轮不开始："+err.Error())
@@ -392,6 +410,7 @@ func (r *runner) openRow() Run {
 		Status:               StatusRunning,
 		RequestID:            r.req.RequestID,
 		Source:               r.req.Source,
+		Explore:              r.req.Explore,
 		AuthKind:             nil,
 		StartedAt:            &started,
 		LimitMs:              r.limit.Milliseconds(),
@@ -422,7 +441,7 @@ func (r *runner) loadConfig() {
 	r.row, r.prof, r.eng = row, p, r.m.opt.Engines[row.Engine]
 
 	r.preset = PresetReadonly
-	if r.req.Role == RoleImplementer {
+	if r.req.Role == RoleImplementer && !r.req.Explore {
 		r.preset = cfg.Settings.ImplementerPermission
 	}
 	mode, ok := r.eng.PresetMode(r.preset)
@@ -446,10 +465,16 @@ func (r *runner) loadConfig() {
 // cannot continue it closes it. The session the round keeps reads back the
 // configured model; one that does not is closed and never receives a task.
 func (r *runner) take() {
-	keep := r.req.Role == RoleImplementer && !r.req.Fresh
-	sid, staleID, base := r.m.claim(r.d.ID, r.key, keep)
-	if staleID != "" {
-		r.m.closeSession(staleID)
+	// An explore round runs read-only on a session of its own and leaves the
+	// implementer's kept session where it is, for the round after it.
+	sid, base := "", Usage{}
+	if !r.req.Explore {
+		keep := r.req.Role == RoleImplementer && !r.req.Fresh
+		var staleID string
+		sid, staleID, base = r.m.claim(r.d.ID, r.key, keep)
+		if staleID != "" {
+			r.m.closeSession(staleID)
+		}
 	}
 	// Nothing runs while a file of the engine's own could let a session act
 	// without asking the policy. The session kept from the round before runs
@@ -1077,10 +1102,39 @@ func (r *runner) end(status, reason string) {
 	}
 }
 
+// checkExplore holds an explore round to the workspace it found: one that
+// changed it failed, whatever else it came to. A round that never got as far
+// as looking at the workspace is left as it ended.
+func (r *runner) checkExplore(status, reason string) (string, string) {
+	if !r.req.Explore || r.before == "" {
+		return status, reason
+	}
+	after, err := workspace.Fingerprint(r.d.Workspace)
+	switch {
+	case err != nil:
+		reason = joinReason(reason, "调研轮结束后看不清工作区："+err.Error())
+	case after != r.before:
+		reason = joinReason(reason, "调研轮改动了工作区：调研轮只读代码、交回报告，不改任何文件")
+	default:
+		return status, reason
+	}
+	if status == StatusCompleted {
+		status = StatusFailed
+	}
+	return status, reason
+}
+
+func joinReason(reason, more string) string {
+	if reason == "" {
+		return more
+	}
+	return reason + "；" + more
+}
+
 // settleSessions keeps the implementer's session for the round after this
 // one when the round completed, and closes every other session of the round.
 func (r *runner) settleSessions(status string) {
-	keep := status == StatusCompleted && r.req.Role == RoleImplementer && r.task != nil &&
+	keep := status == StatusCompleted && r.req.Role == RoleImplementer && !r.req.Explore && r.task != nil &&
 		r.task.sess.Protocol.IsConnected() && !r.bridgeStopping()
 	if keep {
 		r.task.kept = true
@@ -1128,6 +1182,7 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		CommandsDenied:        orEmptyDenied(r.denied),
 		Verdict:               nil,
 		Reason:                reason,
+		Explore:               r.req.Explore,
 		Record:                r.m.opt.Store.RunPath(r.d.ID, r.n, r.req.Role),
 		ElapsedMs:             now.Sub(r.started).Milliseconds(),
 	}
@@ -1191,6 +1246,7 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		Status:                status,
 		RequestID:             r.req.RequestID,
 		Source:                r.req.Source,
+		Explore:               r.req.Explore,
 		Session:               kind,
 		Model:                 r.modelNow,
 		ConfiguredModel:       r.row.Model,

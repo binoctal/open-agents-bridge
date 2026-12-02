@@ -101,6 +101,7 @@ type EntryRequest struct {
 	Role          string `json:"role,omitempty"`
 	Message       string `json:"message,omitempty"`
 	Fresh         bool   `json:"fresh,omitempty"`
+	Explore       bool   `json:"explore,omitempty"`
 	KeepRunning   bool   `json:"keepRunning,omitempty"`
 	Run           int    `json:"run,omitempty"`
 	Follow        bool   `json:"follow,omitempty"`
@@ -140,6 +141,8 @@ func (r EntryRequest) problem() (code, message string) {
 			return ErrCodeBadRequest, ErrNoMessage.Error()
 		case r.Fresh && role != RoleImplementer:
 			return ErrCodeBadRequest, ErrFreshRole.Error()
+		case r.Explore && role != RoleImplementer:
+			return ErrCodeBadRequest, ErrExploreRole.Error()
 		}
 	case CmdStatus:
 		if r.DelegationID != "" && !ValidID(r.DelegationID) {

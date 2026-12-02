@@ -28,6 +28,7 @@ func (e *Entry) round(ctx context.Context, req EntryRequest, out replyWriter, bu
 		Role:          role,
 		Message:       req.Message,
 		Fresh:         req.Fresh,
+		Explore:       req.Explore,
 		KeepRunning:   req.KeepRunning,
 		RequestID:     req.RequestID,
 		CommanderHost: req.CommanderHost,

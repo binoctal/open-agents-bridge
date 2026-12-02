@@ -92,6 +92,7 @@ type Call struct {
 	MessageFile string
 	KeepRunning bool
 	Fresh       bool
+	Explore     bool
 	Run         int
 	Follow      bool
 	Repo        string
@@ -141,6 +142,7 @@ func (c *Client) Run(call Call) error {
 		DelegationID: call.DelegationID,
 		Role:         call.Role,
 		Fresh:        call.Fresh,
+		Explore:      call.Explore,
 		KeepRunning:  call.KeepRunning,
 		Run:          call.Run,
 		Follow:       call.Follow,

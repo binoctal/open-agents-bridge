@@ -21,10 +21,10 @@ type RemoteCommand struct {
 	Command       string `json:"command"`
 	// RequestID is minted by the calling session; the same id on a retry gets
 	// the same round, never a second one.
-	RequestID     string      `json:"requestId,omitempty"`
-	DelegationID  string      `json:"delegationId,omitempty"`
-	Source        RemoteSource `json:"source"`
-	Args          RemoteArgs  `json:"args"`
+	RequestID    string       `json:"requestId,omitempty"`
+	DelegationID string       `json:"delegationId,omitempty"`
+	Source       RemoteSource `json:"source"`
+	Args         RemoteArgs   `json:"args"`
 }
 
 // RemoteSource identifies the online caller. Ids only: nothing here can be
@@ -40,6 +40,7 @@ type RemoteArgs struct {
 	Role    string `json:"role,omitempty"`
 	Message string `json:"message,omitempty"`
 	Fresh   bool   `json:"fresh,omitempty"`
+	Explore bool   `json:"explore,omitempty"`
 	Repo    string `json:"repo,omitempty"`
 	Name    string `json:"name,omitempty"`
 	Run     int    `json:"run,omitempty"`
@@ -116,10 +117,10 @@ func (c RemoteCommand) problem() (code, message string) {
 // reply is sent the moment the round is queued, never when it ends; the
 // outcome is read later with status and log.
 type RemoteAcceptance struct {
-	Command      string  `json:"command"`
-	DelegationID string  `json:"delegationId"`
-	Run          int     `json:"run"`
-	Role         string  `json:"role"`
+	Command      string `json:"command"`
+	DelegationID string `json:"delegationId"`
+	Run          int    `json:"run"`
+	Role         string `json:"role"`
 	// Status is "running" or "queued" at the moment of the reply.
 	Status    string  `json:"status"`
 	RequestID string  `json:"requestId"`
@@ -161,7 +162,7 @@ func (e *Entry) ServeRemote(ctx context.Context, payload []byte) RemoteReply {
 	req := EntryRequest{
 		V: EntryVersion, RequestID: cmd.RequestID, Command: cmd.Command,
 		DelegationID: cmd.DelegationID, Role: cmd.Args.Role, Message: cmd.Args.Message,
-		Fresh: cmd.Args.Fresh, Run: cmd.Args.Run, Repo: cmd.Args.Repo, Name: cmd.Args.Name,
+		Fresh: cmd.Args.Fresh, Explore: cmd.Args.Explore, Run: cmd.Args.Run, Repo: cmd.Args.Repo, Name: cmd.Args.Name,
 	}
 	// The local entry refuses a malformed request before anything runs; the
 	// remote door only narrows, never loosens: the same check runs here, with
@@ -215,6 +216,7 @@ func (e *Entry) remoteSubmit(cmd RemoteCommand, src *Source, req EntryRequest) R
 		Role:         role,
 		Message:      req.Message,
 		Fresh:        req.Fresh,
+		Explore:      req.Explore,
 		// KeepRunning: the online side drops and reconnects as a matter of
 		// course; a round that survives its caller is the design, not a leak.
 		KeepRunning: true,
@@ -225,7 +227,7 @@ func (e *Entry) remoteSubmit(cmd RemoteCommand, src *Source, req EntryRequest) R
 	if err != nil {
 		data, merr := encodeLine(refusedResult(req.DelegationID, role, err))
 		if merr != nil {
-			reply.OK, reply.Refusal = false, ErrCodeInternal + ": " + merr.Error()
+			reply.OK, reply.Refusal = false, ErrCodeInternal+": "+merr.Error()
 			return reply
 		}
 		reply.Data = data
@@ -240,7 +242,7 @@ func (e *Entry) remoteSubmit(cmd RemoteCommand, src *Source, req EntryRequest) R
 		Role: tk.Role(), Status: status, RequestID: req.RequestID, Source: src,
 	})
 	if merr != nil {
-		reply.OK, reply.Refusal = false, ErrCodeInternal + ": " + merr.Error()
+		reply.OK, reply.Refusal = false, ErrCodeInternal+": "+merr.Error()
 		return reply
 	}
 	reply.Data = data

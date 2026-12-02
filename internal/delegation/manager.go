@@ -59,6 +59,8 @@ var (
 	ErrNoMessage = errors.New("任务内容是空的")
 	// ErrFreshRole: only the implementer keeps a session to replace.
 	ErrFreshRole = errors.New("只有执行者可以带 --fresh：评审者和验收者每一轮都用新会话")
+	// ErrExploreRole: an explore round is a mode of the implementer.
+	ErrExploreRole = errors.New("只有执行者可以带 --explore：调研轮是执行者只读代码、交回报告的一种运行方式")
 )
 
 // Sessions is what the round manager needs from the session manager. The
@@ -120,6 +122,10 @@ type Request struct {
 	Message string
 	// Fresh asks for a new session even where one could be continued.
 	Fresh bool
+	// Explore makes the round an explore round: the implementer reads the
+	// code and reports back, read-only, on a session of its own; the round
+	// fails when the workspace changed under it.
+	Explore bool
 	// KeepRunning lets the round finish when the caller goes away.
 	KeepRunning bool
 	// RequestID is minted by the caller; the same id gets the same round.
@@ -144,6 +150,8 @@ func (r Request) problem() error {
 		return ErrNoMessage
 	case r.Fresh && r.Role != RoleImplementer:
 		return ErrFreshRole
+	case r.Explore && r.Role != RoleImplementer:
+		return ErrExploreRole
 	}
 	return nil
 }

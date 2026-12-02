@@ -276,6 +276,9 @@ type Run struct {
 	// Source is set when the command came in online; a local round keeps it
 	// nil. It is a receipt only: nothing later reads it back to decide.
 	Source *Source `json:"source,omitempty"`
+	// Explore marks an explore round of the implementer: read-only, on a
+	// session of its own.
+	Explore bool `json:"explore,omitempty"`
 	// Session is "fresh" or "continued" once a session was taken.
 	Session         string `json:"session,omitempty"`
 	Model           string `json:"model,omitempty"`
@@ -327,7 +330,10 @@ type Result struct {
 	// Source is set when the round was commanded online (cloud session +
 	// steering grant); the remote caller and the web both read it to label
 	// the round's origin.
-	Source    *Source `json:"source,omitempty"`
+	Source *Source `json:"source,omitempty"`
+	// Explore marks an explore round: its answer is a report, and it
+	// changed no file.
+	Explore   bool    `json:"explore,omitempty"`
 	Usage     *Usage  `json:"usage"`
 	Verdict   *string `json:"verdict"`
 	Reason    string  `json:"reason,omitempty"`

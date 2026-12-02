@@ -223,8 +223,8 @@ func TestDelegateCommandsTakeOnlyTheirOwnFlags(t *testing.T) {
 		"init":   {"help", "id", "machine", "name", "repo"},
 		"log":    {"follow", "help", "id", "machine", "run"},
 		"open":   {"help", "id", "machine"},
-		"send":   {"fresh", "help", "id", "keep-running", "machine", "message", "role"},
-		"start":  {"help", "id", "keep-running", "machine", "message"},
+		"send":   {"explore", "fresh", "help", "id", "keep-running", "machine", "message", "role"},
+		"start":  {"explore", "help", "id", "keep-running", "machine", "message"},
 		"status": {"help", "id", "machine"},
 	}
 	commands := delegateCommands(t)
@@ -327,7 +327,7 @@ func TestDelegateNamesTheMachineItDials(t *testing.T) {
 func TestDelegateRefusesWhatIsWrongBeforeDialing(t *testing.T) {
 	cases := []struct {
 		name, role, id, task string
-		fresh                bool
+		fresh, explore       bool
 		reason               string
 	}{
 		{name: "a role that is not a role", role: "boss", id: testDelegation, task: "做点什么",
@@ -338,6 +338,8 @@ func TestDelegateRefusesWhatIsWrongBeforeDialing(t *testing.T) {
 			reason: "任务内容"},
 		{name: "a fresh session for a reviewer", role: "reviewer", id: testDelegation, task: "评审一下", fresh: true,
 			reason: "只有执行者可以带 --fresh：评审者和验收者每一轮都用新会话"},
+		{name: "an explore round for a reviewer", role: "reviewer", id: testDelegation, task: "评审一下", explore: true,
+			reason: "只有执行者可以带 --explore"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -346,6 +348,9 @@ func TestDelegateRefusesWhatIsWrongBeforeDialing(t *testing.T) {
 			args := []string{"delegate", "send", "--id", tc.id, "--role", tc.role, "--message", "-"}
 			if tc.fresh {
 				args = append(args, "--fresh")
+			}
+			if tc.explore {
+				args = append(args, "--explore")
 			}
 			code := c.run(t, args...)
 			if code != delegation.ExitUsage || len(c.dials) != 0 {
