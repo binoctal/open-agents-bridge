@@ -105,6 +105,10 @@ type Options struct {
 	ProcessEnv []string
 	Decide     Decider
 	Hooks      HookDefence
+	// OnRoundEnd, when set, is told (on its own goroutine) that a round of
+	// the delegation ended and its record was written — the stats upload
+	// hangs off it.
+	OnRoundEnd func(delegationID string)
 }
 
 // Request is one round asked for. A `start` is an implementer's `send`.

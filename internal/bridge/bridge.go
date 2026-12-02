@@ -306,6 +306,8 @@ type Bridge struct {
 	// could not be made or is not listening. See delegation.go.
 	delegation      *delegation.Manager
 	delegationEntry *delegation.Entry
+	// delegationStats uploads the numbers of ended rounds (ADR 0003).
+	delegationStats *delegation.StatsReporter
 }
 
 // taskMeta stores metadata for workflow tasks

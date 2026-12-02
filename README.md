@@ -77,7 +77,7 @@ open-agents-bridge service uninstall # Uninstall service
 
 ### Delegate: hand work to other models
 
-`open-agents-bridge delegate …` lets a Claude Code main session on this machine give a task to another model — one implements, others review and accept. Who does what (the engine, the identity profile and the model of each role) is saved in the cloud. Prompts, answers, events and records stay on this machine: a delegated session has no connection to the cloud.
+`open-agents-bridge delegate …` lets a Claude Code main session on this machine give a task to another model — one implements, others review and accept. Who does what (the engine, the identity profile and the model of each role) is saved in the cloud. Prompts, answers, events and records stay on this machine: a delegated session has no connection to the cloud. Only the numbers and labels of ended rounds go up (see **Stats** below).
 
 The commands talk to the bridge that is already running and never start one. A main session runs `start` and `send` as a background command of its shell tool, since they return when the round ends.
 
@@ -120,6 +120,8 @@ A round's result carries `delegationId`, `run`, `role`, `status`, `model`, `auth
 | 1 | The round ended another way, or the command was refused |
 | 2 | The command line is wrong |
 | 3 | The bridge is not running, or is of another version |
+
+**Stats.** After every round, and on every start, the bridge uploads the ended rounds of its delegations: the project (the source repository's origin as `owner/repo`, or its directory name), role, model, status, token counts (input, output, cache read, cache write — from the engine's own per-turn counts; `estimated` where none came), elapsed time, how many files changed and commands were refused, and the acceptance verdict. Never a prompt, an answer, a reason, a file name or a command. The cloud upserts on (machine, delegation, run), so a repeat is harmless and a lost upload heals on the next one. `open-agents-bridge experiment-report --file <json> [-d <machine>]` uploads the results of a delegation-vs-baseline experiment (at most 100 per file); the web shows both under Delegations → Stats & experiments.
 
 **Known trade-offs.**
 

@@ -584,6 +584,58 @@ var cloudBlindHTTPAllow = map[string]string{
 	"GET /api/missions/internal/previews/pending-revives":   "background poll, every 5 minutes",
 	"GET /api/missions/internal/hosted-deployments/pending": "background poll, every minute",
 	"GET /api/sessions/internal/session-previews/pending":   "background poll",
+	"POST " + delegation.RunStatsPath:                       "the stats channel (ADR 0003): numbers and labels of ended rounds, checked by statsBodyLeak",
+}
+
+// statsRunFields are the only fields a round stat may carry; anything else in
+// a stats upload is a leak.
+var statsRunFields = map[string]bool{
+	"delegationId": true, "delegationName": true, "project": true, "run": true, "role": true, "status": true,
+	"source": true, "session": true, "model": true, "configuredModel": true, "authKind": true,
+	"startedAt": true, "endedAt": true, "elapsedMs": true, "limitMs": true, "usage": true,
+	"filesChangedCount": true, "commandsDeniedCount": true, "verdict": true,
+}
+
+var statsUsageFields = map[string]bool{
+	"inputTokens": true, "outputTokens": true, "cacheRead": true, "cacheWrite": true,
+	"contextUsed": true, "costUsd": true, "source": true,
+}
+
+// statsBodyLeak checks a stats upload: every field is on the list, and with
+// the delegation's own id, name and project label taken out (they key and
+// label the row; ADR 0003),
+// the body is what the forbidden strings are matched against. It returns the
+// problems and the body to match.
+func statsBodyLeak(body string) ([]string, string) {
+	var payload map[string][]map[string]any
+	if err := json.Unmarshal([]byte(body), &payload); err != nil {
+		return []string{"a stats upload that is not {runs: [...]}"}, body
+	}
+	var problems []string
+	for key := range payload {
+		if key != "runs" {
+			problems = append(problems, "a stats upload with the field "+key)
+		}
+	}
+	for _, run := range payload["runs"] {
+		for key := range run {
+			if !statsRunFields[key] {
+				problems = append(problems, "a round stat with the field "+key)
+			}
+		}
+		if usage, ok := run["usage"].(map[string]any); ok {
+			for key := range usage {
+				if !statsUsageFields[key] {
+					problems = append(problems, "a usage stat with the field "+key)
+				}
+			}
+		}
+		delete(run, "delegationId")
+		delete(run, "delegationName")
+		delete(run, "project")
+	}
+	rest, _ := json.Marshal(payload)
+	return problems, string(rest)
 }
 
 // httpAllowKey is the allow-list key of a request.
@@ -617,8 +669,14 @@ func (s *replaySink) assertCloudBlind(t *testing.T, phase string, spot cloudBlin
 	}
 	for _, rec := range s.httpSnapshot()[spot.http:] {
 		var carries []string
+		body := rec.Body
+		if httpAllowKey(rec) == "POST "+delegation.RunStatsPath {
+			var problems []string
+			problems, body = statsBodyLeak(rec.Body)
+			carries = append(carries, problems...)
+		}
 		for _, secret := range spot.forbidden {
-			if strings.Contains(rec.Body, secret) || strings.Contains(rec.Path, secret) {
+			if strings.Contains(body, secret) || strings.Contains(rec.Path, secret) {
 				carries = append(carries, secret)
 			}
 		}
@@ -774,6 +832,10 @@ func TestDelegationOffTheWire(t *testing.T) {
 	}
 	time.Sleep(offWireSettle)
 	spot = sink.assertCloudBlind(t, "round 1 (执行者跑完一轮后云端一无所知)", spot)
+	// ...except the numbers of the round, on the stats channel.
+	if n := sink.countHTTP("POST " + delegation.RunStatsPath); n == 0 {
+		t.Errorf("round 1 ended but its stats were never uploaded")
+	}
 
 	// The cloud goes away and comes back: nothing is re-sent.
 	sink.cutAndReturn(t)

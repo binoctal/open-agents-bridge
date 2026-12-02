@@ -132,9 +132,15 @@ type ACPAdapter struct {
 	safeFS     *filesystem.SafeFileSystem // Security-hardened file operations
 	terminals  map[string]*terminalState  // terminalId -> state
 	terminalMu sync.RWMutex
-	// Token usage tracking (estimated)
+	// Token usage tracking (estimated from text length; only used when the
+	// agent never reports real counts).
 	inputTokens  atomic.Int64
 	outputTokens atomic.Int64
+	// reported is the session-cumulative usage the agent itself reported:
+	// PromptResponse.usage (per turn, summed here) and usage_update
+	// (context occupancy + cumulative cost).
+	reportedMu sync.Mutex
+	reported   reportedUsage
 	// Signal channels for initialization sequencing
 	initDone chan struct{} // closed when initialize response received
 	// initTimeout bounds the wait for the initialize response inside Connect.
@@ -1156,24 +1162,37 @@ func (a *ACPAdapter) processSessionUpdate(update map[string]interface{}) {
 		})
 
 	case "usage_update":
+		// `used` is how much of the context window is occupied, not tokens
+		// produced; it must never be booked as output (2026-12-02: a 11.5s
+		// turn showed 12956 "output" tokens that were the context size).
 		used, _ := update["used"].(float64)
 		size, _ := update["size"].(float64)
 		meta := map[string]interface{}{
 			"protocol": "acp",
 		}
-		if cost, ok := update["cost"].(map[string]interface{}); ok {
+		cost, hasCost := update["cost"].(map[string]interface{})
+		if hasCost {
 			meta["cost"] = cost
 		}
+		a.reportedMu.Lock()
+		a.reported.contextUsed = int(used)
+		if size > 0 {
+			a.reported.contextSize = int(size)
+		}
+		if hasCost {
+			if amount, ok := cost["amount"].(float64); ok {
+				cur, _ := cost["currency"].(string)
+				if cur == "" || strings.EqualFold(cur, "USD") {
+					a.reported.costUSD = amount
+					a.reported.hasCost = true
+				}
+			}
+		}
+		a.reportedMu.Unlock()
 		a.emitMessage(Message{
-			Type: MessageTypeUsage,
-			Content: UsageStats{
-				InputTokens:   0,
-				OutputTokens:  int(used),
-				CacheCreation: 0,
-				CacheRead:     0,
-				ContextSize:   int(size),
-			},
-			Meta: meta,
+			Type:    MessageTypeUsage,
+			Content: a.usageSnapshot(),
+			Meta:    meta,
 		})
 
 	case "available_commands_update":
@@ -2194,6 +2213,14 @@ func (a *ACPAdapter) handlePromptResult(result map[string]interface{}) {
 	switch stopReason {
 	case "refusal":
 		a.isProcessing.Store(false)
+		// A refused turn still spent tokens.
+		if a.recordTurnUsage(result["usage"]) {
+			a.emitMessage(Message{
+				Type:    MessageTypeUsage,
+				Content: a.usageSnapshot(),
+				Meta:    map[string]interface{}{"protocol": "acp", "stopReason": "refusal"},
+			})
+		}
 		a.emitMessage(Message{
 			Type:    MessageTypeError,
 			Content: "Agent refused to continue",
@@ -2222,17 +2249,10 @@ func (a *ACPAdapter) handlePromptResult(result map[string]interface{}) {
 			},
 		})
 
-		inputTokens := a.inputTokens.Load()
-		outputTokens := a.outputTokens.Load()
+		a.recordTurnUsage(result["usage"])
 		a.emitMessage(Message{
-			Type: MessageTypeUsage,
-			Content: UsageStats{
-				InputTokens:   int(inputTokens),
-				OutputTokens:  int(outputTokens),
-				CacheCreation: 0,
-				CacheRead:     0,
-				ContextSize:   int(inputTokens + outputTokens),
-			},
+			Type:    MessageTypeUsage,
+			Content: a.usageSnapshot(),
 			Meta: map[string]interface{}{
 				"protocol":   "acp",
 				"stopReason": stopReason,

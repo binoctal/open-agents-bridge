@@ -92,7 +92,15 @@ func (b *Bridge) wireDelegation() {
 	}
 
 	store := delegation.NewStore(configDir)
+	if b.apiClient != nil {
+		b.delegationStats = &delegation.StatsReporter{
+			Store: store,
+			Post:  b.apiClient,
+			Ready: func() error { return serverproof.Ensure(b.config.ServerURL, nil) },
+		}
+	}
 	mgr, err := delegation.NewManager(delegation.Options{
+		OnRoundEnd: b.syncDelegationStats,
 		Store:      store,
 		Sessions:   b.sessions,
 		Engines:    engines,
@@ -137,6 +145,15 @@ func (b *Bridge) startDelegation() {
 	if err := b.delegation.Start(); err != nil {
 		b.logWarn("[%s] Could not mark what an earlier bridge left behind: %v", modDelegation, err)
 	}
+	// Send the stats of every ended round once per start: a round whose
+	// upload was lost (offline, an older cloud) heals here. Upserted.
+	if b.delegationStats != nil {
+		go func() {
+			if err := b.delegationStats.Backfill(); err != nil {
+				logger.Debug("[%s] Round stats were not uploaded: %v", modDelegation, err)
+			}
+		}()
+	}
 	if b.delegationEntry == nil {
 		return
 	}
@@ -159,6 +176,18 @@ func (b *Bridge) stopDelegation() {
 	if b.delegationEntry != nil {
 		b.delegationEntry.Stop()
 		b.delegationEntry = nil
+	}
+}
+
+// syncDelegationStats uploads the stats of the ended rounds of one
+// delegation (numbers and labels only — ADR 0003). A failure is left to the
+// next round's sync or the next start.
+func (b *Bridge) syncDelegationStats(delegationID string) {
+	if b.delegationStats == nil {
+		return
+	}
+	if err := b.delegationStats.Sync(delegationID); err != nil {
+		logger.Debug("[%s] Round stats of %s were not uploaded: %v", modDelegation, delegationID, err)
 	}
 }
 

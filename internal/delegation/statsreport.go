@@ -1,0 +1,253 @@
+package delegation
+
+import (
+	"encoding/json"
+	"fmt"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/binoctal/open-agents-bridge/internal/delegation/workspace"
+)
+
+// The stats channel (ADR 0003): the one outlet of a delegation to the cloud.
+// It carries numbers and labels of rounds that ended — never a prompt, an
+// answer, a reason, a file name or a command — so the web can show what
+// delegation costs and how often it works. A delegated session itself still
+// has no outlet; this reads the round records the bridge already wrote.
+
+// RunStatsPath is the device-token route the round stats go to.
+const RunStatsPath = "/api/bridge/delegation-runs"
+
+// ExperimentsPath is the device-token route experiment results go to.
+const ExperimentsPath = "/api/bridge/delegation-experiments"
+
+// MaxRunStatsPerPost is the cap of one upload; the API refuses more.
+const MaxRunStatsPerPost = 200
+
+// StatsPostTimeout bounds one upload.
+var StatsPostTimeout = 15 * time.Second
+
+// Caps of the free-text labels; the API enforces the same.
+const (
+	maxStatName    = 64
+	maxStatModel   = 128
+	maxStatProject = 128
+)
+
+// StatPoster is the part of the cloud client an upload needs.
+type StatPoster interface {
+	PostWithStatusTimeout(path string, body any, timeout time.Duration) ([]byte, int, error)
+}
+
+// RunStat is one ended round as the stats channel carries it.
+type RunStat struct {
+	DelegationID        string    `json:"delegationId"`
+	DelegationName      string    `json:"delegationName"`
+	Project             string    `json:"project,omitempty"`
+	Run                 int       `json:"run"`
+	Role                string    `json:"role"`
+	Status              string    `json:"status"`
+	Source              string    `json:"source"`
+	Session             string    `json:"session,omitempty"`
+	Model               string    `json:"model,omitempty"`
+	ConfiguredModel     string    `json:"configuredModel,omitempty"`
+	AuthKind            string    `json:"authKind,omitempty"`
+	StartedAt           string    `json:"startedAt,omitempty"`
+	EndedAt             string    `json:"endedAt,omitempty"`
+	ElapsedMs           int64     `json:"elapsedMs"`
+	LimitMs             int64     `json:"limitMs"`
+	Usage               *StatUsed `json:"usage"`
+	FilesChangedCount   int       `json:"filesChangedCount"`
+	CommandsDeniedCount int       `json:"commandsDeniedCount"`
+	Verdict             string    `json:"verdict,omitempty"`
+}
+
+// StatUsed is the usage of one round on the stats channel.
+type StatUsed struct {
+	InputTokens  int      `json:"inputTokens"`
+	OutputTokens int      `json:"outputTokens"`
+	CacheRead    int      `json:"cacheRead"`
+	CacheWrite   int      `json:"cacheWrite"`
+	ContextUsed  int      `json:"contextUsed"`
+	CostUSD      *float64 `json:"costUsd"`
+	Source       string   `json:"source"`
+}
+
+// StatFromRun turns an ended round into its stat; ok is false for a round
+// that is still open (it is sent once it ends).
+func StatFromRun(d Delegation, run Run) (RunStat, bool) {
+	if !run.Finished || !IsTerminal(run.Status) {
+		return RunStat{}, false
+	}
+	st := RunStat{
+		DelegationID:        d.ID,
+		DelegationName:      cutRunes(d.Name, maxStatName),
+		Project:             cutRunes(d.Project, maxStatProject),
+		Run:                 run.Number,
+		Role:                run.Role,
+		Status:              run.Status,
+		Source:              "local",
+		Session:             run.Session,
+		Model:               cutRunes(run.Model, maxStatModel),
+		ConfiguredModel:     cutRunes(run.ConfiguredModel, maxStatModel),
+		ElapsedMs:           run.ElapsedMs,
+		LimitMs:             run.LimitMs,
+		FilesChangedCount:   run.FilesChangedCount,
+		CommandsDeniedCount: run.CommandsDeniedCount,
+	}
+	if run.Source != nil {
+		st.Source = "cloud"
+	}
+	if run.AuthKind != nil {
+		st.AuthKind = cutRunes(*run.AuthKind, maxStatModel)
+	}
+	if run.StartedAt != nil {
+		st.StartedAt = run.StartedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if run.EndedAt != nil {
+		st.EndedAt = run.EndedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if run.Verdict != nil {
+		st.Verdict = *run.Verdict
+	}
+	if u := run.Usage; u != nil {
+		src := u.Source
+		if src == "" {
+			// Records written before real counts were read carry estimates
+			// (and an output count that was really context occupancy).
+			src = "estimated"
+		}
+		st.Usage = &StatUsed{
+			InputTokens:  u.InputTokens,
+			OutputTokens: u.OutputTokens,
+			CacheRead:    u.CacheRead,
+			CacheWrite:   u.CacheCreation,
+			ContextUsed:  u.ContextUsed,
+			CostUSD:      u.CostUSD,
+			Source:       src,
+		}
+	}
+	return st, true
+}
+
+func cutRunes(s string, max int) string {
+	if utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:max])
+}
+
+// StatsReporter uploads the stats of ended rounds. The API upserts on
+// (machine, delegation, run), so sending a round twice is harmless: every
+// sync sends all ended rounds of the delegation, and a start of the bridge
+// sends all of them — that is what makes a lost upload heal itself.
+type StatsReporter struct {
+	Store *Store
+	Post  StatPoster
+	// Ready, when set, must pass before the machine token leaves (the
+	// server's identity is proved).
+	Ready func() error
+
+	mu sync.Mutex // one upload at a time
+}
+
+// StatsError is an upload the cloud did not take.
+type StatsError struct {
+	Status int
+	Body   string
+}
+
+func (e *StatsError) Error() string {
+	return fmt.Sprintf("stats upload answered HTTP %d", e.Status)
+}
+
+// Sync uploads the ended rounds of one delegation.
+func (r *StatsReporter) Sync(id string) error {
+	d, err := r.Store.Load(id)
+	if err != nil {
+		return err
+	}
+	stats, err := r.statsOf(d)
+	if err != nil {
+		return err
+	}
+	return r.send(stats)
+}
+
+// Backfill uploads the ended rounds of every delegation on this machine.
+func (r *StatsReporter) Backfill() error {
+	// List stops at a record it cannot read; what it read before still goes.
+	list, err := r.Store.List()
+	if err != nil && len(list) == 0 {
+		return err
+	}
+	var all []RunStat
+	for _, d := range list {
+		stats, err := r.statsOf(d)
+		if err != nil {
+			continue
+		}
+		all = append(all, stats...)
+	}
+	return r.send(all)
+}
+
+// projectOf names the project of a source repository; tests replace it.
+var projectOf = workspace.ProjectName
+
+func (r *StatsReporter) statsOf(d Delegation) ([]RunStat, error) {
+	// A record made before projects were named gets one from its source
+	// repository; the record itself is left as it is.
+	if d.Project == "" && d.SourceRepo != "" {
+		d.Project = projectOf(d.SourceRepo)
+	}
+	runs, err := r.Store.Runs(d.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RunStat, 0, len(runs))
+	for _, run := range runs {
+		if st, ok := StatFromRun(d, run); ok {
+			out = append(out, st)
+		}
+	}
+	return out, nil
+}
+
+func (r *StatsReporter) send(stats []RunStat) error {
+	if len(stats) == 0 {
+		return nil
+	}
+	if r.Ready != nil {
+		if err := r.Ready(); err != nil {
+			return err
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for start := 0; start < len(stats); start += MaxRunStatsPerPost {
+		end := min(start+MaxRunStatsPerPost, len(stats))
+		body, status, err := r.Post.PostWithStatusTimeout(RunStatsPath,
+			map[string]any{"runs": stats[start:end]}, StatsPostTimeout)
+		if err != nil && status == 0 {
+			return err
+		}
+		if status < 200 || status >= 300 {
+			return &StatsError{Status: status, Body: cutRunes(string(body), 200)}
+		}
+	}
+	return nil
+}
+
+// ExperimentReport is what `experiment-report --file` sends: the results of
+// one evaluation run, as the experiment script wrote them.
+type ExperimentReport struct {
+	ExperimentID string            `json:"experimentId"`
+	Label        string            `json:"label,omitempty"`
+	Results      []json.RawMessage `json:"results"`
+}
+
+// MaxExperimentResults is the cap of one report; the API refuses more.
+const MaxExperimentResults = 100

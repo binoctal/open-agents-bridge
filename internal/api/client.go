@@ -95,6 +95,36 @@ func (c *Client) GetWithStatusTimeout(path string, timeout time.Duration) ([]byt
 	return body, resp.StatusCode, nil
 }
 
+// PostWithStatusTimeout performs one JSON POST with the machine token and
+// hands back the status with the body (bounded like GetWithStatusTimeout).
+// status is 0 when no answer came at all.
+func (c *Client) PostWithStatusTimeout(path string, body any, timeout time.Duration) ([]byte, int, error) {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return nil, 0, err
+	}
+	req, err := http.NewRequest(http.MethodPost, c.baseURL+path, bytes.NewReader(data))
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.machineToken)
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: timeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	out, err := io.ReadAll(io.LimitReader(resp.Body, maxStatusBody+1))
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	if len(out) > maxStatusBody {
+		return nil, resp.StatusCode, fmt.Errorf("response over %d bytes", maxStatusBody)
+	}
+	return out, resp.StatusCode, nil
+}
+
 // requestClient is requestWithStatus against an explicit client, so the fat
 // source-upload calls (declare/complete) can take the slowClient deadline.
 func (c *Client) requestClient(client *http.Client, method, path string, body interface{}) ([]byte, int, error) {

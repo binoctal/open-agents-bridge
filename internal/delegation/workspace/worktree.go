@@ -20,11 +20,12 @@ import (
 
 // Tree is a delegation workspace: a linked git worktree on its own branch.
 type Tree struct {
-	Path       string `json:"workspace"`  // absolute path of the worktree
-	Branch     string `json:"branch"`     // delegate/<name>-<timestamp>
-	BaseCommit string `json:"baseCommit"` // the commit the branch starts from
-	RepoKey    string `json:"repoKey"`    // the key existing mission worktrees use for this repository
-	SourceRepo string `json:"sourceRepo"` // absolute path of the repository the worktree was made from
+	Path       string `json:"workspace"`         // absolute path of the worktree
+	Branch     string `json:"branch"`            // delegate/<name>-<timestamp>
+	BaseCommit string `json:"baseCommit"`        // the commit the branch starts from
+	RepoKey    string `json:"repoKey"`           // the key existing mission worktrees use for this repository
+	SourceRepo string `json:"sourceRepo"`        // absolute path of the repository the worktree was made from
+	Project    string `json:"project,omitempty"` // ProjectName of the source repository
 }
 
 const (
@@ -98,6 +99,7 @@ func CreateWorktree(configDir, repo, name string) (*Tree, error) {
 		BaseCommit: base,
 		RepoKey:    key,
 		SourceRepo: repoRoot,
+		Project:    ProjectName(repoRoot),
 	}, nil
 }
 

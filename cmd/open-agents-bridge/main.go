@@ -71,6 +71,7 @@ func underDelegate(cmd *cobra.Command) bool {
 func init() {
 	rootCmd.AddCommand(startCmd)
 	rootCmd.AddCommand(delegateCmd)
+	rootCmd.AddCommand(experimentReportCmd)
 	rootCmd.AddCommand(pairCmd)
 	rootCmd.AddCommand(machinesCmd)
 	rootCmd.AddCommand(statusCmd)

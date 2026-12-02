@@ -62,7 +62,8 @@ func TestRoundResultCarriesEverythingTheMainSessionNeeds(t *testing.T) {
 	if !sameDenied(res.CommandsDenied, want...) || res.CommandsDeniedCount != 1 || res.CommandsDeniedTruncated {
 		t.Errorf("commandsDenied = %+v (count %d)", res.CommandsDenied, res.CommandsDeniedCount)
 	}
-	if res.Usage == nil || res.Usage.OutputTokens != 120 || res.Usage.ContextSize != 900 {
+	// usage_update.used is context occupancy, never output tokens.
+	if res.Usage == nil || res.Usage.ContextUsed != 120 || res.Usage.ContextSize != 900 || res.Usage.OutputTokens == 120 {
 		t.Errorf("usage = %+v", res.Usage)
 	}
 	if res.Verdict != nil {

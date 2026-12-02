@@ -971,11 +971,32 @@ func (r *runner) takeUsage(ls *liveSession, msg protocol.Message) {
 	if !ok || ls != r.task {
 		return
 	}
+	// Real counts replace an earlier text-length estimate outright: the
+	// estimate can be larger and max() would keep it.
+	if stats.Source == protocol.UsageSourceReported && r.usage.Source != protocol.UsageSourceReported {
+		r.usage.InputTokens, r.usage.OutputTokens = 0, 0
+		r.usage.CacheCreation, r.usage.CacheRead = 0, 0
+		r.usage.Source = protocol.UsageSourceReported
+	} else if r.usage.Source == "" {
+		r.usage.Source = stats.Source
+	}
+	if stats.Source != protocol.UsageSourceReported && r.usage.Source == protocol.UsageSourceReported {
+		// An estimate never overrides real counts; only context/cost move.
+		stats.InputTokens, stats.OutputTokens = 0, 0
+		stats.CacheCreation, stats.CacheRead = 0, 0
+	}
 	r.usage.InputTokens = max(r.usage.InputTokens, stats.InputTokens)
 	r.usage.OutputTokens = max(r.usage.OutputTokens, stats.OutputTokens)
 	r.usage.CacheCreation = max(r.usage.CacheCreation, stats.CacheCreation)
 	r.usage.CacheRead = max(r.usage.CacheRead, stats.CacheRead)
 	r.usage.ContextSize = max(r.usage.ContextSize, stats.ContextSize)
+	if stats.ContextUsed > 0 {
+		r.usage.ContextUsed = stats.ContextUsed // occupancy: latest wins
+	}
+	if stats.CostUSD != nil && (r.usage.CostUSD == nil || *stats.CostUSD > *r.usage.CostUSD) {
+		c := *stats.CostUSD
+		r.usage.CostUSD = &c
+	}
 	r.seenUsage = true
 }
 
@@ -1050,6 +1071,10 @@ func (r *runner) end(status, reason string) {
 	}
 	res = fitResult(Hidden(r.m.opt.Store, res))
 	r.j.finish(res)
+	if r.m.opt.OnRoundEnd != nil {
+		// Off this goroutine: a slow cloud never holds up the round.
+		go r.m.opt.OnRoundEnd(r.d.ID)
+	}
 }
 
 // settleSessions keeps the implementer's session for the round after this
@@ -1117,6 +1142,18 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 			CacheCreation: nonNegative(r.usage.CacheCreation - r.base.CacheCreation),
 			CacheRead:     nonNegative(r.usage.CacheRead - r.base.CacheRead),
 			ContextSize:   r.usage.ContextSize,
+			ContextUsed:   r.usage.ContextUsed,
+			Source:        r.usage.Source,
+		}
+		if r.usage.CostUSD != nil {
+			cost := *r.usage.CostUSD
+			if r.base.CostUSD != nil {
+				cost -= *r.base.CostUSD
+			}
+			if cost < 0 {
+				cost = 0
+			}
+			res.Usage.CostUSD = &cost
 		}
 	}
 	// A refused round changed nothing; what lies in the workspace is the

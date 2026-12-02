@@ -105,7 +105,7 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 		}
 		res.Name = nameOfBranch(tree.Branch)
 		if err := e.opt.Records.Create(Delegation{
-			ID: id, Name: res.Name, RepoKey: tree.RepoKey, SourceRepo: tree.SourceRepo,
+			ID: id, Name: res.Name, RepoKey: tree.RepoKey, SourceRepo: tree.SourceRepo, Project: tree.Project,
 			Workspace: tree.Path, Branch: tree.Branch, BaseCommit: tree.BaseCommit, CreatedAt: time.Now(),
 		}); err != nil {
 			fail("委托记录写不下来：" + err.Error())

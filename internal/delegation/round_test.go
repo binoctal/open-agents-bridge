@@ -33,7 +33,8 @@ func TestRoundImplementerRunsProbeThenTask(t *testing.T) {
 	if res.FinalMessage != "做完了：登录加上了" || res.FinalMessageTruncated {
 		t.Errorf("FinalMessage = %q", res.FinalMessage)
 	}
-	if res.Usage == nil || res.Usage.OutputTokens != 120 || res.Usage.ContextSize != 900 {
+	// usage_update.used is context occupancy, never output tokens.
+	if res.Usage == nil || res.Usage.ContextUsed != 120 || res.Usage.ContextSize != 900 || res.Usage.OutputTokens == 120 {
 		t.Errorf("Usage = %+v", res.Usage)
 	}
 	if res.Verdict != nil {

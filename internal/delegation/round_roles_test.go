@@ -141,9 +141,11 @@ func TestRoundImplementerContinuesTheSessionOfTheLastRound(t *testing.T) {
 		t.Errorf("the record of round 2 says %q", run.Session)
 	}
 	// The counters count over the life of a session: the second round reports
-	// what it added, and the size of the context as it stands.
-	if one.Usage == nil || one.Usage.OutputTokens != 120 || two.Usage == nil ||
-		two.Usage.OutputTokens != 80 || two.Usage.ContextSize != 1500 {
+	// what it added (two equal prompts: equal input, not the doubled total),
+	// and the occupancy and size of the context as they stand.
+	if one.Usage == nil || two.Usage == nil || one.Usage.ContextUsed != 120 ||
+		two.Usage.ContextUsed != 200 || two.Usage.ContextSize != 1500 ||
+		one.Usage.InputTokens == 0 || two.Usage.InputTokens != one.Usage.InputTokens {
 		t.Errorf("usage = %+v then %+v", one.Usage, two.Usage)
 	}
 }

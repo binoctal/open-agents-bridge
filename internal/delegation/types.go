@@ -223,6 +223,14 @@ type Usage struct {
 	CacheCreation int `json:"cacheCreation"`
 	CacheRead     int `json:"cacheRead"`
 	ContextSize   int `json:"contextSize"`
+	// ContextUsed is the occupied part of the context window when the round
+	// ended (not work done).
+	ContextUsed int `json:"contextUsed,omitempty"`
+	// CostUSD is what the engine reported this round cost, when it did.
+	CostUSD *float64 `json:"costUsd,omitempty"`
+	// Source is "reported" (the engine's own counts) or "estimated"
+	// (text-length estimate); empty in records written before 0.13.45.
+	Source string `json:"source,omitempty"`
 }
 
 // Verdict values of an acceptance round.
@@ -242,6 +250,9 @@ type Delegation struct {
 	Name       string `json:"name"`
 	RepoKey    string `json:"repoKey"`
 	SourceRepo string `json:"sourceRepo"`
+	// Project names the source repository on the stats channel
+	// (workspace.ProjectName); empty on records made before it existed.
+	Project    string `json:"project,omitempty"`
 	Workspace  string `json:"workspace"`
 	Branch     string `json:"branch"`
 	BaseCommit string `json:"baseCommit"`
@@ -311,8 +322,8 @@ type Result struct {
 	CommandsDenied        []DeniedCommand `json:"commandsDenied"`
 	// CommandsDeniedCount is the true number behind the list, which is cut
 	// at its cap.
-	CommandsDeniedCount     int     `json:"commandsDeniedCount"`
-	CommandsDeniedTruncated bool    `json:"commandsDeniedTruncated"`
+	CommandsDeniedCount     int  `json:"commandsDeniedCount"`
+	CommandsDeniedTruncated bool `json:"commandsDeniedTruncated"`
 	// Source is set when the round was commanded online (cloud session +
 	// steering grant); the remote caller and the web both read it to label
 	// the round's origin.

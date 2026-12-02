@@ -125,4 +125,12 @@ type UsageStats struct {
 	CacheCreation int `json:"cacheCreation"`
 	CacheRead     int `json:"cacheRead"`
 	ContextSize   int `json:"contextSize"`
+	// ContextUsed is the occupied part of the context window (ACP
+	// usage_update.used); it is not a token count of work done.
+	ContextUsed int `json:"contextUsed,omitempty"`
+	// CostUSD is the agent's session-cumulative cost, when it reports one.
+	CostUSD *float64 `json:"costUsd,omitempty"`
+	// Source is "reported" or "estimated" (see UsageSource*); empty for
+	// adapters that predate the distinction.
+	Source string `json:"source,omitempty"`
 }
