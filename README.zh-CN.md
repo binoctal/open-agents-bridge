@@ -123,7 +123,7 @@ open-agents-bridge service uninstall # 卸载服务
 
 **已知取舍。**
 
-- 一个 bridge 同一时刻只跑一轮；最多八轮排队等待。
+- 同一个项目同一时刻只跑一轮，每个项目最多八轮排队等待；不同项目的轮次并行。
 - 装进工作区的 skill 靠仓库共享的 `info/exclude` 里的一条规则不进 `git status`。worktree 共用这个文件，所以这条规则对主检出同样生效。规则前有一行注释说明是谁加的；这个文件只追加。
 - 某类角色的会话启动前，引擎自己的设置若能让它绕过本机策略，bridge 拒绝这一轮：bridge 私有 `settings.json` 里的 `permissions` 或 `hooks` 项、其 `.claude.json` 里工作区的信任记录、工作区 `.claude/settings.local.json` 里的这些项、工作区已提交的 `.claude/settings.json` 里的 `hooks.PreToolUse`。会话存活期间同一检查每 500 毫秒跑一次，有变化就停下这一轮。这是守卫，不是沙箱。
 - 委托会话起的进程在会话结束时被结束。bridge 自己起的跑在独立的进程组里；引擎自己起的靠环境里的 `OPEN_AGENTS_SESSION_MARK` 找到。只在 Linux 上生效；去掉这个变量的进程找不到，bridge 被 SIGKILL 时什么也不清。

@@ -125,7 +125,7 @@ A round's result carries `delegationId`, `run`, `role`, `status`, `model`, `auth
 
 **Known trade-offs.**
 
-- One round runs at a time per bridge; up to eight wait in the queue.
+- One round runs at a time per project; up to eight per project wait in the queue. Rounds of different projects run side by side.
 - The skill installed in a workspace is kept out of `git status` by one entry in the repository's shared `info/exclude`. Worktrees share that file, so the rule holds for the main checkout too. The entry carries a comment naming what added it, and the file is only appended to.
 - Before a role's session starts, the bridge refuses the round when the engine's own settings could let it bypass the local policy: `permissions` or `hooks` keys in the bridge's private `settings.json`, a workspace trust record in its `.claude.json`, those keys in the workspace's `.claude/settings.local.json`, or a `hooks.PreToolUse` in the workspace's committed `.claude/settings.json`. While a session is live the same check runs every 500 ms and a change stops the round. It is a guard, not a sandbox.
 - Processes a delegated session starts are ended when the session ends. Those the bridge starts itself run in a process group of their own; those the engine starts are found by `OPEN_AGENTS_SESSION_MARK` in their environment. That works on Linux only; a process that drops the variable escapes, and a bridge killed with SIGKILL sweeps nothing.

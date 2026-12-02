@@ -474,7 +474,7 @@ func (r *runner) take() {
 	if !r.req.Explore {
 		keep := r.req.Role == RoleImplementer && !r.req.Fresh
 		var staleID string
-		sid, staleID, base = r.m.claim(r.d.ID, r.key, keep)
+		sid, staleID, base = r.m.claim(r.j.lane, r.d.ID, r.key, keep)
 		if staleID != "" {
 			r.m.closeSession(staleID)
 		}
@@ -1178,7 +1178,7 @@ func (r *runner) settleSessions(status string) {
 		if r.seenUsage {
 			base = r.usage
 		}
-		r.m.retain(r.d.ID, r.task.id, r.key, base)
+		r.m.retain(r.j.lane, r.d.ID, r.task.id, r.key, base)
 	}
 	for _, ls := range r.opened {
 		if !ls.kept {

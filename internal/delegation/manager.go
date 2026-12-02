@@ -50,7 +50,7 @@ const unknownModel = "（未知）"
 // Errors of Submit. None of them starts a round.
 var (
 	// ErrQueueFull: eight rounds are already waiting.
-	ErrQueueFull = errors.New("排队的轮次已经到 8 个，这一条没有排进去；等前面的轮次结束再发")
+	ErrQueueFull = errors.New("这个项目排队的轮次已经到 8 个，这一条没有排进去；等前面的轮次结束再发")
 	// ErrStopped: the bridge is stopping.
 	ErrStopped = errors.New("bridge 正在停止，这一轮没有启动")
 	// ErrNoRequestID: every request carries the caller's requestId.
@@ -248,8 +248,9 @@ type Snapshot struct {
 	Rounds                []RoundRow      `json:"rounds"`
 }
 
-// Manager runs the delegated rounds of one bridge: one at a time, in the
-// order they came, each on a session of its own, with its record on this
+// Manager runs the delegated rounds of one bridge. Rounds of one project run
+// one at a time, in the order they came; rounds of different projects run side
+// by side (ADR 0005). Each runs on a session of its own, with its record on this
 // machine and its result handed to whoever asked. Every session it starts is
 // local-only; nothing a delegated session says leaves this machine.
 type Manager struct {
@@ -259,11 +260,13 @@ type Manager struct {
 	// submitMu serialises the numbering of rounds.
 	submitMu sync.Mutex
 
-	mu       sync.Mutex
-	started  bool
-	queue    []*job
-	current  *job
-	retained *retainedSession
+	mu      sync.Mutex
+	started bool
+	queue   []*job
+	// running holds the rounds under way, at most one per lane.
+	running map[*job]bool
+	// retained holds the implementer session each lane may continue.
+	retained map[string]*retainedSession
 	// probes holds the role configurations that passed the first-use check.
 	probes map[string]bool
 	// index maps "<delegation id>/<requestId>" to the round it produced.
@@ -309,14 +312,16 @@ func NewManager(opt Options) (*Manager, error) {
 		return nil, fmt.Errorf("delegation manager is not wired: no %s", strings.Join(missing, ", "))
 	}
 	return &Manager{
-		opt:     opt,
-		models:  &ModelCache{},
-		probes:  map[string]bool{},
-		index:   map[string]*job{},
-		owners:  map[string]*job{},
-		local:   map[string]bool{},
-		stopped: make(chan struct{}),
-		wake:    make(chan struct{}, 1),
+		opt:      opt,
+		models:   &ModelCache{},
+		probes:   map[string]bool{},
+		index:    map[string]*job{},
+		owners:   map[string]*job{},
+		running:  map[*job]bool{},
+		retained: map[string]*retainedSession{},
+		local:    map[string]bool{},
+		stopped:  make(chan struct{}),
+		wake:     make(chan struct{}, 1),
 	}, nil
 }
 
@@ -349,15 +354,15 @@ func (m *Manager) Stop() {
 	m.started = false
 	queued := m.queue
 	m.queue = nil
-	current := m.current
+	running := m.runningRounds()
 	m.mu.Unlock()
 
 	m.stopOnce.Do(func() { close(m.stopped) })
 	for _, j := range queued {
 		m.interrupt(j, StatusInterrupted, reasonNeverRan)
 	}
-	if current != nil {
-		current.askCancel("bridge 正在停止，这一轮被中断")
+	for _, j := range running {
+		j.askCancel("bridge 正在停止，这一轮被中断")
 	}
 	waited := make(chan struct{})
 	go func() {
@@ -371,10 +376,10 @@ func (m *Manager) Stop() {
 
 	m.mu.Lock()
 	retained := m.retained
-	m.retained = nil
+	m.retained = map[string]*retainedSession{}
 	m.mu.Unlock()
-	if retained != nil {
-		m.closeSession(retained.sessionID)
+	for _, kept := range retained {
+		m.closeSession(kept.sessionID)
 	}
 }
 
@@ -419,7 +424,8 @@ func (m *Manager) Submit(req Request) (*Ticket, error) {
 	if known := m.index[key]; known != nil {
 		return &Ticket{known}, nil
 	}
-	if len(m.queue) >= QueueLimit {
+	lane := laneOf(d)
+	if m.waiting(lane) >= QueueLimit {
 		return nil, ErrQueueFull
 	}
 	d.MaxRun++
@@ -427,6 +433,7 @@ func (m *Manager) Submit(req Request) (*Ticket, error) {
 		return nil, fmt.Errorf("委托记录写不了：%w", err)
 	}
 	j := newJob(m, req, d.MaxRun)
+	j.lane = lane
 	if err := m.opt.Store.SaveRun(j.row(StatusQueued, "")); err != nil {
 		return nil, fmt.Errorf("这一轮的记录写不了：%w", err)
 	}
@@ -475,7 +482,7 @@ func (m *Manager) Cancel(delegationID string) []int {
 		}
 	}
 	m.queue = kept
-	current := m.current
+	current := m.runningOf(delegationID)
 	m.mu.Unlock()
 
 	runs := make([]int, 0, len(dropped)+1)
@@ -485,7 +492,7 @@ func (m *Manager) Cancel(delegationID string) []int {
 	for _, j := range dropped {
 		m.interrupt(j, StatusCancelled, "排队时被取消")
 	}
-	if current != nil && current.req.DelegationID == delegationID && !current.isFinished() {
+	if current != nil && !current.isFinished() {
 		current.askCancel("被 cancel 命令取消")
 		runs = append(runs, current.number)
 	}
@@ -500,9 +507,9 @@ func (m *Manager) Cancel(delegationID string) []int {
 // round of the delegation is running.
 func (m *Manager) Follow(delegationID string) (<-chan Event, func(), int, bool) {
 	m.mu.Lock()
-	j := m.current
+	j := m.runningOf(delegationID)
 	m.mu.Unlock()
-	if j == nil || j.req.DelegationID != delegationID {
+	if j == nil {
 		return nil, nil, 0, false
 	}
 	lines, release := j.hub.watch()
@@ -512,9 +519,9 @@ func (m *Manager) Follow(delegationID string) (<-chan Event, func(), int, bool) 
 // Running returns the number of the delegation's running round, or 0.
 func (m *Manager) Running(delegationID string) int {
 	m.mu.Lock()
-	j := m.current
+	j := m.runningOf(delegationID)
 	m.mu.Unlock()
-	if j == nil || j.req.DelegationID != delegationID || j.isFinished() {
+	if j == nil || j.isFinished() {
 		return 0
 	}
 	return j.number
@@ -534,7 +541,7 @@ func (m *Manager) Owned(sessionID string) bool {
 func (m *Manager) HandleSessionMessage(sessionID string, msg protocol.Message) {
 	m.mu.Lock()
 	j := m.owners[sessionID]
-	retained := m.retained != nil && m.retained.sessionID == sessionID
+	retained := m.retainedLane(sessionID) != ""
 	m.mu.Unlock()
 	switch {
 	case j != nil:
@@ -557,10 +564,7 @@ func (m *Manager) Snapshot(delegationID string) (Snapshot, error) {
 	}
 
 	m.mu.Lock()
-	j := m.current
-	if j != nil && j.req.DelegationID != delegationID {
-		j = nil
-	}
+	j := m.runningOf(delegationID)
 	var view liveView
 	if j != nil {
 		view = j.view()
@@ -655,11 +659,14 @@ func processEnded(msg protocol.Message) bool {
 	return msg.Type == protocol.MessageTypeStatus && msg.Meta["exit_code"] != nil
 }
 
+// work hands the queued rounds out: each lane runs its rounds one at a time,
+// in the order they came, and different lanes run side by side.
 func (m *Manager) work() {
 	defer m.wg.Done()
 	for {
 		m.mu.Lock()
-		if len(m.queue) == 0 {
+		j := m.next()
+		if j == nil {
 			m.mu.Unlock()
 			select {
 			case <-m.wake:
@@ -668,26 +675,90 @@ func (m *Manager) work() {
 			}
 			continue
 		}
-		j := m.queue[0]
-		m.queue = m.queue[1:]
-		m.current = j
+		m.running[j] = true
+		m.wg.Add(1)
 		m.mu.Unlock()
-		j.mu.Lock()
-		j.queued = false
-		if !j.finished {
-			j.seen.status = StatusRunning
-			j.seen.started = time.Now()
-		}
-		j.mu.Unlock()
-
-		m.run(j)
-
-		m.mu.Lock()
-		if m.current == j {
-			m.current = nil
-		}
-		m.mu.Unlock()
+		go m.runRound(j)
 	}
+}
+
+// next takes the first queued round whose lane is free out of the queue. A
+// round never passes an earlier one of its own lane. Called with m.mu held.
+func (m *Manager) next() *job {
+	busy := map[string]bool{}
+	for j := range m.running {
+		busy[j.lane] = true
+	}
+	for i, j := range m.queue {
+		if busy[j.lane] {
+			continue
+		}
+		m.queue = append(m.queue[:i:i], m.queue[i+1:]...)
+		return j
+	}
+	return nil
+}
+
+func (m *Manager) runRound(j *job) {
+	defer m.wg.Done()
+	j.mu.Lock()
+	j.queued = false
+	if !j.finished {
+		j.seen.status = StatusRunning
+		j.seen.started = time.Now()
+	}
+	j.mu.Unlock()
+
+	m.run(j)
+
+	m.mu.Lock()
+	delete(m.running, j)
+	m.mu.Unlock()
+	m.signal()
+}
+
+// runningOf returns the delegation's round under way, or nil. Called with
+// m.mu held.
+func (m *Manager) runningOf(delegationID string) *job {
+	for j := range m.running {
+		if j.req.DelegationID == delegationID {
+			return j
+		}
+	}
+	return nil
+}
+
+// runningRounds lists the rounds under way. Called with m.mu held.
+func (m *Manager) runningRounds() []*job {
+	out := make([]*job, 0, len(m.running))
+	for j := range m.running {
+		out = append(out, j)
+	}
+	return out
+}
+
+// waiting counts the queued rounds of a lane. Called with m.mu held.
+func (m *Manager) waiting(lane string) int {
+	n := 0
+	for _, j := range m.queue {
+		if j.lane == lane {
+			n++
+		}
+	}
+	return n
+}
+
+// laneOf names the lane a delegation's rounds run in: its project, so that two
+// delegations of one project never change it at the same time, or — on a
+// record made before projects — its source repository, then the delegation.
+func laneOf(d Delegation) string {
+	switch {
+	case d.Project != "":
+		return "project:" + d.Project
+	case d.SourceRepo != "":
+		return "repo:" + d.SourceRepo
+	}
+	return "delegation:" + d.ID
 }
 
 func (m *Manager) run(j *job) {
@@ -804,17 +875,18 @@ func (m *Manager) closeOwned(j *job) {
 	}
 }
 
-// claim settles who uses the retained implementer session. A round of the
-// implementer that continues the same delegation under the same configuration
-// may take it unless it asked for a fresh session; any other round — another
-// delegation, another role, --fresh — takes the slot away. The session found
-// there is returned as stale for the caller to close. After the call the slot
-// is empty: the round that took the session puts it back when it ends.
-func (m *Manager) claim(delegationID, key string, reuse bool) (sid, staleID string, base Usage) {
+// claim settles who uses the lane's retained implementer session. A round of
+// the implementer that continues the same delegation under the same
+// configuration may take it unless it asked for a fresh session; any other
+// round of the lane — another delegation, another role, --fresh — takes the
+// slot away. The session found there is returned as stale for the caller to
+// close. After the call the slot is empty: the round that took the session
+// puts it back when it ends.
+func (m *Manager) claim(lane, delegationID, key string, reuse bool) (sid, staleID string, base Usage) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	retained := m.retained
-	m.retained = nil
+	retained := m.retained[lane]
+	delete(m.retained, lane)
 	if retained == nil {
 		return "", "", Usage{}
 	}
@@ -824,26 +896,37 @@ func (m *Manager) claim(delegationID, key string, reuse bool) (sid, staleID stri
 	return "", retained.sessionID, Usage{}
 }
 
-// retain keeps an implementer session for the round after this one. It is the
-// only retained session on the machine.
-func (m *Manager) retain(delegationID, sessionID, key string, usage Usage) {
+// retain keeps an implementer session for the lane's round after this one. It
+// is the only retained session of the lane.
+func (m *Manager) retain(lane, delegationID, sessionID, key string, usage Usage) {
 	m.mu.Lock()
-	earlier := m.retained
-	m.retained = &retainedSession{delegationID: delegationID, sessionID: sessionID, key: key, usage: usage}
+	earlier := m.retained[lane]
+	m.retained[lane] = &retainedSession{delegationID: delegationID, sessionID: sessionID, key: key, usage: usage}
 	m.mu.Unlock()
 	if earlier != nil && earlier.sessionID != sessionID {
 		m.closeSession(earlier.sessionID)
 	}
 }
 
+// retainedLane names the lane that keeps the session, or "". Called with m.mu
+// held.
+func (m *Manager) retainedLane(sessionID string) string {
+	for lane, kept := range m.retained {
+		if kept.sessionID == sessionID {
+			return lane
+		}
+	}
+	return ""
+}
+
 func (m *Manager) dropRetained(sessionID string) {
 	m.mu.Lock()
-	mine := m.retained != nil && m.retained.sessionID == sessionID
-	if mine {
-		m.retained = nil
+	lane := m.retainedLane(sessionID)
+	if lane != "" {
+		delete(m.retained, lane)
 	}
 	m.mu.Unlock()
-	if mine {
+	if lane != "" {
 		m.closeSession(sessionID)
 	}
 }
@@ -999,6 +1082,9 @@ type job struct {
 	once   sync.Once
 	// wake tells the round's goroutine that a message or a change arrived.
 	wake chan struct{}
+
+	// lane is the lane the round runs in (laneOf).
+	lane string
 
 	mu       sync.Mutex
 	queued   bool
