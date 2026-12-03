@@ -615,14 +615,22 @@ func (r *runner) spec(id string) (session.DelegatedSessionSpec, error) {
 	terminalEnv := make([]string, 0, len(r.m.opt.ProcessEnv)+8)
 	terminalEnv = append(terminalEnv, r.m.opt.ProcessEnv...)
 	terminalEnv = append(terminalEnv, r.m.opt.Hooks.Env(r.hooks)...)
+	// With a local config source the engine reads the project's files, which
+	// may pin a model of their own; the role's model goes in as a layer that
+	// outranks them.
+	var overlay map[string]any
+	if ov, ok := r.eng.(engine.SessionOverlay); ok && r.source != "" {
+		overlay = ov.SessionSettings(r.row.Model)
+	}
 	return session.DelegatedSessionSpec{
-		DelegationID:   r.d.ID,
-		Role:           r.req.Role,
-		WorkDir:        r.d.Workspace,
-		CLIType:        r.eng.CLIType(),
-		SessionID:      id,
-		PermissionMode: r.mode,
-		EngineModeID:   r.eng.EngineModeID(r.mode),
+		StartupSettings: overlay,
+		DelegationID:    r.d.ID,
+		Role:            r.req.Role,
+		WorkDir:         r.d.Workspace,
+		CLIType:         r.eng.CLIType(),
+		SessionID:       id,
+		PermissionMode:  r.mode,
+		EngineModeID:    r.eng.EngineModeID(r.mode),
 		Env: r.eng.LaunchEnv(engine.LaunchInput{
 			Profile:   engineProfile(r.prof),
 			Model:     r.row.Model,

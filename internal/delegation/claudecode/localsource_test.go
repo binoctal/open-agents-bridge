@@ -146,3 +146,27 @@ func TestLaunchEnvOfALocalSourceLeavesTheProviderToTheSettings(t *testing.T) {
 		t.Errorf("env = %v, want the model pin and the private dir", got)
 	}
 }
+
+func TestSessionSettingsCarriesTheModelInEnvAndKey(t *testing.T) {
+	e := New()
+	if got := e.SessionSettings(""); got != nil {
+		t.Fatalf("no model, no overlay; got %v", got)
+	}
+	got := e.SessionSettings("glm-5.3")
+	if got["model"] != "glm-5.3" {
+		t.Fatalf("model key missing: %v", got)
+	}
+	env, _ := got["env"].(map[string]any)
+	for _, k := range modelPins {
+		if env[k] != "glm-5.3" {
+			t.Errorf("%s not pinned in overlay: %v", k, env)
+		}
+	}
+	for k := range env {
+		for _, c := range credentials {
+			if k == c {
+				t.Errorf("overlay must never carry a credential, has %s", k)
+			}
+		}
+	}
+}

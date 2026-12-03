@@ -186,6 +186,8 @@ type ACPAdapter struct {
 	// desiredModeID is the ACP mode id to apply with session/set_mode before the
 	// session is exposed (empty = engine does not use ACP modes).
 	desiredModeID string
+	// startupSettings is sent with session/new (see AdapterConfig).
+	startupSettings map[string]any
 	// rpcWaiters routes responses of bridge-initiated requests (set_mode) back
 	// to their callers, keyed by request id.
 	rpcWaiters map[string]chan rpcReply
@@ -337,6 +339,7 @@ func (a *ACPAdapter) Connect(config AdapterConfig) error {
 	// gating (handleTerminalCreate) reads it from the read-loop goroutine.
 	a.setPermMode(config.PermissionMode)
 	a.desiredModeID = config.ACPModeID
+	a.startupSettings = config.StartupSettings
 	a.delegated = config.Delegated
 	a.terminalEnv = config.TerminalEnv
 	if config.Delegated && a.sessionMark == "" {
@@ -714,14 +717,22 @@ func (a *ACPAdapter) initialize() error {
 		absWorkDir, _ = os.Getwd()
 	}
 
+	sessionParams := map[string]interface{}{
+		"cwd":        absWorkDir,
+		"mcpServers": []interface{}{},
+	}
+	if len(a.startupSettings) > 0 {
+		sessionParams["_meta"] = map[string]interface{}{
+			"claudeCode": map[string]interface{}{
+				"options": map[string]interface{}{"settings": a.startupSettings},
+			},
+		}
+	}
 	sessionReq := map[string]interface{}{
 		"jsonrpc": "2.0",
 		"id":      a.nextRequestID(),
 		"method":  "session/new",
-		"params": map[string]interface{}{
-			"cwd":        absWorkDir,
-			"mcpServers": []interface{}{},
-		},
+		"params":  sessionParams,
 	}
 
 	return a.sendJSONRPC(sessionReq)

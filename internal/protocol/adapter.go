@@ -62,4 +62,9 @@ type AdapterConfig struct {
 	// through the client stay inside the work directory, and a mode switch away
 	// from ACPModeID is reported as a failure.
 	Delegated bool
+	// StartupSettings, when set, is sent with session/new as the engine's
+	// startup settings layer (_meta.claudeCode.options.settings), which
+	// outranks the settings files the engine reads. It never carries a
+	// credential: it travels on the engine's command line.
+	StartupSettings map[string]any
 }

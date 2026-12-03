@@ -30,6 +30,10 @@ type DelegatedSessionSpec struct {
 	// TerminalEnv is the base environment of commands the engine runs through
 	// the terminal. Nil means the bridge process environment.
 	TerminalEnv []string
+	// StartupSettings is a settings layer given to the engine at session
+	// start (ACP session/new _meta), outranking its settings files. Nil
+	// sends nothing.
+	StartupSettings map[string]any
 }
 
 // delegatedSpec is the internal form carried through createSession.
@@ -39,6 +43,7 @@ type delegatedSpec struct {
 	engineModeID string
 	env          map[string]string
 	terminalEnv  []string
+	startup      map[string]any
 }
 
 // StartDelegatedSession creates a local-only session, parallel to
@@ -75,6 +80,7 @@ func (m *Manager) StartDelegatedSession(spec DelegatedSessionSpec) (*Session, er
 		engineModeID: spec.EngineModeID,
 		env:          spec.Env,
 		terminalEnv:  spec.TerminalEnv,
+		startup:      spec.StartupSettings,
 	})
 }
 
@@ -86,6 +92,7 @@ func applyDelegated(config *protocol.AdapterConfig, local *delegatedSpec) {
 	config.ACPModeID = local.engineModeID
 	config.TerminalEnv = local.terminalEnv
 	config.Delegated = true
+	config.StartupSettings = local.startup
 	if config.CustomEnv == nil {
 		config.CustomEnv = map[string]string{}
 	}

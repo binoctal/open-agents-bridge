@@ -200,4 +200,21 @@ func StripDecidingSettings(data []byte) ([]byte, error) {
 	return json.MarshalIndent(doc, "", "  ")
 }
 
+// SessionSettings is the startup settings layer that carries the role's model.
+// A project's own settings file may pin ANTHROPIC_MODEL in its env block, and
+// that block outranks the process environment and the private user-layer
+// file; only a layer passed at session start with the env block and the model
+// written together wins (measured 2026-12-03, CLI 2.1.332).
+func (e *Engine) SessionSettings(model string) map[string]any {
+	if model == "" {
+		return nil
+	}
+	env := make(map[string]any, len(modelPins))
+	for _, k := range modelPins {
+		env[k] = model
+	}
+	return map[string]any{"model": model, "env": env}
+}
+
 var _ engine.LocalSources = (*Engine)(nil)
+var _ engine.SessionOverlay = (*Engine)(nil)

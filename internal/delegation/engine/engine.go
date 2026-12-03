@@ -168,6 +168,15 @@ type LocalSources interface {
 	CopyLocalSettings(sourceRepo, workspace string, overwrite bool) (status, rel string, err error)
 }
 
+// SessionOverlay is optional: an engine implements it when a model set on a
+// role must beat a model the project's own config file pins. The returned
+// document is handed to the engine at session start as a settings layer that
+// outranks the files it reads; it never carries a credential.
+type SessionOverlay interface {
+	// SessionSettings returns the overlay for a model, nil when model is empty.
+	SessionSettings(model string) map[string]any
+}
+
 // SettingsGuard is optional: an engine implements it when files the engine
 // reads on its own can decide a permission in the place of the local policy.
 type SettingsGuard interface {
