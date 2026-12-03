@@ -341,3 +341,48 @@ func processGone(pid string) bool {
 	}
 	return exec.Command("sh", "-c", "kill -0 "+pid+" 2>/dev/null").Run() != nil
 }
+
+// ADR 0005 addendum: a sibling repository without an install command of its
+// own is installed with what its lock file names; the lock wins over the
+// manifest, and a repository that says nothing gets nothing.
+func TestDetectInstallCommandFollowsTheLockFile(t *testing.T) {
+	cases := []struct {
+		name  string
+		files []string
+		want  string
+	}{
+		{"pnpm lock beats package.json", []string{"package.json", "pnpm-lock.yaml"}, "pnpm install --frozen-lockfile"},
+		{"yarn", []string{"package.json", "yarn.lock"}, "yarn install"},
+		{"bun", []string{"bun.lockb"}, "bun install"},
+		{"npm lock", []string{"package-lock.json"}, "npm install"},
+		{"bare package.json", []string{"package.json"}, "npm install"},
+		{"go", []string{"go.mod", "go.sum"}, "go mod download"},
+		{"cargo", []string{"Cargo.toml"}, "cargo fetch"},
+		{"uv", []string{"pyproject.toml", "uv.lock"}, "uv sync"},
+		{"poetry", []string{"pyproject.toml", "poetry.lock"}, "poetry install"},
+		{"bundler", []string{"Gemfile", "Gemfile.lock"}, "bundle install"},
+		{"requirements.txt alone is left alone", []string{"requirements.txt"}, ""},
+		{"nothing", nil, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, f := range c.files {
+				if err := os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := DetectInstallCommand(dir); got != c.want {
+				t.Errorf("DetectInstallCommand = %q, want %q", got, c.want)
+			}
+		})
+	}
+	// A directory that only has the name of a marker is not one.
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "package.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := DetectInstallCommand(dir); got != "" {
+		t.Errorf("a directory named package.json gave %q", got)
+	}
+}

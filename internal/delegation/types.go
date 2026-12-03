@@ -163,6 +163,10 @@ type Config struct {
 	Project string `json:"project,omitempty"`
 	// Repos are the sibling repositories added to the project by hand.
 	Repos []string `json:"repos,omitempty"`
+	// RepoInstallCommands are the install commands set for some of Repos, by
+	// the path in Repos; a sibling without one gets the command its lock file
+	// names (ADR 0005).
+	RepoInstallCommands map[string]string `json:"repoInstallCommands,omitempty"`
 }
 
 // Statuses of a round.

@@ -41,6 +41,9 @@ type RepoTree struct {
 	BaseCommit string `json:"baseCommit"`
 	RepoKey    string `json:"repoKey"`
 	SourceRepo string `json:"sourceRepo"`
+	// Added is a sibling's path as it was added on the delegation page: the
+	// key of its install command there. Empty for the others.
+	Added string `json:"added,omitempty"`
 }
 
 // Tree is the repository as a single-repository Tree.
@@ -92,6 +95,7 @@ type planned struct {
 	base   string // commit the worktree starts from
 	rel    string // place relative to the main worktree
 	depth  int    // nesting of a submodule, for the merge order
+	added  string // a sibling's path as added on the delegation page
 }
 
 // CreateProject makes the worktrees of a project delegation. Every worktree
@@ -175,7 +179,7 @@ func CreateProject(spec ProjectSpec) (*Project, error) {
 			p.Skipped = append(p.Skipped, fmt.Sprintf("兄弟仓库「%s」还没有提交，没有开工作树", root))
 			continue
 		}
-		siblings = append(siblings, planned{kind: KindSibling, name: name, source: root, base: base})
+		siblings = append(siblings, planned{kind: KindSibling, name: name, source: root, base: base, added: s})
 	}
 
 	// The layout: alone, the main worktree is where a single repository's
@@ -283,7 +287,7 @@ func CreateProject(spec ProjectSpec) (*Project, error) {
 
 func (s planned) tree(path, branch string) RepoTree {
 	return RepoTree{Kind: s.kind, Name: s.name, Rel: s.rel, Path: path, Branch: branch, BaseCommit: s.base,
-		RepoKey: repoKey(s.source), SourceRepo: s.source}
+		RepoKey: repoKey(s.source), SourceRepo: s.source, Added: s.added}
 }
 
 // submodulesOf lists the initialized submodules of a source checkout at a

@@ -153,3 +153,56 @@ func relTo(t *testing.T, base, target string) string {
 	}
 	return rel
 }
+
+// ADR 0005 addendum: every sibling gets its dependencies installed — with the
+// command set for it, else the one its lock file names; one that names none is
+// a notice, and a command that fails stops init and names the repository.
+func TestEntryInitInstallsTheSiblingRepositories(t *testing.T) {
+	er := newEntryRig(t)
+	r := er.rig
+	r.installCommand("true")
+	configured, bare := r.newRepo(), r.newRepo()
+	cfg := r.copyConfig()
+	cfg.Repos = []string{configured, bare}
+	cfg.RepoInstallCommands = map[string]string{configured: "echo ok > .installed"}
+	r.setConfig(cfg)
+
+	c := dialEntry(t, er.entry)
+	_, res, _ := readInit(t, c, initRequest("req-1", r.repo, "sibs", ""))
+	if res.Status != "ok" || len(res.Repos) != 2 {
+		t.Fatalf("init = %+v", res)
+	}
+	var withCommand workspace.RepoTree
+	for _, repo := range res.Repos {
+		if resolved(t, repo.SourceRepo) == resolved(t, configured) {
+			withCommand = repo
+		}
+	}
+	if len(res.RepoInstalls) != 1 || res.RepoInstalls[0].Repo != withCommand.Rel ||
+		res.RepoInstalls[0].Command != "echo ok > .installed" || res.RepoInstalls[0].Status != "ok" {
+		t.Fatalf("repo installs %+v", res.RepoInstalls)
+	}
+	if _, err := os.Stat(filepath.Join(withCommand.Path, ".installed")); err != nil {
+		t.Fatalf("the sibling's command did not run in its worktree: %v", err)
+	}
+	if !strings.Contains(strings.Join(res.Notices, "\n"), "没认出装依赖命令") {
+		t.Fatalf("no notice for the sibling without a lock file: %v", res.Notices)
+	}
+
+	// A failing sibling command stops init; --id runs it again.
+	cfg.RepoInstallCommands = map[string]string{configured: "exit 3"}
+	r.setConfig(cfg)
+	c = dialEntry(t, er.entry)
+	_, res, _ = readInit(t, c, initRequest("req-2", r.repo, "sibs-fail", ""))
+	if res.Status != StatusFailed || !strings.Contains(res.Reason, "兄弟仓库") ||
+		len(res.RepoInstalls) != 1 || res.RepoInstalls[0].Status != StatusFailed || res.Skill != "" {
+		t.Fatalf("init with a failing sibling = %+v", res)
+	}
+	cfg.RepoInstallCommands = map[string]string{configured: "true"}
+	r.setConfig(cfg)
+	c = dialEntry(t, er.entry)
+	_, res, _ = readInit(t, c, initRequest("req-3", "", "", res.DelegationID))
+	if res.Status != "ok" || len(res.RepoInstalls) != 1 || res.RepoInstalls[0].Status != "ok" {
+		t.Fatalf("init --id = %+v", res)
+	}
+}

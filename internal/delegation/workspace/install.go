@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -54,6 +55,36 @@ func InstallDeps(ctx context.Context, tree *Tree, installCommand string) (string
 
 	output, _, err := runShell(ctx, tree.Path, installCommand, installLabel, installTimeout, os.Environ(), maxInstallTail)
 	return output, err
+}
+
+// detectedInstalls is how a repository without an install command of its own
+// gets its dependencies, by the first marker file found at its top: lock
+// files before manifests, so the package manager the repository chose wins.
+// A Python repository without a lock is left alone: pip would install into
+// whatever environment the bridge runs in.
+var detectedInstalls = []struct{ marker, command string }{
+	{"pnpm-lock.yaml", "pnpm install --frozen-lockfile"},
+	{"yarn.lock", "yarn install"},
+	{"bun.lock", "bun install"},
+	{"bun.lockb", "bun install"},
+	{"package-lock.json", "npm install"},
+	{"package.json", "npm install"},
+	{"go.mod", "go mod download"},
+	{"Cargo.toml", "cargo fetch"},
+	{"uv.lock", "uv sync"},
+	{"poetry.lock", "poetry install"},
+	{"Gemfile.lock", "bundle install"},
+}
+
+// DetectInstallCommand names the install command for the repository at dir
+// from its marker files; "" when nothing there says how.
+func DetectInstallCommand(dir string) string {
+	for _, d := range detectedInstalls {
+		if info, err := os.Stat(filepath.Join(dir, d.marker)); err == nil && !info.IsDir() {
+			return d.command
+		}
+	}
+	return ""
 }
 
 // runShell runs one configured command line through sh in dir, bounded by

@@ -2,8 +2,10 @@ package delegation
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/binoctal/open-agents-bridge/internal/delegation/engine"
 	"github.com/binoctal/open-agents-bridge/internal/delegation/policy"
@@ -27,6 +29,9 @@ type InitResult struct {
 	// implementer; empty when the delegation has none.
 	VerifyCommand string       `json:"verifyCommand,omitempty"`
 	Install       *InitInstall `json:"install,omitempty"`
+	// RepoInstalls say how installing went in each sibling repository, in
+	// the order of Repos; a submodule is installed with its parent.
+	RepoInstalls []InitInstall `json:"repoInstalls,omitempty"`
 	// Skill is "ok" once the skill is in the workspace.
 	Skill string `json:"skill,omitempty"`
 	// LocalSettings says what became of the source repository's local
@@ -46,6 +51,9 @@ type InitResult struct {
 // InitInstall says how installing the dependencies went. Output is the end of
 // what the command printed, and only when it failed.
 type InitInstall struct {
+	// Repo is the sibling repository it ran in, by its Rel; empty for the
+	// main worktree.
+	Repo    string `json:"repo,omitempty"`
 	Command string `json:"command"`
 	Status  string `json:"status"`
 	Output  string `json:"output,omitempty"`
@@ -172,6 +180,10 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 		fail("工作区已建、依赖未装好：" + err.Error())
 		return
 	}
+	if reason := e.installSiblings(ctx, cfg, repos, &res); reason != "" {
+		fail(reason)
+		return
+	}
 	res.Skill = "ok"
 	if err := workspace.InstallSkill(tree.Path, e.skillDir(cfg, tree.Path)); err != nil {
 		res.Skill = StatusFailed
@@ -209,6 +221,42 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 	res.Next = "先 cd " + tree.Path + "，在里面启动主会话（指挥者），再运行 open-agents-bridge delegate start --id " +
 		res.DelegationID + " --message - 发第一轮"
 	_ = out.result(res)
+}
+
+// installSiblings installs the dependencies of every sibling repository of
+// the delegation: with the command set for it on the delegation page, or the
+// one its lock file names. A sibling that names none is reported in a notice
+// and left alone; a command that fails stops init the way the main one does.
+// It says why init stops, "" when it goes on.
+func (e *Entry) installSiblings(ctx context.Context, cfg *Config, repos []workspace.RepoTree, res *InitResult) string {
+	for _, r := range repos {
+		if r.Kind != workspace.KindSibling {
+			continue
+		}
+		command, configured := strings.TrimSpace(cfg.RepoInstallCommands[r.Added]), true
+		if command == "" {
+			command, configured = workspace.DetectInstallCommand(r.Path), false
+		}
+		if command == "" {
+			res.Notices = append(res.Notices, "兄弟仓库 "+r.Rel+" 没认出装依赖命令（没有锁文件），没装；需要的话在委托页给它填一条")
+			continue
+		}
+		if configured && utf8.RuneCountInString(command) > MaxInstallCommand {
+			return fmt.Sprintf("兄弟仓库 %s 的装依赖命令不能超过 %d 字符", r.Rel, MaxInstallCommand)
+		}
+		install := InitInstall{Repo: r.Rel, Command: command, Status: "ok"}
+		tree := r.Tree()
+		output, err := workspace.InstallDeps(ctx, &tree, command)
+		if err != nil {
+			install.Status, install.Output = StatusFailed, output
+		}
+		res.RepoInstalls = append(res.RepoInstalls, install)
+		if err != nil {
+			return "工作区已建、兄弟仓库 " + r.Rel + " 的依赖未装好：" + err.Error() +
+				"（可在委托页给这个仓库改装依赖命令，填 true 跳过）"
+		}
+	}
+	return ""
 }
 
 // copyLocalSettings copies the source repository's local settings into the

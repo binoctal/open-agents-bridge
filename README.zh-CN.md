@@ -83,7 +83,7 @@ open-agents-bridge service uninstall # 卸载服务
 
 | 命令 | 作用 |
 |------|------|
-| `delegate init [--repo <path>] [--name <name>] [--id <id>] [--verify-cmd <cmd> \| --no-verify-cmd] [--only <names>]` | 建委托工作区——一个 worktree，在自己的分支 `delegate/<name>-<timestamp>` 上，在里面跑保存的安装命令、装上主会话的 skill——先打印 `delegation_id=<id>`。新委托必须给 `--verify-cmd`：执行者每轮完成后 bridge 在工作区里跑它，退出码和输出尾部以 `verify` 字段附在结果里（验证失败不改变这一轮的状态）；确实没有时用 `--no-verify-cmd`。带 `--id` 时不新建：在该工作区里再跑一次安装命令和 skill，带验证参数时同时替换保存的验证命令。项目包含仓库本身、全部子模块和在委托页加入的兄弟仓库：每个各开一个工作树、在同名分支上、布局与原项目一致（结果里的 `root` 与 `repos`）；`--only <名字,...>` 只开其中几个。 |
+| `delegate init [--repo <path>] [--name <name>] [--id <id>] [--verify-cmd <cmd> \| --no-verify-cmd] [--only <names>]` | 建委托工作区——一个 worktree，在自己的分支 `delegate/<name>-<timestamp>` 上，在里面跑保存的安装命令、装上主会话的 skill——先打印 `delegation_id=<id>`。新委托必须给 `--verify-cmd`：执行者每轮完成后 bridge 在工作区里跑它，退出码和输出尾部以 `verify` 字段附在结果里（验证失败不改变这一轮的状态）；确实没有时用 `--no-verify-cmd`。带 `--id` 时不新建：在该工作区里再跑一次安装命令和 skill，带验证参数时同时替换保存的验证命令。项目包含仓库本身、全部子模块和在委托页加入的兄弟仓库：每个各开一个工作树、在同名分支上、布局与原项目一致（结果里的 `root` 与 `repos`）；`--only <名字,...>` 只开其中几个。每个兄弟仓库也装依赖：用委托页给它单独填的命令，没填就按它的锁文件识别（结果里的 `repoInstalls`；没有锁文件的只在 notices 里说明）。 |
 | `delegate start --id <id> --message <file>` | 开始第一轮：任务交给执行者。 |
 | `delegate send --id <id> --role <role> --message <file>` | 给 `implementer`（执行者）、`reviewer`（评审者）或 `acceptor`（验收者）一个任务。`--fresh` 从新的执行者会话开始，不接着上一个。`--explore`（仅执行者，`start` 也可用）是调研轮：执行者只读代码、交回报告，用单独的会话；工作区有改动则这一轮判失败。 |
 | `delegate status [--id <id>]` | 查看一个委托；不带 `--id` 时查看这台电脑现在能不能开始委托。 |
