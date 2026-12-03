@@ -458,7 +458,6 @@ func TestEntryRequestProblem(t *testing.T) {
 		{"init with an id and a repo", func(r *EntryRequest) { r.Command, r.Repo = CmdInit, "/repo" }, ErrCodeBadRequest, "带 --id 重跑时不接 --repo 和 --name"},
 		{"init with a relative repo", func(r *EntryRequest) { r.Command, r.DelegationID, r.Repo = CmdInit, "", "../repo" }, ErrCodeBadRequest, "--repo 必须是绝对路径"},
 		{"init with a relative cwd", func(r *EntryRequest) { r.Command, r.DelegationID, r.Cwd = CmdInit, "", "." }, ErrCodeBadRequest, "cwd 必须是绝对路径"},
-		{"init without a verify command", func(r *EntryRequest) { r.Command, r.DelegationID, r.Cwd = CmdInit, "", "/work/repo" }, ErrCodeBadRequest, "新委托必须给验证命令"},
 		{"init with both verify flags", func(r *EntryRequest) {
 			r.Command, r.DelegationID, r.Cwd, r.VerifyCommand, r.NoVerify = CmdInit, "", "/work/repo", "make test", true
 		}, ErrCodeBadRequest, "不能同时给"},

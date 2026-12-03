@@ -1,6 +1,7 @@
 package delegation
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -382,6 +383,46 @@ func TestEntryInitSaysWhatWouldStopARound(t *testing.T) {
 		}
 	}
 	assertNoSecret(t, raw)
+}
+
+// ADR 0005 amendment (2026-12-03): a new delegation without a verify flag
+// takes the command the repository names, and runs none when it names none.
+func TestEntryInitDetectsTheVerifyCommand(t *testing.T) {
+	er := newEntryRig(t)
+	er.installCommand("mkdir -p node_modules")
+
+	plain := initRequest("req-1", er.repo, "plain", "")
+	plain.NoVerify = false
+	_, res, _ := readInit(t, dialEntry(t, er.entry), plain)
+	if res.Status != "ok" || res.VerifyCommand != "" {
+		t.Fatalf("init of a repository naming no test = %+v; want ok without a verify command", res)
+	}
+	if !strings.Contains(strings.Join(res.Notices, "\n"), "认不出测试命令") {
+		t.Errorf("notices %q do not say no verify command was found", res.Notices)
+	}
+	if d, err := er.store.Load(res.DelegationID); err != nil || d.VerifyCommand != "" || d.NoVerify {
+		t.Fatalf("record = %+v, %v", d, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(er.repo, "go.mod"), []byte("module example.com/x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gomod := initRequest("req-2", er.repo, "gomod", "")
+	gomod.NoVerify = false
+	_, res, _ = readInit(t, dialEntry(t, er.entry), gomod)
+	if res.Status != "ok" || res.VerifyCommand != "go test ./..." {
+		t.Fatalf("init of a Go repository = %+v; want go test ./...", res)
+	}
+	if d, err := er.store.Load(res.DelegationID); err != nil || d.VerifyCommand != "go test ./..." {
+		t.Fatalf("record = %+v, %v; want the detected command saved", d, err)
+	}
+
+	// --no-verify-cmd still means none, whatever the repository says.
+	off := initRequest("req-3", er.repo, "off", "")
+	_, res, _ = readInit(t, dialEntry(t, er.entry), off)
+	if res.Status != "ok" || res.VerifyCommand != "" {
+		t.Fatalf("init --no-verify-cmd = %+v", res)
+	}
 }
 
 // ADR 0005「验证命令必填」: init saves the verify command on the delegation and

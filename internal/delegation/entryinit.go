@@ -137,6 +137,19 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 			fail(reason)
 			return
 		}
+		// None given and none refused: the repository says how it is tested
+		// (ADR 0005 amendment, 2026-12-03). What is detected obeys the same
+		// command rules; one they refuse is dropped, not an error.
+		if command == "" && !req.NoVerify {
+			if detected := workspace.DetectVerifyCommand(repo); detected == "" {
+				res.Notices = append(res.Notices, "没给验证命令，仓库里也认不出测试命令：每轮之后不跑验证")
+			} else if reason := verifyRefusal(detected, repo); reason != "" {
+				res.Notices = append(res.Notices, "没给验证命令；按仓库认出的 "+detected+" 不能用，每轮之后不跑验证："+reason)
+			} else {
+				command = detected
+				res.Notices = append(res.Notices, "没给验证命令，按仓库认出："+detected+"（要换用 init --id <编号> --verify-cmd）")
+			}
+		}
 		// The project is the repository, its submodules and the siblings
 		// added on the delegation page; --only keeps some of them.
 		made, err := workspace.CreateProject(workspace.ProjectSpec{ConfigDir: e.opt.ConfigDir, Repo: repo, Name: req.Name,

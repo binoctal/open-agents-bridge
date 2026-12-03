@@ -134,9 +134,12 @@ Examples:
 what the saved install command asks for and with the skill of the main
 session. The id of the delegation is printed first, the result last.
 
-A new delegation needs --verify-cmd, the command the bridge runs in the
-workspace after every round of the implementer (its exit code and the tail
-of its output go into the result), or --no-verify-cmd to have none.
+--verify-cmd is the command the bridge runs in the workspace after every
+round of the implementer (its exit code and the tail of its output go into
+the result). Without it a new delegation detects one from the repository
+(go.mod: go test ./..., Cargo.toml: cargo test, package.json with a test
+script: its package manager's test), and runs none when nothing is found;
+--no-verify-cmd runs none at all.
 
 With --id there is nothing to make: the install command and the skill are
 run again in the workspace of that delegation, and --verify-cmd or
@@ -309,8 +312,6 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 		switch {
 		case f.verifyCmd != "" && f.noVerifyCmd:
 			return f.usage(cmd, "--verify-cmd and --no-verify-cmd do not go together")
-		case f.id == "" && strings.TrimSpace(f.verifyCmd) == "" && !f.noVerifyCmd:
-			return f.usage(cmd, "--verify-cmd is required: the command the bridge runs after every round, or --no-verify-cmd to have none")
 		}
 	case delegation.CmdMerge:
 		switch {

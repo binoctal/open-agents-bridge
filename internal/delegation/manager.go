@@ -63,8 +63,6 @@ var (
 	ErrFreshRole = errors.New("只有执行者可以带 --fresh：评审者和验收者每一轮都用新会话")
 	// ErrExploreRole: an explore round is a mode of the implementer.
 	ErrExploreRole = errors.New("只有执行者可以带 --explore：调研轮是执行者只读代码、交回报告的一种运行方式")
-	// ErrVerifyRequired: a new delegation names its verify command (ADR 0005).
-	ErrVerifyRequired = errors.New("新委托必须给验证命令：--verify-cmd \"<每轮之后在工作区跑的命令>\"，确实没有时用 --no-verify-cmd 显式跳过")
 	// ErrVerifyBoth: the two say opposite things.
 	ErrVerifyBoth = errors.New("--verify-cmd 和 --no-verify-cmd 不能同时给")
 	// ErrVerifyMultiLine: the verify command is one line.

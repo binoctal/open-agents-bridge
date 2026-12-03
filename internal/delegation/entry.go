@@ -192,8 +192,6 @@ func (r EntryRequest) problem() (code, message string) {
 			return ErrCodeBadRequest, ErrVerifyBoth.Error()
 		case strings.ContainsAny(r.VerifyCommand, "\r\n"):
 			return ErrCodeBadRequest, ErrVerifyMultiLine.Error()
-		case r.DelegationID == "" && strings.TrimSpace(r.VerifyCommand) == "" && !r.NoVerify:
-			return ErrCodeBadRequest, ErrVerifyRequired.Error()
 		}
 	case CmdOpen:
 		if r.DelegationID != "" && !ValidID(r.DelegationID) {

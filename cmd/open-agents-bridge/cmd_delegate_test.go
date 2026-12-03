@@ -801,15 +801,14 @@ func daemons(t *testing.T) int {
 	return count
 }
 
-// A new delegation names its verify command, or says it has none (ADR 0005);
-// the command line says so before anything is sent.
-func TestDelegateInitWantsAVerifyCommand(t *testing.T) {
+// The two verify flags say opposite things; the command line refuses them
+// together before anything is sent. Neither is needed (ADR 0005 amendment).
+func TestDelegateInitVerifyFlags(t *testing.T) {
 	cases := []struct {
 		name string
 		args []string
 		want string
 	}{
-		{"neither", nil, "--verify-cmd is required"},
 		{"both", []string{"--verify-cmd", "make test", "--no-verify-cmd"}, "do not go together"},
 	}
 	for _, tc := range cases {
@@ -824,10 +823,13 @@ func TestDelegateInitWantsAVerifyCommand(t *testing.T) {
 			}
 		})
 	}
-	// With --id the delegation exists: no verify flag is needed.
-	c := newCLI(t)
-	listenFakeBridge(t, c, answering)
-	if code := c.run(t, "delegate", "init", "-d", testMachineName, "--id", testDelegation); code != delegation.ExitOK {
-		t.Fatalf("init --id: exit code %d, output:\n%s%s", code, c.out.String(), c.errs.String())
+	// With --id the delegation exists, and a new one detects its command:
+	// no verify flag is needed either way.
+	for _, args := range [][]string{{"--id", testDelegation}, {"--name", "web"}} {
+		c := newCLI(t)
+		listenFakeBridge(t, c, answering)
+		if code := c.run(t, append([]string{"delegate", "init", "-d", testMachineName}, args...)...); code != delegation.ExitOK {
+			t.Fatalf("init %v: exit code %d, output:\n%s%s", args, code, c.out.String(), c.errs.String())
+		}
 	}
 }
