@@ -102,10 +102,13 @@ type Call struct {
 	Only string
 	// CommitMessage is merge's --commit-message.
 	CommitMessage string
-	Run           int
-	Follow        bool
-	Repo          string
-	Name          string
+	// Force is archive's --force; Confirm is prune's --yes.
+	Force   bool
+	Confirm bool
+	Run     int
+	Follow  bool
+	Repo    string
+	Name    string
 	// Machine is what -d named, "" when nothing did.
 	Machine string
 	// Args are the words after -- of `delegate open`.
@@ -163,6 +166,8 @@ func (c *Client) Run(call Call) error {
 		Refresh:       call.Refresh,
 		Only:          call.Only,
 		CommitMessage: call.CommitMessage,
+		Force:         call.Force,
+		Confirm:       call.Confirm,
 	}
 	// The platform the command's environment points at is the one the main
 	// session inherited: the bridge cannot see it, the command tells it.

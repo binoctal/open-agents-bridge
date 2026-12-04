@@ -6,6 +6,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/binoctal/open-agents-bridge/internal/delegation/engine"
 	"github.com/binoctal/open-agents-bridge/internal/delegation/skill"
@@ -95,6 +96,9 @@ type ReadinessDelegation struct {
 	// round that runs now, 0 when none does.
 	Rounds  int `json:"rounds"`
 	Running int `json:"running"`
+	// ArchivedAt is when the delegation was archived (ADR 0006); nil while
+	// it is not.
+	ArchivedAt *time.Time `json:"archivedAt,omitempty"`
 }
 
 // readiness is the check before anything is started: it reads the config, the
@@ -258,8 +262,9 @@ func (e *Entry) readiness(ctx context.Context, req EntryRequest) Readiness {
 		runs, _ := e.opt.Records.Runs(d.ID)
 		res.Delegations = append(res.Delegations, ReadinessDelegation{
 			DelegationID: d.ID, Name: d.Name, Workspace: d.Workspace, Branch: d.Branch,
-			Rounds:  len(runs),
-			Running: e.opt.Rounds.Running(d.ID),
+			Rounds:     len(runs),
+			Running:    e.opt.Rounds.Running(d.ID),
+			ArchivedAt: d.ArchivedAt,
 		})
 	}
 

@@ -55,6 +55,9 @@ type RemoteArgs struct {
 	Only          string `json:"only,omitempty"`
 	// Note is unlock's: what the person decided, kept with the unlock.
 	Note string `json:"note,omitempty"`
+	// Force is archive's and Confirm prune's, as on the command line.
+	Force   bool `json:"force,omitempty"`
+	Confirm bool `json:"confirm,omitempty"`
 }
 
 // RemoteReply is the JSON body of a delegation:command_result message. ok is
@@ -107,6 +110,16 @@ func (c RemoteCommand) problem() (code, message string) {
 		case c.Source.Origin != UnlockOriginUser || c.Source.SessionID != "" || c.Source.GrantID != "":
 			return ErrCodeBadRequest, ErrUnlockOrigin.Error()
 		case !ValidID(c.DelegationID):
+			return ErrCodeBadRequest, ErrBadID.Error()
+		}
+		return "", ""
+	case CmdArchive, CmdPrune:
+		// Archiving removes worktrees: only a person on the web does it
+		// online, never a steering session (ADR 0006).
+		switch {
+		case c.Source.Origin != UnlockOriginUser || c.Source.SessionID != "" || c.Source.GrantID != "":
+			return ErrCodeBadRequest, ErrArchiveOrigin.Error()
+		case c.Command == CmdArchive && !ValidID(c.DelegationID):
 			return ErrCodeBadRequest, ErrBadID.Error()
 		}
 		return "", ""
@@ -181,8 +194,11 @@ func (e *Entry) ServeRemote(ctx context.Context, payload []byte) RemoteReply {
 		e.opt.Logf("线上委托命令被拒：%s（%s）", message, code)
 		return RemoteReply{CorrelationID: cmd.CorrelationID, OK: false, Refusal: code + ": " + message}
 	}
-	if cmd.Command == CmdUnlock {
+	switch cmd.Command {
+	case CmdUnlock:
 		return e.remoteUnlock(cmd)
+	case CmdArchive, CmdPrune:
+		return e.remoteArchive(ctx, cmd)
 	}
 	src := &Source{Kind: SourceKindCloudSession, SessionID: cmd.Source.SessionID, GrantID: cmd.Source.GrantID}
 
@@ -444,5 +460,29 @@ func (e *Entry) remoteUnlock(cmd RemoteCommand) RemoteReply {
 	}
 	reply.Data = data
 	e.opt.Logf("委托 %s 收到网页解锁请求（%s）", cmd.DelegationID, res.Status)
+	return reply
+}
+
+// ErrArchiveOrigin: online, only a person on the web archives a delegation.
+var ErrArchiveOrigin = errors.New("线上只有用户在网页上可以归档或清理委托")
+
+// remoteArchive archives one delegation, or prunes, for a person on the web.
+// The answer is the result the local command prints.
+func (e *Entry) remoteArchive(ctx context.Context, cmd RemoteCommand) RemoteReply {
+	reply := RemoteReply{CorrelationID: cmd.CorrelationID, OK: true}
+	req := EntryRequest{V: EntryVersion, RequestID: cmd.CorrelationID, Command: cmd.Command,
+		DelegationID: cmd.DelegationID, Force: cmd.Args.Force, Confirm: cmd.Args.Confirm}
+	out := &captureWriter{}
+	if cmd.Command == CmdArchive {
+		e.archive(ctx, req, out)
+	} else {
+		e.prune(ctx, req, out)
+	}
+	if out.failed != "" || out.resultJSON == nil {
+		reply.OK, reply.Refusal = false, ErrCodeInternal+": 没有得到结果 "+out.failed
+		return reply
+	}
+	reply.Data = out.resultJSON
+	e.opt.Logf("委托%s：网页请求 %s（force=%v confirm=%v）", cmd.DelegationID, cmd.Command, cmd.Args.Force, cmd.Args.Confirm)
 	return reply
 }

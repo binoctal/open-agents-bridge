@@ -424,6 +424,9 @@ func (m *Manager) Submit(req Request) (*Ticket, error) {
 	if err != nil {
 		return nil, err
 	}
+	if d.ArchivedAt != nil {
+		return nil, ErrArchived
+	}
 	run, err := m.opt.Store.FindRequest(req.DelegationID, req.RequestID)
 	switch {
 	case err == nil:

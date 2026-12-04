@@ -304,6 +304,10 @@ type Delegation struct {
 	// Unlocks are the releases of the rework gate, oldest first; only a
 	// person on the web makes one (gate.go).
 	Unlocks []Unlock `json:"unlocks,omitempty"`
+	// ArchivedAt is when the delegation was archived (ADR 0006): its
+	// worktrees are gone, its branches and records stay, and it takes no
+	// more rounds.
+	ArchivedAt *time.Time `json:"archivedAt,omitempty"`
 }
 
 // PinnedCard is the settings part of the config a delegation keeps from init.

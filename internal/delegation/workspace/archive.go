@@ -1,0 +1,90 @@
+package workspace
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"strings"
+)
+
+// RepoState is what archiving needs to know of one repository of a
+// delegation (ADR 0006): whether its worktree still holds work that was not
+// committed, and whether its delegation branch is anywhere besides itself.
+type RepoState struct {
+	Kind string `json:"kind"`
+	Rel  string `json:"rel"`
+	// Present is false when the worktree directory is gone already.
+	Present bool `json:"present"`
+	// Dirty lists what is not committed in the worktree.
+	Dirty []string `json:"dirty,omitempty"`
+	// Changed tells whether the branch moved past its base commit.
+	Changed bool `json:"changed"`
+	// Merged tells whether another branch of the source repository, local
+	// or remote-tracking, contains the branch's last commit. It is true when
+	// the branch never moved.
+	Merged bool `json:"merged"`
+}
+
+// Safe tells whether the worktree can go without losing work.
+func (s RepoState) Safe() bool { return len(s.Dirty) == 0 && s.Merged }
+
+// StateOf reads the state of one repository of a delegation.
+func StateOf(ctx context.Context, r RepoTree) (RepoState, error) {
+	st := RepoState{Kind: r.Kind, Rel: r.Rel}
+	if info, err := os.Stat(r.Path); err == nil && info.IsDir() {
+		st.Present = true
+		dirty, err := ChangedFiles(r.Path)
+		if err != nil {
+			return st, err
+		}
+		st.Dirty = dirty
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return st, fmt.Errorf("看不了工作区「%s」：%w", r.Path, err)
+	}
+	tip, err := gitOutputCtx(ctx, r.SourceRepo, "rev-parse", "--verify", "--quiet", "refs/heads/"+r.Branch+"^{commit}")
+	if err != nil || tip == "" {
+		// No branch: nothing was ever committed on it that could be lost.
+		st.Merged = true
+		return st, nil
+	}
+	if tip == r.BaseCommit {
+		st.Merged = true
+		return st, nil
+	}
+	st.Changed = true
+	holders, err := gitOutputCtx(ctx, r.SourceRepo, "for-each-ref", "--contains", tip, "--format=%(refname)", "refs/heads", "refs/remotes")
+	if err != nil {
+		return st, err
+	}
+	for _, ref := range strings.Split(holders, "\n") {
+		ref = strings.TrimSpace(ref)
+		if ref != "" && ref != "refs/heads/"+r.Branch {
+			st.Merged = true
+			break
+		}
+	}
+	return st, nil
+}
+
+// RemoveWorktree takes a worktree away from its source repository and from
+// the disk. The branch stays. It is called only after StateOf found nothing
+// to lose, or after the person said to go ahead anyway, so it forces: a
+// worktree that holds the worktrees of submodules is otherwise refused. A
+// worktree whose directory is gone already is only unregistered.
+func RemoveWorktree(ctx context.Context, r RepoTree) error {
+	if _, err := os.Stat(r.Path); errors.Is(err, fs.ErrNotExist) {
+		_, err := gitOutputCtx(ctx, r.SourceRepo, "worktree", "prune")
+		return err
+	}
+	registered, err := isRegistered(r.SourceRepo, r.Path)
+	if err != nil {
+		return err
+	}
+	if !registered {
+		return fmt.Errorf("「%s」不是「%s」的工作树，没有删它", r.Path, r.SourceRepo)
+	}
+	_, err = gitOutputCtx(ctx, r.SourceRepo, "worktree", "remove", "--force", r.Path)
+	return err
+}

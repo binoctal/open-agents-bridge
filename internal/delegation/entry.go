@@ -48,10 +48,15 @@ const (
 	// CmdUnlock releases the rework gate; it comes in online only, from a
 	// person on the web (remote.go), and is not one of EntryCommands.
 	CmdUnlock = "unlock"
+	// CmdArchive removes the worktrees of a delegation and keeps its
+	// branches and records; CmdPrune archives every delegation that can go
+	// without losing work (ADR 0006).
+	CmdArchive = "archive"
+	CmdPrune   = "prune"
 )
 
 // EntryCommands lists the commands in the order the help shows them.
-var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdStatus, CmdLog, CmdCancel, CmdOpen, CmdMerge}
+var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdStatus, CmdLog, CmdCancel, CmdOpen, CmdMerge, CmdArchive, CmdPrune}
 
 // Codes of an error reply. UNSUPPORTED means the command and the bridge do
 // not speak the same protocol.
@@ -126,6 +131,10 @@ type EntryRequest struct {
 	Only string `json:"only,omitempty"`
 	// CommitMessage is the commit message of merge.
 	CommitMessage string `json:"commitMessage,omitempty"`
+	// Force makes archive remove worktrees that still hold work; Confirm
+	// makes prune archive, where without it prune only lists (ADR 0006).
+	Force   bool `json:"force,omitempty"`
+	Confirm bool `json:"confirm,omitempty"`
 	// Tool and ToolInput are the hooked tool call of pretool (pretool.go).
 	Tool      string         `json:"tool,omitempty"`
 	ToolInput map[string]any `json:"toolInput,omitempty"`
@@ -210,6 +219,11 @@ func (r EntryRequest) problem() (code, message string) {
 		case strings.TrimSpace(r.CommitMessage) == "":
 			return ErrCodeBadRequest, "merge 必须带提交说明：--commit-message \"<说明>\""
 		}
+	case CmdArchive:
+		if !ValidID(r.DelegationID) {
+			return badID()
+		}
+	case CmdPrune:
 	case CmdPreTool:
 		switch {
 		case !ValidID(r.DelegationID):
@@ -652,6 +666,10 @@ func (e *Entry) dispatch(ctx context.Context, req EntryRequest, out replyWriter,
 		e.open(ctx, req, out)
 	case CmdMerge:
 		e.merge(ctx, req, out)
+	case CmdArchive:
+		e.archive(ctx, req, out)
+	case CmdPrune:
+		e.prune(ctx, req, out)
 	case CmdPreTool:
 		e.preTool(ctx, req, out)
 	}

@@ -246,6 +246,23 @@ records the submodules' new commits — on the delegation's own branch in
 that repository. The source checkouts are not touched: the result says
 how to merge each branch into them. Local only.`,
 			"machine", "id", "commit-message"),
+		delegateCommand("archive --id <id> [--force]",
+			"Remove the worktrees of a delegation, keeping its branches and records",
+			`Archives a delegation: its worktrees are removed, its delegation
+branches and the records of its rounds stay, and it takes no more rounds.
+It is refused while a round runs or waits, and when a worktree holds
+changes that are not committed or a delegation branch is in no other
+branch of its source repository; --force removes them anyway, losing that
+work. Archiving one again finishes removing what is left.`,
+			"machine", "id", "force"),
+		delegateCommand("prune [--yes]",
+			"Archive every delegation that can go without losing work",
+			`Lists the delegations that are not archived and whether each can be
+archived without losing work: no round running or waiting, nothing left
+uncommitted, every delegation branch merged or never moved. Nothing
+changes unless --yes is given; then the safe ones are archived, each
+checked again first.`,
+			"machine", "yes"),
 	)
 	delegate.AddCommand(newDelegateHookCmd())
 	delegate.AddCommand(newDelegateSetupCmd())
@@ -417,6 +434,7 @@ type delegateFlags struct {
 	verifyCmd                              string
 	keepRunning, fresh, explore, follow    bool
 	noVerifyCmd, refresh                   bool
+	force, yes                             bool
 	only, commitMessage                    string
 	run                                    int
 }
@@ -455,6 +473,10 @@ func (f *delegateFlags) define(cmd *cobra.Command, name string) {
 		flags.StringVar(&f.commitMessage, "commit-message", "", "Message of the commit made in each repository")
 	case "run":
 		flags.IntVar(&f.run, "run", 0, "Round to show, counting from 1; 0 is the latest")
+	case "force":
+		flags.BoolVar(&f.force, "force", false, "Archive even when a worktree holds work that is not merged; that work is lost")
+	case "yes":
+		flags.BoolVar(&f.yes, "yes", false, "Archive the safe delegations instead of only listing them")
 	case "follow":
 		flags.BoolVar(&f.follow, "follow", false, "Keep showing the lines of the round until it ends")
 	}
@@ -480,6 +502,7 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 	call.VerifyCommand, call.NoVerify, call.Refresh = f.verifyCmd, f.noVerifyCmd, f.refresh
 	call.Repo, call.Name = f.repo, f.name
 	call.Only, call.CommitMessage = f.only, f.commitMessage
+	call.Force, call.Confirm = f.force, f.yes
 	switch call.Command {
 	case delegation.CmdStart, delegation.CmdSend:
 		switch {
@@ -502,7 +525,7 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 		case strings.TrimSpace(f.commitMessage) == "":
 			return f.usage(cmd, "--commit-message is required")
 		}
-	case delegation.CmdLog, delegation.CmdCancel:
+	case delegation.CmdLog, delegation.CmdCancel, delegation.CmdArchive:
 		if f.id == "" {
 			return f.usage(cmd, "--id is required: the id printed by delegate init")
 		}

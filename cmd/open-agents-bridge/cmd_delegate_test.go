@@ -200,7 +200,7 @@ func TestDelegateHelpListsItsCommands(t *testing.T) {
 			listed = append(listed, fields[0])
 		}
 	}
-	want := []string{"cancel", "init", "log", "merge", "open", "send", "setup", "start", "status"}
+	want := []string{"archive", "cancel", "init", "log", "merge", "open", "prune", "send", "setup", "start", "status"}
 	if strings.Join(listed, " ") != strings.Join(want, " ") {
 		t.Fatalf("the help lists %q, not %q:\n%s", listed, want, c.out.String())
 	}
@@ -224,15 +224,17 @@ func TestDelegateHelpListsItsCommands(t *testing.T) {
 func TestDelegateCommandsTakeOnlyTheirOwnFlags(t *testing.T) {
 	c := newCLI(t)
 	want := map[string][]string{
-		"cancel": {"help", "id", "machine"},
-		"init":   {"help", "id", "machine", "name", "no-verify-cmd", "only", "refresh", "repo", "verify-cmd"},
-		"log":    {"follow", "help", "id", "machine", "run"},
-		"merge":  {"commit-message", "help", "id", "machine"},
-		"open":   {"help", "id", "machine"},
-		"send":   {"explore", "fresh", "help", "id", "keep-running", "machine", "message", "role"},
-		"setup":  {"help", "off", "repo"},
-		"start":  {"explore", "help", "id", "keep-running", "machine", "message"},
-		"status": {"help", "id", "machine"},
+		"archive": {"force", "help", "id", "machine"},
+		"cancel":  {"help", "id", "machine"},
+		"init":    {"help", "id", "machine", "name", "no-verify-cmd", "only", "refresh", "repo", "verify-cmd"},
+		"log":     {"follow", "help", "id", "machine", "run"},
+		"merge":   {"commit-message", "help", "id", "machine"},
+		"open":    {"help", "id", "machine"},
+		"prune":   {"help", "machine", "yes"},
+		"send":    {"explore", "fresh", "help", "id", "keep-running", "machine", "message", "role"},
+		"setup":   {"help", "off", "repo"},
+		"start":   {"explore", "help", "id", "keep-running", "machine", "message"},
+		"status":  {"help", "id", "machine"},
 	}
 	commands := delegateCommands(t)
 	if len(commands) != len(want) {

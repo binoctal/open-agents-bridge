@@ -90,6 +90,8 @@ open-agents-bridge service uninstall # 卸载服务
 | `delegate log --id <id> [--run <n>]` | 查看一轮的记录。`--follow` 一直显示到这一轮结束。 |
 | `delegate cancel --id <id>` | 取消正在跑或排队等待的一轮。 |
 | `delegate merge --id <id> --commit-message <text>` | 合回：把各仓库的改动分别提交到各自的委托分支——先子模块、再兄弟仓库、最后主仓库（带上子模块的新指针）。不动原检出；结果列出各仓库的提交和合进原仓库的命令。有轮次在跑或排队时拒绝。仅限本机。 |
+| `delegate archive --id <id> [--force]` | 归档：删掉这个委托的工作树，分支和记录保留，之后不再接新的轮次。工作树里有没提交的改动、或分支没被原仓库别的分支包含时拒绝，`--force` 强制；有轮次在跑或排队时一律拒绝。 |
+| `delegate prune [--yes]` | 列出所有未归档的委托和能不能安全归档；`--yes` 归档其中安全的那些。 |
 | `delegate open [--id <id>] [-- <argument>...]` | 按指挥者的身份和模型启动 Claude Code 主会话；这个进程成为那个会话。可选：手动启动也一样，其余命令的行为不变。 |
 
 任务从一个文件读，文件写 `-` 时从标准输入读。每条命令都接受 `-d/--machine`：由哪台电脑的 bridge 来跑（默认取 `OPEN_AGENTS_MACHINE`；云端会话的容器里取会话环境里的电脑编号）。`start` 和 `send` 另有 `--keep-running`：这条命令先退出时，让这一轮跑到结束。

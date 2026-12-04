@@ -112,6 +112,10 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 			fail(err.Error())
 			return
 		}
+		if d.ArchivedAt != nil {
+			fail(ErrArchived.Error())
+			return
+		}
 		tree = workspace.Tree{Path: d.Workspace, Branch: d.Branch, BaseCommit: d.BaseCommit, RepoKey: d.RepoKey, SourceRepo: d.SourceRepo, Project: delegationProject(d)}
 		root, repos = d.Root, d.Repos
 		if err := d.CheckWorkspace(); err != nil {

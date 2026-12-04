@@ -90,6 +90,8 @@ The commands talk to the bridge that is already running and never start one. A m
 | `delegate log --id <id> [--run <n>]` | Shows what was recorded of a round. `--follow` keeps showing its lines until it ends. |
 | `delegate cancel --id <id>` | Cancels the round that is running, or waiting to run. |
 | `delegate merge --id <id> --commit-message <text>` | Commits what the rounds changed in each repository of the delegation on its own delegation branch — submodules first, then siblings, then the main repository, whose commit records the submodules' new pointers. The source checkouts are not touched; the result lists the commits and how to merge each branch. Refused while a round runs or waits. Local only. |
+| `delegate archive --id <id> [--force]` | Archives a delegation: its worktrees are removed, its branch and records stay, and it takes no more rounds. Refused when a worktree holds uncommitted changes or a branch that no other branch of the source repository contains, unless `--force`; always refused while a round runs or waits. |
+| `delegate prune [--yes]` | Lists every unarchived delegation and whether it can be archived without losing work; `--yes` archives the safe ones. |
 | `delegate open [--id <id>] [-- <argument>...]` | Starts a Claude Code main session with the commander's identity and model; the process becomes that session. Optional: started by hand, every other command behaves the same. |
 
 A task is read from a file, or from the standard input when the file is `-`. Every command takes `-d/--machine`: the machine whose bridge runs it (default: `OPEN_AGENTS_MACHINE`). `start` and `send` take `--keep-running`: the round runs to its end when the command goes away before it.
