@@ -891,7 +891,9 @@ var (
 	gitConfig   = set("config", "credential", "var", "remote", "submodule")
 	gitState    = set("reset", "checkout", "switch", "restore", "stash", "apply", "branch", "tag", "worktree", "notes", "update-index", "update-ref", "symbolic-ref", "write-tree", "read-tree", "checkout-index", "archive", "bundle", "gc", "maintenance", "prune", "repack", "index-pack", "pack-refs", "hash-object", "mktree")
 	gitReadonly = set("status", "log", "diff", "show", "shortlog", "blame", "annotate", "grep", "ls-files", "ls-tree", "rev-parse", "rev-list", "cat-file", "describe", "name-rev", "merge-base", "show-ref", "show-branch", "diff-tree", "diff-index", "diff-files", "whatchanged", "check-ignore", "check-attr", "check-ref-format", "count-objects", "for-each-ref")
-	gitGlobal   = set("-P", "--no-pager", "--literal-pathspecs", "--no-replace-objects", "--no-optional-locks", "--end-of-options", "--version")
+	// gitBranchListing are the options of `git branch` that only list.
+	gitBranchListing = set("-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "--show-current", "--no-color", "--color=never", "--no-column")
+	gitGlobal        = set("-P", "--no-pager", "--literal-pathspecs", "--no-replace-objects", "--no-optional-locks", "--end-of-options", "--version")
 )
 
 // judgeGit allows the read-only subcommands and add. Committing and pushing
@@ -939,6 +941,15 @@ func judgeGit(rc *ruleContext, args []string) string {
 		// `git reflog` and `git reflog show` list; expire and delete do not.
 		if shown := splitOperands(args[i+1:], nil); len(shown) > 0 && shown[0] != "show" {
 			return reasonNotListed
+		}
+	case "branch":
+		// Listing branches changes nothing; the engine runs it without asking
+		// and the tool hook sees it. A name or any other option creates,
+		// moves or deletes one.
+		for _, a := range args[i+1:] {
+			if !gitBranchListing[a] {
+				return reasonGitState
+			}
 		}
 	default:
 		switch {

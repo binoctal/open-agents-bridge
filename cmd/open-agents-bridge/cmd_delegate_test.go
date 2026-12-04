@@ -151,7 +151,10 @@ func delegateCommands(t *testing.T) []*cobra.Command {
 	t.Helper()
 	var cmds []*cobra.Command
 	for _, cmd := range delegateCmd.Commands() {
-		cmds = append(cmds, cmd)
+		// A hidden command is the engine's (the tool hook), not a person's.
+		if !cmd.Hidden {
+			cmds = append(cmds, cmd)
+		}
 	}
 	sort.Slice(cmds, func(i, j int) bool { return cmds[i].Name() < cmds[j].Name() })
 	return cmds
@@ -831,5 +834,32 @@ func TestDelegateInitVerifyFlags(t *testing.T) {
 		if code := c.run(t, append([]string{"delegate", "init", "-d", testMachineName}, args...)...); code != delegation.ExitOK {
 			t.Fatalf("init %v: exit code %d, output:\n%s%s", args, code, c.out.String(), c.errs.String())
 		}
+	}
+}
+
+// The tool hook is the engine's command: hidden, one subcommand, and it never
+// fails — with no bridge it prints the refusal and exits 0.
+func TestDelegateHookIsHiddenAndRefusesWithoutBridge(t *testing.T) {
+	var hook *cobra.Command
+	for _, cmd := range delegateCmd.Commands() {
+		if cmd.Name() == "hook" {
+			hook = cmd
+		}
+	}
+	if hook == nil || !hook.Hidden {
+		t.Fatalf("delegate hook = %v, want a hidden command", hook)
+	}
+	if subs := hook.Commands(); len(subs) != 1 || subs[0].Name() != "pretool" {
+		t.Fatalf("delegate hook has %d subcommands, want pretool alone", len(subs))
+	}
+	c := newCLI(t)
+	rootCmd.SetIn(strings.NewReader(`{"tool_name":"Bash","tool_input":{"command":"ls"}}`))
+	t.Cleanup(func() { rootCmd.SetIn(nil) })
+	socket := filepath.Join(t.TempDir(), "none.sock")
+	if code := c.run(t, "delegate", "hook", "pretool", "--socket", socket, "--id", "dl-abcdef", "--role", "implementer"); code != 0 {
+		t.Fatalf("exit code %d, want 0", code)
+	}
+	if out := c.out.String(); !strings.Contains(out, `"permissionDecision":"deny"`) || !strings.Contains(out, "bridge 不在") {
+		t.Errorf("output %q, want the refusal for a missing bridge", out)
 	}
 }

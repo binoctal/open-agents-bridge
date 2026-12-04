@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/binoctal/open-agents-bridge/internal/agents"
@@ -108,6 +110,7 @@ func (b *Bridge) wireDelegation() {
 		ProcessEnv: processEnv,
 		Decide:     delegationPolicy{},
 		Hooks:      delegationPolicy{},
+		ToolHook:   toolHookCommand(configDir, b.config.MachineID),
 	})
 	if err != nil {
 		b.logError("[%s] Delegation is off for this bridge run: %v", modDelegation, err)
@@ -416,4 +419,30 @@ func (b *Bridge) probeHostLoginModels(engineID string) ([]string, string) {
 	}
 	sort.Strings(models)
 	return models, ""
+}
+
+// toolHookCommand makes the command a delegated session runs before each tool
+// call: this very program, asking the local entry of this machine identity.
+// Nil — no hook — when the program cannot name its own path.
+func toolHookCommand(configDir, machineID string) func(delegationID, role string) string {
+	exe, err := os.Executable()
+	if err != nil || exe == "" || machineID == "" {
+		return nil
+	}
+	if real, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = real
+	}
+	socket := delegation.SocketPath(configDir, machineID)
+	return func(delegationID, role string) string {
+		if !delegation.ValidID(delegationID) || !delegation.IsDelegatedRole(role) {
+			return ""
+		}
+		return shellQuote(exe) + " delegate hook pretool --socket " + shellQuote(socket) +
+			" --id " + delegationID + " --role " + role
+	}
+}
+
+// shellQuote quotes a word for sh.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

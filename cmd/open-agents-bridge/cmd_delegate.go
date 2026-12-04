@@ -204,7 +204,39 @@ that repository. The source checkouts are not touched: the result says
 how to merge each branch into them. Local only.`,
 			"machine", "id", "commit-message"),
 	)
+	delegate.AddCommand(newDelegateHookCmd())
 	return delegate
+}
+
+// newDelegateHookCmd is `delegate hook pretool`: the command a delegated
+// session's engine runs before each tool call that edits or runs something
+// (docs/delegation-loop-hardening-proposal.md, proposal 4). The bridge writes
+// it into the session's startup settings; no person types it. It always
+// exits 0: a refusal is printed for the engine, never signalled by a code.
+func newDelegateHookCmd() *cobra.Command {
+	hook := &cobra.Command{Use: "hook", Hidden: true, SilenceUsage: true, SilenceErrors: true}
+	var socket, id, role string
+	pretool := &cobra.Command{
+		Use:           "pretool --socket <path> --id <id> --role <role>",
+		Short:         "Ask the bridge whether a delegated session may make a tool call",
+		Args:          cobra.NoArgs,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			delegation.PreToolHook(cmd.InOrStdin(), cmd.OutOrStdout(), func() (net.Conn, error) {
+				if socket == "" {
+					return nil, errors.New("no socket")
+				}
+				return dialDelegate(socket)
+			}, id, role)
+			return nil
+		},
+	}
+	pretool.Flags().StringVar(&socket, "socket", "", "Socket of the local entry of the bridge")
+	pretool.Flags().StringVar(&id, "id", "", "Id of the delegation")
+	pretool.Flags().StringVar(&role, "role", "", "Role of the session")
+	hook.AddCommand(pretool)
+	return hook
 }
 
 // delegateCommand makes one delegation command with the flags named for it.

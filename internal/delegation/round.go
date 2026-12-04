@@ -629,6 +629,18 @@ func (r *runner) spec(id string) (session.DelegatedSessionSpec, error) {
 	if ov, ok := r.eng.(engine.SessionOverlay); ok && r.source != "" {
 		overlay = ov.SessionSettings(r.row.Model)
 	}
+	// Every tool call that changes or runs something goes past the local
+	// policy first, whatever the config source (pretool.go).
+	if hk, ok := r.eng.(engine.ToolHooks); ok && r.m.opt.ToolHook != nil {
+		if command := r.m.opt.ToolHook(r.d.ID, r.req.Role); command != "" {
+			if overlay == nil {
+				overlay = map[string]any{}
+			}
+			for k, v := range hk.ToolHookSettings(command) {
+				overlay[k] = v
+			}
+		}
+	}
 	return session.DelegatedSessionSpec{
 		StartupSettings: overlay,
 		DelegationID:    r.d.ID,
@@ -865,6 +877,7 @@ func (r *runner) pump(ls *liveSession, until func() bool, limit time.Duration) o
 
 // drain takes everything the session said since the last look.
 func (r *runner) drain(ls *liveSession) {
+	r.answerAsks()
 	for _, msg := range r.j.take(ls.id) {
 		ls.said = time.Now()
 		r.handle(ls, msg)

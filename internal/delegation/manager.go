@@ -119,6 +119,10 @@ type Options struct {
 	OnRoundEnd func(delegationID string)
 	// ReworkLimit overrides DefaultReworkLimit when above zero.
 	ReworkLimit int
+	// ToolHook, when set, is the shell command an engine that can hook its
+	// tool calls runs before each of them, for one delegation and role
+	// (pretool.go). Empty or unset, no hook is installed.
+	ToolHook func(delegationID, role string) string
 }
 
 // Request is one round asked for. A `start` is an implementer's `send`.
@@ -1169,8 +1173,10 @@ type job struct {
 	finished bool
 	why      string
 	inbox    []inboxItem
-	seen     liveView
-	result   Result
+	// asks are the hooked tool calls waiting for the round (pretool.go).
+	asks   []*toolAsk
+	seen   liveView
+	result Result
 }
 
 type inboxItem struct {

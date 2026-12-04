@@ -177,6 +177,16 @@ type SessionOverlay interface {
 	SessionSettings(model string) map[string]any
 }
 
+// ToolHooks is optional: an engine implements it when it can run a command
+// before each tool call and let that command refuse the call with a reason
+// the model reads. The returned document goes into the same startup settings
+// layer as SessionOverlay's; it never carries a credential.
+type ToolHooks interface {
+	// ToolHookSettings returns the settings that run command before every
+	// tool call that edits a file or runs a command.
+	ToolHookSettings(command string) map[string]any
+}
+
 // SettingsGuard is optional: an engine implements it when files the engine
 // reads on its own can decide a permission in the place of the local policy.
 type SettingsGuard interface {

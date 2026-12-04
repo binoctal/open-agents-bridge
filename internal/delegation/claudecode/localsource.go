@@ -216,5 +216,35 @@ func (e *Engine) SessionSettings(model string) map[string]any {
 	return map[string]any{"model": model, "env": env}
 }
 
+// ToolHookTimeoutSeconds bounds one run of the tool hook inside Claude Code.
+// The hook itself gives up on the bridge well before (delegation.PreToolWait).
+const ToolHookTimeoutSeconds = 15
+
+// ToolHookSettings is the PreToolUse hook every tool call that edits a file
+// or runs a command goes through. Claude Code runs it next to any hook the
+// project has, and a refusal from either refuses the call, with the reason
+// handed to the model (measured 2026-12-04 against the adapter in use).
+func (e *Engine) ToolHookSettings(command string) map[string]any {
+	if command == "" {
+		return nil
+	}
+	return map[string]any{"hooks": map[string]any{
+		"PreToolUse": []any{map[string]any{
+			"matcher": strings.Join(delegationHookedTools, "|"),
+			"hooks": []any{map[string]any{
+				"type":    "command",
+				"command": command,
+				"timeout": ToolHookTimeoutSeconds,
+			}},
+		}},
+	}}
+}
+
+// delegationHookedTools are the tools the hook covers; it is the list the
+// delegation package names (HookedTools), kept here so this package does not
+// import it.
+var delegationHookedTools = []string{"Bash", "Edit", "Write", "MultiEdit", "NotebookEdit"}
+
+var _ engine.ToolHooks = (*Engine)(nil)
 var _ engine.LocalSources = (*Engine)(nil)
 var _ engine.SessionOverlay = (*Engine)(nil)

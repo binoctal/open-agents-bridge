@@ -126,6 +126,9 @@ type EntryRequest struct {
 	Only string `json:"only,omitempty"`
 	// CommitMessage is the commit message of merge.
 	CommitMessage string `json:"commitMessage,omitempty"`
+	// Tool and ToolInput are the hooked tool call of pretool (pretool.go).
+	Tool      string         `json:"tool,omitempty"`
+	ToolInput map[string]any `json:"toolInput,omitempty"`
 }
 
 // problem says why a request cannot be served, with the code of the error
@@ -206,6 +209,15 @@ func (r EntryRequest) problem() (code, message string) {
 			return badID()
 		case strings.TrimSpace(r.CommitMessage) == "":
 			return ErrCodeBadRequest, "merge 必须带提交说明：--commit-message \"<说明>\""
+		}
+	case CmdPreTool:
+		switch {
+		case !ValidID(r.DelegationID):
+			return badID()
+		case !IsDelegatedRole(r.Role):
+			return ErrCodeBadRequest, fmt.Sprintf("「%s」不是可以委托的角色", r.Role)
+		case strings.TrimSpace(r.Tool) == "":
+			return ErrCodeBadRequest, "pretool 必须带工具名"
 		}
 	default:
 		return ErrCodeBadRequest, "没有「" + r.Command + "」这条委托命令"
@@ -636,7 +648,20 @@ func (e *Entry) dispatch(ctx context.Context, req EntryRequest, out replyWriter,
 		e.open(ctx, req, out)
 	case CmdMerge:
 		e.merge(ctx, req, out)
+	case CmdPreTool:
+		e.preTool(ctx, req, out)
 	}
+}
+
+// preTool answers a tool hook. A round source that judges no hooks refuses
+// the call: the hook was installed by a bridge that does.
+func (e *Entry) preTool(ctx context.Context, req EntryRequest, out replyWriter) {
+	gate, ok := e.opt.Rounds.(ToolGate)
+	answer := PreToolAnswer{Reason: reasonGateNoRound}
+	if ok {
+		answer = gate.PreTool(ctx, req.DelegationID, req.Role, req.Tool, req.ToolInput)
+	}
+	_ = out.result(answer)
 }
 
 // leaving is called when the command that asked for a round went away before
