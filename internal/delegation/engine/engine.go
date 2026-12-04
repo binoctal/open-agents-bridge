@@ -8,6 +8,7 @@ package engine
 import (
 	"context"
 	"net/http"
+	"time"
 )
 
 // Profile is one identity profile as the cloud holds it.
@@ -166,6 +167,23 @@ type LocalSources interface {
 	// the file's path relative to the workspace, for the caller to keep out
 	// of git.
 	CopyLocalSettings(sourceRepo, workspace string, overwrite bool) (status, rel string, err error)
+}
+
+// ModelAliases is optional: an engine implements it when it resolves some
+// short names to a model itself. They are offered before a platform's list.
+type ModelAliases interface {
+	ModelAliases() []string
+}
+
+// HostLogin is optional: an engine implements it when a role of the global
+// source may run on this machine's own login when the global settings name
+// no platform or credential (ADR 0004).
+type HostLogin interface {
+	// HostLoginVars returns the launch variables that carry the login for at
+	// least need more time. nil and "" when the global settings name a
+	// platform or credential themselves (snapshot is GlobalSnapshot's); nil
+	// and a reason when the login is wanted and cannot be used.
+	HostLoginVars(snapshot []byte, need time.Duration) (map[string]string, string)
 }
 
 // SessionOverlay is optional: an engine implements it when a model set on a

@@ -31,6 +31,9 @@ var (
 	// timeoutUnit is what one configured minute of the time limit lasts. A
 	// test shortens it; the settings only take whole minutes of five or more.
 	timeoutUnit = time.Minute
+	// hostLoginMargin is what a host login's access token must last beyond
+	// the round's limit: the first-use check and the round's own close.
+	hostLoginMargin = 5 * time.Minute
 )
 
 const (
@@ -169,6 +172,11 @@ type runner struct {
 	// global source read this round.
 	source   string
 	snapshot []byte
+	// hostLogin: the global source of the role carries this machine's own
+	// login (ADR 0004); prof then holds its access token, and the session
+	// starts with the managed-provider switch so the project's files cannot
+	// move it to another platform.
+	hostLogin bool
 	// preset is the permission preset of the role: what the role may do is
 	// decided by the local policy from it.
 	preset string
@@ -599,6 +607,24 @@ func (r *runner) loadLocalSource(source string) {
 	if problem := local.LocalSourceProblem(source, r.d.Workspace, r.snapshot); problem != "" {
 		r.raise(StatusRefused, "「"+RoleName(r.req.Role)+"」"+problem)
 	}
+	if source != IdentityGlobal {
+		return
+	}
+	hl, ok := r.eng.(engine.HostLogin)
+	if !ok {
+		return
+	}
+	// The token must outlast the round: nothing refreshes it in between.
+	need := time.Duration(r.cfg.Settings.TimeoutMinutes)*timeoutUnit + hostLoginMargin
+	vars, problem := hl.HostLoginVars(r.snapshot, need)
+	if problem != "" {
+		r.raise(StatusRefused, "「"+RoleName(r.req.Role)+"」"+problem)
+	}
+	if vars != nil {
+		r.prof = Profile{ID: "host-login", Name: "本机登录", Env: vars}
+		r.hostLogin = true
+		r.m.rememberLocalEnv(r.eng, vars)
+	}
 }
 
 // spec is what the session manager needs to start a session: the engine's
@@ -658,10 +684,20 @@ func (r *runner) spec(id string) (session.DelegatedSessionSpec, error) {
 			Model:     r.row.Model,
 			ConfigDir: configDir,
 			LogDir:    filepath.Join(configDir, agentLogsDir),
-			Source:    r.source,
+			Source:    r.launchSource(),
 		}),
 		TerminalEnv: terminalEnv,
 	}, nil
+}
+
+// launchSource is the config source the launch environment is built for. A
+// role on this machine's login is launched as a profile is: its credential is
+// in the launch environment and must beat the project's files.
+func (r *runner) launchSource() string {
+	if r.hostLogin {
+		return ""
+	}
+	return r.source
 }
 
 // sessionID mints the id of a session of the round. It names the delegation,

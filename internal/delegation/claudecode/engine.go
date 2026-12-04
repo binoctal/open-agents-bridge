@@ -55,6 +55,28 @@ var modelPins = []string{
 	"ANTHROPIC_SMALL_FAST_MODEL",
 }
 
+// modelAliases are the names Claude Code resolves to a model itself, as its
+// /model command does. Such a name goes into ANTHROPIC_MODEL alone: the
+// ANTHROPIC_DEFAULT_*_MODEL slots are what an alias resolves through, and an
+// alias written into them resolves to itself, which the engine refuses as an
+// unrecognized model (measured 2026-12-04, CLI 2.1.332).
+var modelAliases = []string{"opus", "sonnet", "haiku", "fable", "opusplan", "default"}
+
+// pinsFor is the model pins of a model: every pin for a full model name, the
+// main one alone for an alias.
+func pinsFor(model string) []string {
+	if model == "" {
+		return nil
+	}
+	name := strings.ToLower(normalizeModel(model))
+	for _, alias := range modelAliases {
+		if name == alias {
+			return modelPins[:1]
+		}
+	}
+	return modelPins
+}
+
 // tainted is what must not be in the bridge process environment: delegated
 // sessions inherit it, so a variable a profile does not set would leak into
 // "this role uses that profile".
@@ -151,6 +173,50 @@ func HostEnv() map[string]string {
 	return vars
 }
 
+// HostProbeEnv is what the model list of a host-login or global role is
+// asked with, in the order a plain `claude` here settles its platform: the
+// process's own variables, else the env of the global settings, else this
+// machine's login (of which only the access token is taken).
+func HostProbeEnv() map[string]string {
+	vars := HostEnv()
+	if hasCredential(vars) {
+		return vars
+	}
+	e := &Engine{}
+	if snapshot, err := e.GlobalSnapshot(); err == nil && namesPlatform(snapshot) {
+		var doc struct {
+			Env map[string]any `json:"env"`
+		}
+		_ = json.Unmarshal(snapshot, &doc)
+		for _, key := range platformKeys {
+			if v, _ := doc.Env[key].(string); v != "" && vars[key] == "" {
+				vars[key] = v
+			}
+		}
+		return vars
+	}
+	if token, _, err := e.hostLogin(); err == nil {
+		vars[envOAuthToken] = token
+	}
+	return vars
+}
+
+// hasCredential tells whether vars hold a credential.
+func hasCredential(vars map[string]string) bool {
+	for _, key := range credentials {
+		if vars[key] != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// ModelAliases are the names offered before a platform's model list: Claude
+// Code resolves them itself, as its /model command does (pinsFor).
+func (e *Engine) ModelAliases() []string {
+	return []string{"opus", "sonnet", "haiku", "fable"}
+}
+
 // ID is the value stored on the card.
 func (e *Engine) ID() string { return engineID }
 
@@ -242,10 +308,8 @@ func (e *Engine) LaunchEnv(in engine.LaunchInput) map[string]string {
 	if in.LogDir != "" {
 		out[envAgentLogs] = in.LogDir
 	}
-	if in.Model != "" {
-		for _, k := range modelPins {
-			out[k] = in.Model
-		}
+	for _, k := range pinsFor(in.Model) {
+		out[k] = in.Model
 	}
 	return out
 }

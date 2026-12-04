@@ -365,3 +365,24 @@ func TestDelegationEngineIDsIsSorted(t *testing.T) {
 		t.Fatalf("ids = %v, want the swapped engine alone", ids)
 	}
 }
+
+// aliasEngine is a probe engine with short names of its own.
+type aliasEngine struct{ *probeEngine }
+
+func (aliasEngine) ModelAliases() []string { return []string{"opus", "sonnet"} }
+
+func TestProbeHostLoginModelsPutsTheEngineAliasesFirst(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", probeSecret)
+	srv, _ := probeCloud(t, 200, nil)
+	inner := &probeEngine{models: []string{"claude-sonnet-5-5", "sonnet", "claude-haiku-5-5"}}
+	eng := aliasEngine{inner}
+	previous := delegationEngines
+	delegationEngines = func() map[string]engine.Engine { return map[string]engine.Engine{eng.ID(): eng} }
+	t.Cleanup(func() { delegationEngines = previous })
+	b := probeBridge(srv.URL, false)
+
+	models, note := b.probeHostLoginModels(eng.ID())
+	if note != "" || strings.Join(models, ",") != "opus,claude-haiku-5-5,claude-sonnet-5-5,sonnet" {
+		t.Fatalf("probe = (%v, %q), want the aliases the list lacks first, then the sorted list", models, note)
+	}
+}

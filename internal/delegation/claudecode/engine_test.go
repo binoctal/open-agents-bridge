@@ -40,8 +40,8 @@ func TestLaunchEnvIsTheSameRecipeForEveryRole(t *testing.T) {
 		baseURL string
 	}{
 		{"implementer", profileVars(map[string]string{"ANTHROPIC_API_KEY": "k-executor"}, map[string]string{"ANTHROPIC_BASE_URL": "https://glm.example.com/api"}, nil), "glm-5.4", "https://glm.example.com/api"},
-		{"reviewer", profileVars(map[string]string{"ANTHROPIC_AUTH_TOKEN": "t-reviewer"}, map[string]string{"ANTHROPIC_BASE_URL": "https://gateway.example.com"}, nil), "opus", "https://gateway.example.com"},
-		{"acceptor", profileVars(map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "o-acceptor"}, nil, map[string]string{"ANTHROPIC_CUSTOM_HEADERS": "x-a: b"}), "sonnet", ""},
+		{"reviewer", profileVars(map[string]string{"ANTHROPIC_AUTH_TOKEN": "t-reviewer"}, map[string]string{"ANTHROPIC_BASE_URL": "https://gateway.example.com"}, nil), "claude-opus-5-5", "https://gateway.example.com"},
+		{"acceptor", profileVars(map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "o-acceptor"}, nil, map[string]string{"ANTHROPIC_CUSTOM_HEADERS": "x-a: b"}), "claude-sonnet-5-5", ""},
 	}
 	for _, r := range roles {
 		configDir := filepath.Join("/records", "dl-a1b2c3", "claude-config", r.role)

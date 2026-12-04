@@ -99,8 +99,15 @@ func (e *Engine) LocalSourceProblem(source, workspace string, snapshot []byte) s
 		if namesPlatform(snapshot) {
 			return ""
 		}
+		// Without a platform of its own the global source runs on this
+		// machine's login (hostlogin.go); whether the token lasts the round
+		// is the round's check.
+		if _, _, err := e.hostLogin(); err == nil {
+			return ""
+		}
 		return "本机全局配置（" + filepath.Join(e.globalDir(), "settings.json") + "）里没有平台地址或凭据（env 里的 " +
-			strings.Join(platformKeys, "、") + "，或 apiKeyHelper）：写上，或给这个角色选一个身份档案"
+			strings.Join(platformKeys, "、") + "，或 apiKeyHelper），这台电脑也没有登录 Claude Code：" +
+			"写上，或在终端运行 claude 并 /login 登录，或给这个角色选一个身份档案"
 	}
 	return "不认识的配置来源「" + source + "」"
 }
@@ -142,7 +149,7 @@ func (e *Engine) PrepareLocalConfig(source, configDir string, snapshot []byte, m
 		if current, ok := doc["env"].(map[string]any); ok {
 			env = current
 		}
-		for _, k := range modelPins {
+		for _, k := range pinsFor(model) {
 			env[k] = model
 		}
 		doc["env"] = env
@@ -210,7 +217,7 @@ func (e *Engine) SessionSettings(model string) map[string]any {
 		return nil
 	}
 	env := make(map[string]any, len(modelPins))
-	for _, k := range modelPins {
+	for _, k := range pinsFor(model) {
 		env[k] = model
 	}
 	return map[string]any{"model": model, "env": env}

@@ -464,13 +464,33 @@ func (b *Bridge) probeHostLoginModels(engineID string) ([]string, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), probeModelsTimeout)
 	defer cancel()
 	models, err := eng.ListModels(ctx, engine.Profile{
-		ID: "host-login", Name: "host login", Vars: claudecode.HostEnv(),
+		ID: "host-login", Name: "host login", Vars: claudecode.HostProbeEnv(),
 	}, nil)
 	if err != nil || len(models) == 0 {
 		return nil, "no_list"
 	}
 	sort.Strings(models)
-	return models, ""
+	return withAliases(eng, models), ""
+}
+
+// withAliases puts the engine's own short names before a platform's list,
+// leaving out any the list already has.
+func withAliases(eng engine.Engine, models []string) []string {
+	ma, ok := eng.(engine.ModelAliases)
+	if !ok {
+		return models
+	}
+	seen := make(map[string]bool, len(models))
+	for _, m := range models {
+		seen[m] = true
+	}
+	out := make([]string, 0, len(models)+4)
+	for _, a := range ma.ModelAliases() {
+		if !seen[a] {
+			out = append(out, a)
+		}
+	}
+	return append(out, models...)
 }
 
 // toolHookCommand makes the command a delegated session runs before each tool
