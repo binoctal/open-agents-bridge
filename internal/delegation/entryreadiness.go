@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/binoctal/open-agents-bridge/internal/delegation/engine"
+	"github.com/binoctal/open-agents-bridge/internal/delegation/skill"
 )
 
 // The checks of the readiness report. bridge is always true — the answer
@@ -50,7 +51,11 @@ type Readiness struct {
 	// Models holds one entry per delegated role.
 	Models      map[string]RoleModels `json:"models"`
 	Delegations []ReadinessDelegation `json:"delegations"`
-	Next        string                `json:"next"`
+	// EntrySkill is the state of the delegate-entry skill in the Claude Code
+	// configuration of the user the bridge runs as (skill.EntryState):
+	// current, outdated, missing or foreign; empty when not looked at.
+	EntrySkill string `json:"entrySkill,omitempty"`
+	Next       string `json:"next"`
 }
 
 // ReadinessProblem is one thing that keeps a round from starting, with the
@@ -255,6 +260,18 @@ func (e *Entry) readiness(ctx context.Context, req EntryRequest) Readiness {
 			Rounds:  len(runs),
 			Running: e.opt.Rounds.Running(d.ID),
 		})
+	}
+
+	// Whether Claude Code in any repository knows it can delegate. It never
+	// keeps a round from starting: a workspace made by hand works without it.
+	if e.opt.EntrySkill != nil {
+		res.EntrySkill = e.opt.EntrySkill()
+		switch res.EntrySkill {
+		case skill.EntryStateMissing:
+			notice("未安装委托入口：运行 open-agents-bridge delegate setup，之后在任何仓库里打开的 Claude Code 都能直接委托")
+		case skill.EntryStateOutdated:
+			notice("委托入口不是最新版：运行 open-agents-bridge delegate setup 更新")
+		}
 	}
 
 	res.Ready = true

@@ -317,6 +317,9 @@ type EntryOptions struct {
 	PathEnv string
 	// Logf receives a line per refused connection and per start and stop.
 	Logf func(format string, args ...any)
+	// EntrySkill reports the state of the delegate-entry skill
+	// (skill.EntryState) for the no-id status; nil leaves it out.
+	EntrySkill func() string
 }
 
 // Entry listens for the commands of the system user the bridge runs as.

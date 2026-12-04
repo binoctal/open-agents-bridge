@@ -368,3 +368,44 @@ func TestEntryReadinessWithoutADelegationSaysToMakeOne(t *testing.T) {
 		t.Errorf("next = %q", res.Next)
 	}
 }
+
+// The no-id status says whether the delegate-entry skill is installed, and a
+// missing or outdated one is a notice — never a problem: a round can start
+// without it.
+func TestEntryReadinessReportsTheEntrySkill(t *testing.T) {
+	for _, tc := range []struct {
+		state, notice string
+	}{
+		{"missing", "delegate setup"},
+		{"outdated", "不是最新版"},
+		{"current", ""},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			er := newEntryRig(t)
+			e := er.listen(t, "m-entry-"+tc.state, func(o *EntryOptions) {
+				o.EntrySkill = func() string { return tc.state }
+			})
+			res, raw := askReadiness(t, e, "q-entry-"+tc.state)
+			if res.EntrySkill != tc.state || !strings.Contains(raw, `"entrySkill":"`+tc.state+`"`) {
+				t.Errorf("entrySkill = %q in %s", res.EntrySkill, raw)
+			}
+			said := strings.Join(res.Notices, "\n")
+			if tc.notice == "" && strings.Contains(said, "委托入口") {
+				t.Errorf("an installed entry got a notice: %q", said)
+			}
+			if tc.notice != "" && !strings.Contains(said, tc.notice) {
+				t.Errorf("notices %q do not say %q", said, tc.notice)
+			}
+			for _, p := range res.Problems {
+				if strings.Contains(p.Message, "委托入口") {
+					t.Errorf("the entry skill became a problem: %+v", p)
+				}
+			}
+		})
+	}
+	// Without a reporter the field stays out of the JSON.
+	er := newEntryRig(t)
+	if _, raw := askReadiness(t, er.entry, "q-entry-none"); strings.Contains(raw, "entrySkill") {
+		t.Errorf("entrySkill reported without a reporter: %s", raw)
+	}
+}

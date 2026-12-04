@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -228,7 +229,7 @@ func TestDelegateCommandsTakeOnlyTheirOwnFlags(t *testing.T) {
 		"merge":  {"commit-message", "help", "id", "machine"},
 		"open":   {"help", "id", "machine"},
 		"send":   {"explore", "fresh", "help", "id", "keep-running", "machine", "message", "role"},
-		"setup":  {"help"},
+		"setup":  {"help", "repo"},
 		"start":  {"explore", "help", "id", "keep-running", "machine", "message"},
 		"status": {"help", "id", "machine"},
 	}
@@ -744,6 +745,50 @@ func TestDelegateSetupInstallsTheEntrySkill(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "skills", "delegate-entry", "SKILL.md")); err != nil {
 		t.Error(err)
+	}
+}
+
+// --repo puts the entry skill into one repository and keeps it out of git.
+func TestDelegateSetupRepoInstallsIntoTheRepository(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	repo := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	sub := filepath.Join(repo, "pkg")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		var out bytes.Buffer
+		cmd := newDelegateSetupCmd()
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"--repo", sub})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("run %d: %v", i, err)
+		}
+		if !strings.Contains(out.String(), "this repository") {
+			t.Errorf("run %d said %q", i, out.String())
+		}
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".claude", "skills", "delegate-entry", "SKILL.md")); err != nil {
+		t.Error(err)
+	}
+	exclude, _ := os.ReadFile(filepath.Join(repo, ".git", "info", "exclude"))
+	if got := strings.Count(string(exclude), "\n/.claude/skills/delegate-entry/\n"); got != 1 {
+		t.Errorf("info/exclude holds the rule %d times:\n%s", got, exclude)
+	}
+	status, _ := exec.Command("git", "-C", repo, "status", "--porcelain").Output()
+	if len(status) != 0 {
+		t.Errorf("git status shows the skill: %s", status)
+	}
+
+	notRepo := t.TempDir()
+	cmd := newDelegateSetupCmd()
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetArgs([]string{"--repo", notRepo})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "not inside a git repository") {
+		t.Errorf("outside a repository: %v", err)
 	}
 }
 

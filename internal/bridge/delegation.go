@@ -16,6 +16,7 @@ import (
 	"github.com/binoctal/open-agents-bridge/internal/delegation/claudecode"
 	"github.com/binoctal/open-agents-bridge/internal/delegation/engine"
 	"github.com/binoctal/open-agents-bridge/internal/delegation/policy"
+	"github.com/binoctal/open-agents-bridge/internal/delegation/skill"
 	"github.com/binoctal/open-agents-bridge/internal/logger"
 	"github.com/binoctal/open-agents-bridge/internal/protocol"
 	"github.com/binoctal/open-agents-bridge/internal/serverproof"
@@ -127,6 +128,13 @@ func (b *Bridge) wireDelegation() {
 		Engines:    engines,
 		ProcessEnv: processEnv,
 		PathEnv:    os.Getenv("PATH"),
+		EntrySkill: func() string {
+			dir, err := skill.ClaudeConfigDir()
+			if err != nil {
+				return skill.EntryStateMissing
+			}
+			return skill.EntryState(dir)
+		},
 		Logf: func(format string, args ...any) {
 			logger.Info("[%s] "+format, append([]any{modDelegation}, args...)...)
 		},

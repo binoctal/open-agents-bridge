@@ -77,3 +77,45 @@ func InstallEntry(claudeDir string) (path, outcome string, err error) {
 	}
 	return path, outcome, nil
 }
+
+// States of the entry skill in a Claude Code configuration directory, as
+// EntryState reports them.
+const (
+	// EntryStateCurrent: the file is the one this build would write.
+	EntryStateCurrent = "current"
+	// EntryStateOutdated: an earlier build wrote it; setup brings it up to date.
+	EntryStateOutdated = "outdated"
+	// EntryStateMissing: there is no entry skill.
+	EntryStateMissing = "missing"
+	// EntryStateForeign: a file of the person's own sits at that place.
+	EntryStateForeign = "foreign"
+)
+
+// EntryState says what InstallEntry would find in claudeDir. A file that
+// cannot be read counts as missing: setup is what to try either way.
+func EntryState(claudeDir string) string {
+	have, err := os.ReadFile(EntryPath(claudeDir))
+	switch {
+	case err != nil:
+		return EntryStateMissing
+	case bytes.Equal(have, EntryContent()):
+		return EntryStateCurrent
+	case bytes.Contains(have, []byte(entryMarker)):
+		return EntryStateOutdated
+	default:
+		return EntryStateForeign
+	}
+}
+
+// ClaudeConfigDir is the Claude Code configuration directory of this
+// process's user: CLAUDE_CONFIG_DIR when set, ~/.claude otherwise.
+func ClaudeConfigDir() (string, error) {
+	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+		return dir, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".claude"), nil
+}

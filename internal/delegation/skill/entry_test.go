@@ -55,3 +55,41 @@ func TestInstallEntryWritesUpdatesAndLeavesOthersAlone(t *testing.T) {
 		t.Error("someone else's file was changed")
 	}
 }
+
+func TestEntryStateTellsTheFourCases(t *testing.T) {
+	dir := t.TempDir()
+	if got := EntryState(dir); got != EntryStateMissing {
+		t.Errorf("empty dir: %q", got)
+	}
+	path, _, err := InstallEntry(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := EntryState(dir); got != EntryStateCurrent {
+		t.Errorf("installed: %q", got)
+	}
+	if err := os.WriteFile(path, []byte(entryMarker+" old -->\nold"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := EntryState(dir); got != EntryStateOutdated {
+		t.Errorf("old text: %q", got)
+	}
+	if err := os.WriteFile(path, []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := EntryState(dir); got != EntryStateForeign {
+		t.Errorf("own file: %q", got)
+	}
+}
+
+func TestClaudeConfigDirPrefersTheVariable(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "/x/claude")
+	if got, _ := ClaudeConfigDir(); got != "/x/claude" {
+		t.Errorf("got %q", got)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("HOME", "/h")
+	if got, _ := ClaudeConfigDir(); got != filepath.Join("/h", ".claude") {
+		t.Errorf("got %q", got)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/binoctal/open-agents-bridge/internal/delegation"
 	"github.com/binoctal/open-agents-bridge/internal/delegation/claudecode"
 	"github.com/binoctal/open-agents-bridge/internal/delegation/skill"
+	"github.com/binoctal/open-agents-bridge/internal/delegation/workspace"
 	"github.com/spf13/cobra"
 )
 
@@ -256,7 +258,8 @@ how to merge each branch into them. Local only.`,
 // Nothing installs it on its own: what goes into the person's Claude Code
 // configuration is theirs to decide.
 func newDelegateSetupCmd() *cobra.Command {
-	return &cobra.Command{
+	var repo string
+	cmd := &cobra.Command{
 		Use:   "setup",
 		Short: "Let Claude Code in any repository start a delegation",
 		Long: `Installs the delegate-entry skill into your Claude Code skills
@@ -264,19 +267,31 @@ func newDelegateSetupCmd() *cobra.Command {
 session in any repository knows that work can be delegated: say "delegate
 this" and it makes the delegation and directs it.
 
+With --repo, the skill goes into that repository only
+(<repo>/.claude/skills/delegate-entry), kept out of git through the
+repository's info/exclude.
+
 Running it again brings the skill up to date. A file of your own at that
 place is left alone. To undo, remove the delegate-entry directory.`,
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			dir, err := claudeConfigDir()
+			dir, err := skill.ClaudeConfigDir()
+			if repo != "" {
+				dir, err = repoClaudeDir(repo)
+			}
 			if err != nil {
 				return err
 			}
 			path, outcome, err := skill.InstallEntry(dir)
 			if err != nil {
 				return err
+			}
+			if repo != "" {
+				if err := workspace.ExcludeEntrySkill(repo); err != nil {
+					return err
+				}
 			}
 			out := cmd.OutOrStdout()
 			switch outcome {
@@ -287,23 +302,26 @@ place is left alone. To undo, remove the delegate-entry directory.`,
 			default:
 				fmt.Fprintf(out, "Installed the delegate-entry skill: %s\n", path)
 			}
-			fmt.Fprintln(out, "Keep 'open-agents-bridge start' running, open Claude Code in a repository, and ask it to delegate the work.")
+			where := "a repository"
+			if repo != "" {
+				where = "this repository"
+			}
+			fmt.Fprintf(out, "Keep 'open-agents-bridge start' running, open Claude Code in %s, and ask it to delegate the work.\n", where)
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&repo, "repo", "", "install into this repository only instead of your Claude Code skills")
+	return cmd
 }
 
-// claudeConfigDir is the configuration directory of the person's Claude
-// Code: CLAUDE_CONFIG_DIR, else ~/.claude.
-func claudeConfigDir() (string, error) {
-	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
-		return dir, nil
-	}
-	home, err := os.UserHomeDir()
+// repoClaudeDir is the .claude directory at the top of the git repository
+// that holds path.
+func repoClaudeDir(path string) (string, error) {
+	out, err := exec.Command("git", "-C", path, "rev-parse", "--show-toplevel").Output()
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%s is not inside a git repository", path)
 	}
-	return filepath.Join(home, ".claude"), nil
+	return filepath.Join(strings.TrimSpace(string(out)), ".claude"), nil
 }
 
 // newDelegateHookCmd is `delegate hook pretool`: the command a delegated

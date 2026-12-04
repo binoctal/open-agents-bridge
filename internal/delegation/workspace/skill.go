@@ -219,3 +219,13 @@ func hasRule(content []byte, rule string) bool {
 	}
 	return false
 }
+
+// ExcludeEntrySkill keeps the delegate-entry skill that `delegate setup
+// --repo` put into the repository out of git: a rule in its shared
+// info/exclude, added the same way as the delegate-task skill's.
+func ExcludeEntrySkill(repo string) error {
+	rel := ".claude/skills/" + skill.EntryDirName
+	return appendExclude(repo, "/"+rel+"/",
+		"# open-agents-bridge delegate setup --repo: the "+skill.EntryDirName+" skill in "+rel+
+			"/ is generated, so it is kept out of git. Local to this clone; info/exclude is not version-controlled.")
+}
