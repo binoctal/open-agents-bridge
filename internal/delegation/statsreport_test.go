@@ -129,3 +129,36 @@ func TestStatCarriesTheProjectAndOldRecordsGetOne(t *testing.T) {
 		t.Fatalf("old record must get a project from its source repo: %+v %v", stats, err)
 	}
 }
+
+// The title is what people read the delegation by, so it travels with the
+// numbers; a delegation from before titles sends none.
+func TestStatCarriesTheTitle(t *testing.T) {
+	_, d := statsRig(t)
+	start := time.Now()
+	run := Run{DelegationID: d.ID, Number: 1, Role: RoleImplementer, Status: StatusCompleted, StartedAt: &start, EndedAt: &start, Finished: true}
+	if st, _ := StatFromRun(d, run); st.DelegationTitle != "" {
+		t.Fatalf("an untitled delegation sent title %q", st.DelegationTitle)
+	}
+	d.Title = "待办加优先级和截止日期"
+	st, _ := StatFromRun(d, run)
+	if st.DelegationTitle != d.Title || st.DelegationName != "checkout" {
+		t.Fatalf("stat = %+v; want the title next to the name", st)
+	}
+	if blob, _ := json.Marshal(st); !strings.Contains(string(blob), `"delegationTitle":"待办加优先级和截止日期"`) {
+		t.Fatalf("the title is not on the wire: %s", blob)
+	}
+}
+
+func TestNormalizeTitleKeepsOneShortLine(t *testing.T) {
+	long := strings.Repeat("长", TitleMaxRunes+5)
+	for in, want := range map[string]string{
+		"":                        "",
+		"  待办\n加 优先级\t ":          "待办 加 优先级",
+		long:                      strings.Repeat("长", TitleMaxRunes),
+		"Fix login redirect loop": "Fix login redirect loop",
+	} {
+		if got := NormalizeTitle(in); got != want {
+			t.Errorf("NormalizeTitle(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

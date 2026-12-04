@@ -158,6 +158,20 @@ func TestWaysOfWorkingKeepVerificationRunnable(t *testing.T) {
 	}
 }
 
+// Users cannot read a dl- id, so reports name the delegation by its title
+// and keep the id for kickoff and wrap-up only.
+func TestWaysOfWorkingNameTheDelegationByItsTitle(t *testing.T) {
+	working, tool := skillText(t)
+	for _, want := range []string{"委托「标题」", "中间各轮只写标题"} {
+		if !strings.Contains(working, want) {
+			t.Errorf("the ways of working lack %q", want)
+		}
+	}
+	if !strings.Contains(tool, "--title") || !strings.Contains(tool, "title?") {
+		t.Error("the tool part does not pass a title at init")
+	}
+}
+
 // The frontmatter is what a skill loader reads first: a name that matches
 // the directory, a description as one plain YAML scalar.
 func TestSkillFrontmatterIsWellFormed(t *testing.T) {

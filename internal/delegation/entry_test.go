@@ -455,7 +455,8 @@ func TestEntryRequestProblem(t *testing.T) {
 		{"cancel without an id", func(r *EntryRequest) { r.Command, r.DelegationID = CmdCancel, "" }, ErrCodeBadRequest, "委托编号格式不对"},
 		{"log without an id", func(r *EntryRequest) { r.Command, r.DelegationID = CmdLog, "" }, ErrCodeBadRequest, "委托编号格式不对"},
 		{"log of round zero of the past", func(r *EntryRequest) { r.Command, r.Run = CmdLog, -1 }, ErrCodeBadRequest, "轮次序号从 1 起"},
-		{"init with an id and a repo", func(r *EntryRequest) { r.Command, r.Repo = CmdInit, "/repo" }, ErrCodeBadRequest, "带 --id 重跑时不接 --repo 和 --name"},
+		{"init with an id and a repo", func(r *EntryRequest) { r.Command, r.Repo = CmdInit, "/repo" }, ErrCodeBadRequest, "带 --id 重跑时不接 --repo、--name 和 --title"},
+		{"init with an id and a title", func(r *EntryRequest) { r.Command, r.Title = CmdInit, "待办" }, ErrCodeBadRequest, "带 --id 重跑时不接 --repo、--name 和 --title"},
 		{"init with a relative repo", func(r *EntryRequest) { r.Command, r.DelegationID, r.Repo = CmdInit, "", "../repo" }, ErrCodeBadRequest, "--repo 必须是绝对路径"},
 		{"init with a relative cwd", func(r *EntryRequest) { r.Command, r.DelegationID, r.Cwd = CmdInit, "", "." }, ErrCodeBadRequest, "cwd 必须是绝对路径"},
 		{"init with both verify flags", func(r *EntryRequest) {

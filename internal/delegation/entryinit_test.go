@@ -406,7 +406,7 @@ func TestEntryInitRefusesWhatItCannotServe(t *testing.T) {
 		if err != nil {
 			t.Fatalf("no reply: %v", err)
 		}
-		if reply.Type != ReplyError || reply.Error != ErrCodeBadRequest || !strings.Contains(reply.Message, "带 --id 重跑时不接 --repo 和 --name") {
+		if reply.Type != ReplyError || reply.Error != ErrCodeBadRequest || !strings.Contains(reply.Message, "带 --id 重跑时不接 --repo、--name 和 --title") {
 			t.Fatalf("reply = %+v; want a bad request", reply)
 		}
 		if got := workspaces(t, er); got != made {
@@ -480,6 +480,32 @@ func TestEntryInitDetectsTheVerifyCommand(t *testing.T) {
 	_, res, _ = readInit(t, dialEntry(t, er.entry), off)
 	if res.Status != "ok" || res.VerifyCommand != "" {
 		t.Fatalf("init --no-verify-cmd = %+v", res)
+	}
+}
+
+// A delegation carries a title people can read: init saves it on one line of
+// at most 30 characters, and init --id answers with the one it has.
+func TestEntryInitSavesTheTitle(t *testing.T) {
+	er := newEntryRig(t)
+	er.installCommand("mkdir -p node_modules")
+	req := initRequest("req-1", er.repo, "web", "")
+	req.Title = "  待办加优先级\n和截止日期  "
+	_, res, _ := readInit(t, dialEntry(t, er.entry), req)
+	if res.Status != "ok" || res.Title != "待办加优先级 和截止日期" || res.Name != "web" {
+		t.Fatalf("init = %+v; want the title on one line next to the name", res)
+	}
+	if d, err := er.store.Load(res.DelegationID); err != nil || d.Title != res.Title {
+		t.Fatalf("record = %+v, %v; want the title saved", d, err)
+	}
+	_, again, _ := readInit(t, dialEntry(t, er.entry), request(CmdInit, "req-2", res.DelegationID))
+	if again.Status != "ok" || again.Title != res.Title {
+		t.Fatalf("init --id = %+v; want the saved title", again)
+	}
+
+	untitled := initRequest("req-3", er.repo, "api", "")
+	_, res, _ = readInit(t, dialEntry(t, er.entry), untitled)
+	if res.Status != "ok" || res.Title != "" {
+		t.Fatalf("init without a title = %+v; want none", res)
 	}
 }
 

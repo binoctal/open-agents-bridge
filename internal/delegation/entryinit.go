@@ -21,6 +21,7 @@ type InitResult struct {
 	Status       string `json:"status"`
 	DelegationID string `json:"delegationId,omitempty"`
 	Name         string `json:"name,omitempty"`
+	Title        string `json:"title,omitempty"`
 	Workspace    string `json:"workspace,omitempty"`
 	Branch       string `json:"branch,omitempty"`
 	SourceRepo   string `json:"sourceRepo,omitempty"`
@@ -154,7 +155,7 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 			}
 		}
 		res.Card = cardOf(d.Pinned)
-		res.DelegationID, res.Name, res.VerifyCommand = d.ID, d.Name, d.VerifyCommand
+		res.DelegationID, res.Name, res.Title, res.VerifyCommand = d.ID, d.Name, d.Title, d.VerifyCommand
 	} else {
 		repo := req.Repo
 		if repo == "" {
@@ -199,8 +200,9 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 			return
 		}
 		res.Name = nameOfBranch(tree.Branch)
+		res.Title = NormalizeTitle(req.Title)
 		if err := e.opt.Records.Create(Delegation{
-			ID: id, Name: res.Name, RepoKey: tree.RepoKey, SourceRepo: tree.SourceRepo, Project: tree.Project,
+			ID: id, Name: res.Name, Title: res.Title, RepoKey: tree.RepoKey, SourceRepo: tree.SourceRepo, Project: tree.Project,
 			Workspace: tree.Path, Branch: tree.Branch, BaseCommit: tree.BaseCommit, CreatedAt: time.Now(),
 			VerifyCommand: command, NoVerify: req.NoVerify, Root: root, Repos: repos,
 			Pinned: PinCard(cfg, time.Now()),

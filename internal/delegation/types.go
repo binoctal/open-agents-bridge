@@ -9,6 +9,7 @@ package delegation
 
 import (
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/binoctal/open-agents-bridge/internal/delegation/policy"
@@ -265,14 +266,27 @@ const (
 	VerdictUnknown = "unknown"
 )
 
+// TitleMaxRunes is the longest title a delegation keeps; a longer one is cut.
+const TitleMaxRunes = 30
+
+// NormalizeTitle is a title as a delegation keeps it: one line, trimmed, at
+// most TitleMaxRunes.
+func NormalizeTitle(title string) string {
+	return cutRunes(strings.Join(strings.Fields(title), " "), TitleMaxRunes)
+}
+
 // Schema is the layout version of the records on disk.
 const Schema = 1
 
 // Delegation is the record of one delegation: delegations/<id>/delegation.json.
 type Delegation struct {
-	Schema     int    `json:"schema"`
-	ID         string `json:"delegationId"`
-	Name       string `json:"name"`
+	Schema int    `json:"schema"`
+	ID     string `json:"delegationId"`
+	Name   string `json:"name"`
+	// Title is what people read the delegation by (12-04): one line the
+	// commander takes from its proposal, at most TitleMaxRunes; empty on
+	// records made without one, which are read by Name.
+	Title      string `json:"title,omitempty"`
 	RepoKey    string `json:"repoKey"`
 	SourceRepo string `json:"sourceRepo"`
 	// Project names the source repository on the stats channel

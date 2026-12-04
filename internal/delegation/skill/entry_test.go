@@ -38,7 +38,7 @@ func TestEntrySkillLetsTheCommanderProposeDelegation(t *testing.T) {
 	if strings.Contains(content, "要你自己改代码时，不要用这一篇") {
 		t.Error("entry skill still tells the commander to stay out unless asked")
 	}
-	for _, want := range []string{"## 委托提案", "回“开工”就开始", "用户同意", "你自己写"} {
+	for _, want := range []string{"## 委托提案", "回“开工”就开始", "用户同意", "你自己写", "- 标题：", "--title \"<提案里的标题>\""} {
 		if !strings.Contains(content, want) {
 			t.Errorf("entry skill lacks %q", want)
 		}

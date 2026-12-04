@@ -90,6 +90,7 @@ type RoleModels struct {
 type ReadinessDelegation struct {
 	DelegationID string `json:"delegationId"`
 	Name         string `json:"name"`
+	Title        string `json:"title,omitempty"`
 	Workspace    string `json:"workspace"`
 	Branch       string `json:"branch"`
 	// Rounds is how many rounds were recorded; Running is the number of the
@@ -261,7 +262,7 @@ func (e *Entry) readiness(ctx context.Context, req EntryRequest) Readiness {
 	for _, d := range delegations {
 		runs, _ := e.opt.Records.Runs(d.ID)
 		res.Delegations = append(res.Delegations, ReadinessDelegation{
-			DelegationID: d.ID, Name: d.Name, Workspace: d.Workspace, Branch: d.Branch,
+			DelegationID: d.ID, Name: d.Name, Title: d.Title, Workspace: d.Workspace, Branch: d.Branch,
 			Rounds:     len(runs),
 			Running:    e.opt.Rounds.Running(d.ID),
 			ArchivedAt: d.ArchivedAt,

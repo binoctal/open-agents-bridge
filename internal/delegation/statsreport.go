@@ -44,6 +44,7 @@ type StatPoster interface {
 type RunStat struct {
 	DelegationID        string    `json:"delegationId"`
 	DelegationName      string    `json:"delegationName"`
+	DelegationTitle     string    `json:"delegationTitle,omitempty"`
 	Project             string    `json:"project,omitempty"`
 	Run                 int       `json:"run"`
 	Role                string    `json:"role"`
@@ -89,6 +90,7 @@ func StatFromRun(d Delegation, run Run) (RunStat, bool) {
 	st := RunStat{
 		DelegationID:        d.ID,
 		DelegationName:      cutRunes(d.Name, maxStatName),
+		DelegationTitle:     NormalizeTitle(d.Title),
 		Project:             cutRunes(d.Project, maxStatProject),
 		Run:                 run.Number,
 		Role:                run.Role,

@@ -109,6 +109,7 @@ type Call struct {
 	Follow  bool
 	Repo    string
 	Name    string
+	Title   string
 	// Machine is what -d named, "" when nothing did.
 	Machine string
 	// Args are the words after -- of `delegate open`.
@@ -160,6 +161,7 @@ func (c *Client) Run(call Call) error {
 		Follow:        call.Follow,
 		Repo:          call.Repo,
 		Name:          call.Name,
+		Title:         call.Title,
 		Cwd:           dir,
 		VerifyCommand: call.VerifyCommand,
 		NoVerify:      call.NoVerify,

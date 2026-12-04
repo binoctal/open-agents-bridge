@@ -180,7 +180,7 @@ Examples:
 		},
 	}
 	delegate.AddCommand(
-		delegateCommand("init [--repo <path>] [--name <name>] [--id <id>]",
+		delegateCommand("init [--repo <path>] [--name <name>] [--title <title>] [--id <id>]",
 			"Make the workspace of a delegation",
 			`Makes the workspace of a delegation: a worktree of a repository, with
 what the saved install command asks for and with the skill of the main
@@ -205,7 +205,7 @@ The project is the repository, all its submodules and the sibling
 repositories added to the project on the delegation page: each gets a
 worktree, laid out as in the source. --only names the submodules and
 siblings to make worktrees of, separated by commas.`,
-			"machine", "repo", "name", "id", "verify-cmd", "no-verify-cmd", "refresh", "only"),
+			"machine", "repo", "name", "title", "id", "verify-cmd", "no-verify-cmd", "refresh", "only"),
 		delegateCommand("start --id <id> --message <file>",
 			"Start the first round: the task goes to the implementer",
 			`Starts the first round of a delegation: the task goes to the
@@ -439,13 +439,13 @@ func delegateCommand(use, short, long string, flags ...string) *cobra.Command {
 
 // delegateFlags are the flags of one delegation command.
 type delegateFlags struct {
-	machine, id, name, repo, message, role string
-	verifyCmd                              string
-	keepRunning, fresh, explore, follow    bool
-	noVerifyCmd, refresh                   bool
-	force, yes                             bool
-	only, commitMessage                    string
-	run                                    int
+	machine, id, name, title, repo, message, role string
+	verifyCmd                                     string
+	keepRunning, fresh, explore, follow           bool
+	noVerifyCmd, refresh                          bool
+	force, yes                                    bool
+	only, commitMessage                           string
+	run                                           int
 }
 
 // define adds to a command the flag of one name.
@@ -458,6 +458,8 @@ func (f *delegateFlags) define(cmd *cobra.Command, name string) {
 		flags.StringVar(&f.id, "id", "", "Id of the delegation, as printed by delegate init")
 	case "name":
 		flags.StringVar(&f.name, "name", "", "Short name of the delegation; its workspace and branch are named after it")
+	case "title":
+		flags.StringVar(&f.title, "title", "", "What people read the delegation by, one line of at most 30 characters (e.g. the task in a few words)")
 	case "repo":
 		flags.StringVar(&f.repo, "repo", "", "Repository the workspace is made from, an absolute path (default: the repository of this directory)")
 	case "message":
@@ -509,7 +511,7 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 	call.KeepRunning, call.Fresh, call.Run, call.Follow = f.keepRunning, f.fresh, f.run, f.follow
 	call.Explore = f.explore
 	call.VerifyCommand, call.NoVerify, call.Refresh = f.verifyCmd, f.noVerifyCmd, f.refresh
-	call.Repo, call.Name = f.repo, f.name
+	call.Repo, call.Name, call.Title = f.repo, f.name, f.title
 	call.Only, call.CommitMessage = f.only, f.commitMessage
 	call.Force, call.Confirm = f.force, f.yes
 	switch call.Command {

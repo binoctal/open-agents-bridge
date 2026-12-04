@@ -116,6 +116,7 @@ type EntryRequest struct {
 	Follow        bool   `json:"follow,omitempty"`
 	Repo          string `json:"repo,omitempty"`
 	Name          string `json:"name,omitempty"`
+	Title         string `json:"title,omitempty"`
 	Cwd           string `json:"cwd,omitempty"`
 	CommanderHost string `json:"commanderBaseUrlHost,omitempty"`
 	// VerifyCommand is the command init saves for the bridge to run after
@@ -193,8 +194,8 @@ func (r EntryRequest) problem() (code, message string) {
 			if !ValidID(r.DelegationID) {
 				return badID()
 			}
-			if r.Repo != "" || r.Name != "" {
-				return ErrCodeBadRequest, "带 --id 重跑时不接 --repo 和 --name：工作区是已经建好的那一个"
+			if r.Repo != "" || r.Name != "" || r.Title != "" {
+				return ErrCodeBadRequest, "带 --id 重跑时不接 --repo、--name 和 --title：委托是已经建好的那一个"
 			}
 		}
 		for _, where := range []struct{ flag, value string }{{"--repo", r.Repo}, {"cwd", r.Cwd}} {

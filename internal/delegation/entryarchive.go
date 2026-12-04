@@ -21,6 +21,7 @@ type ArchiveResult struct {
 	Status       string                `json:"status"`
 	DelegationID string                `json:"delegationId"`
 	Name         string                `json:"name,omitempty"`
+	Title        string                `json:"title,omitempty"`
 	Repos        []workspace.RepoState `json:"repos"`
 	Removed      []string              `json:"removed"`
 	ArchivedAt   *time.Time            `json:"archivedAt,omitempty"`
@@ -31,6 +32,7 @@ type ArchiveResult struct {
 type PruneCandidate struct {
 	DelegationID string    `json:"delegationId"`
 	Name         string    `json:"name"`
+	Title        string    `json:"title,omitempty"`
 	Branch       string    `json:"branch"`
 	CreatedAt    time.Time `json:"createdAt"`
 	// Safe tells whether it can be archived without --force; Reason says why
@@ -118,7 +120,7 @@ func (e *Entry) archiveOne(ctx context.Context, id string, force bool) ArchiveRe
 		}
 		return nil
 	})
-	res.Name = d.Name
+	res.Name, res.Title = d.Name, d.Title
 	var unsafe *errUnsafe
 	switch {
 	case errors.As(err, &unsafe):
@@ -165,7 +167,7 @@ func (e *Entry) prune(ctx context.Context, req EntryRequest, out replyWriter) {
 		if d.ArchivedAt != nil {
 			continue
 		}
-		c := PruneCandidate{DelegationID: d.ID, Name: d.Name, Branch: d.Branch, CreatedAt: d.CreatedAt}
+		c := PruneCandidate{DelegationID: d.ID, Name: d.Name, Title: d.Title, Branch: d.Branch, CreatedAt: d.CreatedAt}
 		if e.opt.Rounds.Running(d.ID) > 0 {
 			c.Reason = ErrArchiveBusy.Error()
 		} else if states, err := statesOf(ctx, d); err != nil {

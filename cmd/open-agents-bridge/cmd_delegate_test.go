@@ -226,7 +226,7 @@ func TestDelegateCommandsTakeOnlyTheirOwnFlags(t *testing.T) {
 	want := map[string][]string{
 		"archive": {"force", "help", "id", "machine"},
 		"cancel":  {"help", "id", "machine"},
-		"init":    {"help", "id", "machine", "name", "no-verify-cmd", "only", "refresh", "repo", "verify-cmd"},
+		"init":    {"help", "id", "machine", "name", "no-verify-cmd", "only", "refresh", "repo", "title", "verify-cmd"},
 		"log":     {"follow", "help", "id", "machine", "run"},
 		"merge":   {"commit-message", "help", "id", "machine"},
 		"open":    {"help", "id", "machine"},
