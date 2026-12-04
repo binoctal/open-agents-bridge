@@ -45,6 +45,9 @@ const (
 	CmdCancel = "cancel"
 	CmdOpen   = "open"
 	CmdMerge  = "merge"
+	// CmdUnlock releases the rework gate; it comes in online only, from a
+	// person on the web (remote.go), and is not one of EntryCommands.
+	CmdUnlock = "unlock"
 )
 
 // EntryCommands lists the commands in the order the help shows them.
@@ -269,6 +272,10 @@ func (s managerRounds) Snapshot(delegationID string) (Snapshot, error) {
 }
 
 func (s managerRounds) Running(delegationID string) int { return s.m.Running(delegationID) }
+
+func (s managerRounds) Unlock(delegationID, note, origin string) (Gate, error) {
+	return s.m.Unlock(delegationID, note, origin)
+}
 
 // Toolchain is implemented by an engine that can say what the environment of
 // the bridge lacks for a session of its engine: "" when nothing is missing.

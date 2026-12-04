@@ -2,6 +2,7 @@ package delegation
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -95,7 +96,7 @@ func (e *Entry) pump(lines <-chan Event, buf *lineBuffer) {
 // refusedResult is the answer to a round that was never submitted: the shape
 // of a result, the reason of the refusal, and nothing that ran.
 func refusedResult(delegationID, role string, err error) Result {
-	return Result{
+	res := Result{
 		DelegationID:   delegationID,
 		Role:           role,
 		Status:         StatusRefused,
@@ -103,6 +104,13 @@ func refusedResult(delegationID, role string, err error) Result {
 		CommandsDenied: []DeniedCommand{},
 		Reason:         err.Error(),
 	}
+	var held *GateError
+	if errors.As(err, &held) {
+		res.Status = StatusNeedsHuman
+		gate := held.Gate
+		res.Gate = &gate
+	}
+	return res
 }
 
 // StatusResult is the answer of `delegate status --id`: the snapshot of the

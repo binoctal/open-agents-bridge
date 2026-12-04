@@ -1352,6 +1352,16 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		verdict, criteria, note := AcceptanceOf(r.answer.text())
 		res.Verdict, res.Criteria, res.VerdictNote = &verdict, criteria, note
 	}
+	if r.req.Role == RoleImplementer && !r.req.Explore && status != StatusRefused {
+		if status == StatusCompleted {
+			res.Escalations = EscalationsOf(r.answer.text())
+		}
+		// Evidence, not a verdict: a test file that could not be read
+		// leaves the list out rather than failing the round.
+		if touched, err := r.d.TestChanges(); err == nil && len(touched) > 0 {
+			res.TestsTouched = touched
+		}
+	}
 	started, ended := r.started, now
 	run := Run{
 		DelegationID:          r.d.ID,
@@ -1382,6 +1392,8 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		Verdict:               res.Verdict,
 		Criteria:              res.Criteria,
 		VerdictNote:           res.VerdictNote,
+		Escalations:           res.Escalations,
+		TestsTouched:          res.TestsTouched,
 		Reason:                reason,
 		Finished:              true,
 	}

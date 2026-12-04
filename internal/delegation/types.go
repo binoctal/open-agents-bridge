@@ -301,6 +301,9 @@ type Delegation struct {
 	// run with these members and templates whatever the delegation page says
 	// later. Records made before pinning have none and read the card live.
 	Pinned *PinnedCard `json:"pinned,omitempty"`
+	// Unlocks are the releases of the rework gate, oldest first; only a
+	// person on the web makes one (gate.go).
+	Unlocks []Unlock `json:"unlocks,omitempty"`
 }
 
 // PinnedCard is the settings part of the config a delegation keeps from init.
@@ -374,6 +377,15 @@ func (d Delegation) ChangedFiles() ([]string, error) {
 	return workspace.ProjectChangedFiles(d.Workspace, d.Repos)
 }
 
+// TestTouch is a test file the delegation touched (workspace.TestChange).
+type TestTouch = workspace.TestChange
+
+// TestChanges lists the test files of every worktree that differ from the
+// delegation's base commits.
+func (d Delegation) TestChanges() ([]TestTouch, error) {
+	return workspace.ProjectTestChanges(d.Workspace, d.BaseCommit, d.Repos)
+}
+
 // Fingerprint sums up every worktree of the delegation.
 func (d Delegation) Fingerprint() (string, error) {
 	if len(d.Repos) == 0 {
@@ -439,6 +451,9 @@ type Run struct {
 	// the verdict (AcceptanceOf).
 	Criteria    []Criterion `json:"criteria,omitempty"`
 	VerdictNote string      `json:"verdictNote,omitempty"`
+	// Escalations and TestsTouched: see Result.
+	Escalations  []Escalation `json:"escalations,omitempty"`
+	TestsTouched []TestTouch  `json:"testsTouched,omitempty"`
 	// Reason says why the round ended in a status other than completed.
 	Reason string `json:"reason,omitempty"`
 	// Finished is the "over" mark: nothing that arrives later is recorded.
@@ -481,9 +496,17 @@ type Result struct {
 	// and what corrected the verdict, when its answer listed them.
 	Criteria    []Criterion `json:"criteria,omitempty"`
 	VerdictNote string      `json:"verdictNote,omitempty"`
-	Reason      string      `json:"reason,omitempty"`
-	Record      string      `json:"record"`
-	ElapsedMs   int64       `json:"elapsedMs"`
+	// Escalations are the questions an implementer handed to the commander
+	// instead of guessing; such a round does not count as a failed check.
+	Escalations []Escalation `json:"escalations,omitempty"`
+	// TestsTouched lists test files the delegation changed, deleted or
+	// weakened against its base commit (implementer rounds only).
+	TestsTouched []TestTouch `json:"testsTouched,omitempty"`
+	// Gate is set when the rework gate held the round (StatusNeedsHuman).
+	Gate      *Gate  `json:"gate,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	Record    string `json:"record"`
+	ElapsedMs int64  `json:"elapsedMs"`
 }
 
 // VerifyResult is one run of a delegation's verify command. ExitCode is -1

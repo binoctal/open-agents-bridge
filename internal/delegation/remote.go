@@ -3,6 +3,7 @@ package delegation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"unicode/utf8"
 )
 
@@ -32,6 +33,9 @@ type RemoteCommand struct {
 type RemoteSource struct {
 	SessionID string `json:"sessionId"`
 	GrantID   string `json:"grantId"`
+	// Origin is "user" when a person on the web sent the command with their
+	// own token (the cockpit); the API sets it, a session cannot.
+	Origin string `json:"origin,omitempty"`
 }
 
 // RemoteArgs carries what each command needs; a field a command does not use
@@ -49,6 +53,8 @@ type RemoteArgs struct {
 	NoVerify      bool   `json:"noVerify,omitempty"`
 	Refresh       bool   `json:"refresh,omitempty"`
 	Only          string `json:"only,omitempty"`
+	// Note is unlock's: what the person decided, kept with the unlock.
+	Note string `json:"note,omitempty"`
 }
 
 // RemoteReply is the JSON body of a delegation:command_result message. ok is
@@ -93,6 +99,17 @@ func (c RemoteCommand) problem() (code, message string) {
 	}
 	switch c.Command {
 	case CmdInit, CmdStart, CmdSend, CmdStatus, CmdLog, CmdCancel:
+	case CmdUnlock:
+		// Only a person releases the rework gate: the cockpit sends it with
+		// the user's own token, no session and no grant behind it. A
+		// steering session — the commander itself — cannot.
+		switch {
+		case c.Source.Origin != UnlockOriginUser || c.Source.SessionID != "" || c.Source.GrantID != "":
+			return ErrCodeBadRequest, ErrUnlockOrigin.Error()
+		case !ValidID(c.DelegationID):
+			return ErrCodeBadRequest, ErrBadID.Error()
+		}
+		return "", ""
 	case CmdOpen:
 		return ErrCodeBadRequest, "open 没有线上形式：它启动的是本机终端"
 	case CmdMerge:
@@ -163,6 +180,9 @@ func (e *Entry) ServeRemote(ctx context.Context, payload []byte) RemoteReply {
 	if code, message := cmd.problem(); code != "" {
 		e.opt.Logf("线上委托命令被拒：%s（%s）", message, code)
 		return RemoteReply{CorrelationID: cmd.CorrelationID, OK: false, Refusal: code + ": " + message}
+	}
+	if cmd.Command == CmdUnlock {
+		return e.remoteUnlock(cmd)
 	}
 	src := &Source{Kind: SourceKindCloudSession, SessionID: cmd.Source.SessionID, GrantID: cmd.Source.GrantID}
 
@@ -382,4 +402,47 @@ func DecodeRemoteCommand(payload []byte) (RemoteCommand, error) {
 	var cmd RemoteCommand
 	err := json.Unmarshal(payload, &cmd)
 	return cmd, err
+}
+
+// Unlocker is what a round source offers when it keeps a rework gate; the
+// bridge's Manager does.
+type Unlocker interface {
+	Unlock(delegationID, note, origin string) (Gate, error)
+}
+
+// UnlockResult is the answer of an unlock.
+type UnlockResult struct {
+	Command      string `json:"command"`
+	DelegationID string `json:"delegationId"`
+	Status       string `json:"status"`
+	Reason       string `json:"reason,omitempty"`
+	Gate         *Gate  `json:"gate,omitempty"`
+}
+
+// remoteUnlock releases the rework gate of a delegation for a person on the
+// web. It has no local form: the commander runs on this machine, and the
+// gate is there to stop it from going on alone.
+func (e *Entry) remoteUnlock(cmd RemoteCommand) RemoteReply {
+	reply := RemoteReply{CorrelationID: cmd.CorrelationID, OK: true}
+	res := UnlockResult{Command: CmdUnlock, DelegationID: cmd.DelegationID, Status: "ok"}
+	u, ok := e.opt.Rounds.(Unlocker)
+	if !ok {
+		reply.OK, reply.Refusal = false, ErrCodeUnsupported+": 这个 bridge 没有返工闸门"
+		return reply
+	}
+	gate, err := u.Unlock(cmd.DelegationID, cmd.Args.Note, cmd.Source.Origin)
+	if err != nil {
+		res.Status, res.Reason = StatusFailed, err.Error()
+	}
+	if err == nil || errors.Is(err, ErrNotBlocked) {
+		res.Gate = &gate
+	}
+	data, merr := encodeLine(res)
+	if merr != nil {
+		reply.OK, reply.Refusal = false, ErrCodeInternal+": "+merr.Error()
+		return reply
+	}
+	reply.Data = data
+	e.opt.Logf("委托 %s 收到网页解锁请求（%s）", cmd.DelegationID, res.Status)
+	return reply
 }

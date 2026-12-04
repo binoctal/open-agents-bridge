@@ -117,6 +117,8 @@ type Options struct {
 	// the delegation ended and its record was written — the stats upload
 	// hangs off it.
 	OnRoundEnd func(delegationID string)
+	// ReworkLimit overrides DefaultReworkLimit when above zero.
+	ReworkLimit int
 }
 
 // Request is one round asked for. A `start` is an implementer's `send`.
@@ -246,6 +248,9 @@ type Snapshot struct {
 	CommandsDenied        []DeniedCommand `json:"commandsDenied"`
 	LastAssistantText     string          `json:"lastAssistantText"`
 	Rounds                []RoundRow      `json:"rounds"`
+	// Gate is the rework gate: failed checks in a row, and whether
+	// implementer rounds are held until a person unlocks on the web.
+	Gate *Gate `json:"gate,omitempty"`
 }
 
 // Manager runs the delegated rounds of one bridge. Rounds of one project run
@@ -415,6 +420,15 @@ func (m *Manager) Submit(req Request) (*Ticket, error) {
 	case !errors.Is(err, ErrNotFound):
 		return nil, fmt.Errorf("委托记录读不了：%w", err)
 	}
+	if req.Role == RoleImplementer && !req.Explore {
+		runs, err := m.opt.Store.Runs(req.DelegationID)
+		if err != nil {
+			return nil, fmt.Errorf("委托记录读不了：%w", err)
+		}
+		if g := gateOf(d, runs, m.reworkLimit()); g.Blocked {
+			return nil, &GateError{Gate: g}
+		}
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -582,6 +596,8 @@ func (m *Manager) Snapshot(delegationID string) (Snapshot, error) {
 		CommandsDenied: []DeniedCommand{},
 		Rounds:         make([]RoundRow, 0, len(runs)),
 	}
+	gate := gateOf(d, runs, m.reworkLimit())
+	snap.Gate = &gate
 	for _, run := range runs {
 		snap.Rounds = append(snap.Rounds, RoundRow{
 			Run:               run.Number,
@@ -1053,6 +1069,8 @@ func (m *Manager) resultOf(run Run) Result {
 		Verdict:                 run.Verdict,
 		Criteria:                run.Criteria,
 		VerdictNote:             run.VerdictNote,
+		Escalations:             run.Escalations,
+		TestsTouched:            run.TestsTouched,
 		Reason:                  run.Reason,
 		Record:                  m.opt.Store.RunPath(run.DelegationID, run.Number, run.Role),
 		ElapsedMs:               run.ElapsedMs,

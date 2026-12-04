@@ -1,0 +1,198 @@
+package delegation
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// The rework gate (docs/delegation-loop-hardening-proposal.md, proposal 1):
+// after too many failed checks in a row the bridge stops taking implementer
+// rounds until a person unlocks the delegation on the web. One retry fixes
+// most slips; a third failure in a row says the plan, not the attempt, is
+// wrong, and the commander must not spin on it alone.
+
+// DefaultReworkLimit is how many failed checks in a row are tolerated; the
+// next implementer round after one more is refused.
+const DefaultReworkLimit = 2
+
+// StatusNeedsHuman is the status of a refused round whose delegation is held
+// by the rework gate.
+const StatusNeedsHuman = "needs_human"
+
+// UnlockOriginUser marks an unlock a person made from the web.
+const UnlockOriginUser = "user"
+
+// Unlock is one release of the rework gate. Failures before At no longer
+// count.
+type Unlock struct {
+	At     time.Time `json:"at"`
+	Note   string    `json:"note,omitempty"`
+	Origin string    `json:"origin"`
+}
+
+// GateFailure is one failed check counted by the gate.
+type GateFailure struct {
+	Run     int    `json:"run"`
+	Role    string `json:"role"`
+	Summary string `json:"summary"`
+}
+
+// Gate is the state of the rework gate of a delegation.
+type Gate struct {
+	FailStreak int  `json:"failStreak"`
+	Limit      int  `json:"limit"`
+	Blocked    bool `json:"blocked"`
+	// Failures are the last failed checks of the streak, newest last.
+	Failures []GateFailure `json:"failures"`
+	// UnlockedAt is when the gate was last released, if ever.
+	UnlockedAt *time.Time `json:"unlockedAt,omitempty"`
+}
+
+// maxGateFailures bounds the failures a gate carries.
+const maxGateFailures = 2
+
+// MaxUnlockNoteChars bounds the note of an unlock.
+const MaxUnlockNoteChars = 500
+
+// GateError refuses an implementer round of a held delegation.
+type GateError struct{ Gate Gate }
+
+func (e *GateError) Error() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "连续 %d 次检查没通过（上限 %d），这个委托已暂停执行者轮，需要人来决定下一步。", e.Gate.FailStreak, e.Gate.Limit)
+	for _, f := range e.Gate.Failures {
+		fmt.Fprintf(&b, "第 %d 轮（%s）：%s。", f.Run, f.Role, f.Summary)
+	}
+	b.WriteString("请把情况告诉用户：在网页「委托」页解锁后才能继续；也可以先发一个调研轮（--explore）弄清原因。")
+	return b.String()
+}
+
+// gateOf counts the failed checks in a row among the finished rounds,
+// leaving out those that ended before the last unlock. An acceptor's PASS
+// ends a streak; an acceptor's FAIL and a verify command that failed after a
+// completed implementer round add to it. Rounds that did not complete, and
+// implementer rounds that asked the commander to decide, count neither way.
+func gateOf(d Delegation, runs []Run, limit int) Gate {
+	g := Gate{Limit: limit, Failures: []GateFailure{}}
+	var since time.Time
+	if n := len(d.Unlocks); n > 0 {
+		at := d.Unlocks[n-1].At
+		g.UnlockedAt = &at
+		since = at
+	}
+	var failures []GateFailure
+	for _, run := range runs {
+		if !run.Finished || run.EndedAt == nil || !run.EndedAt.After(since) {
+			continue
+		}
+		switch run.Role {
+		case RoleAcceptor:
+			if run.Status != StatusCompleted || run.Verdict == nil {
+				continue
+			}
+			switch *run.Verdict {
+			case VerdictPass:
+				failures = nil
+			case VerdictFail:
+				failures = append(failures, GateFailure{Run: run.Number, Role: run.Role, Summary: acceptorFailSummary(run)})
+			}
+		case RoleImplementer:
+			if run.Explore || run.Status != StatusCompleted || run.Verify == nil || len(run.Escalations) > 0 {
+				continue
+			}
+			if v := run.Verify; v.Problem == "" && v.ExitCode != 0 {
+				failures = append(failures, GateFailure{Run: run.Number, Role: run.Role, Summary: verifyFailSummary(*v)})
+			}
+		}
+	}
+	g.FailStreak = len(failures)
+	g.Blocked = g.FailStreak > limit
+	if len(failures) > maxGateFailures {
+		failures = failures[len(failures)-maxGateFailures:]
+	}
+	if failures != nil {
+		g.Failures = failures
+	}
+	return g
+}
+
+func acceptorFailSummary(run Run) string {
+	var unmet []string
+	for _, c := range run.Criteria {
+		if c.Status == CriterionNotMet {
+			unmet = append(unmet, c.ID)
+		}
+	}
+	if len(unmet) == 0 {
+		return "验收没通过"
+	}
+	return "验收没通过，未满足：" + Cut(strings.Join(unmet, ", "), 200)
+}
+
+func verifyFailSummary(v VerifyResult) string {
+	last := ""
+	lines := strings.Split(strings.TrimSpace(v.Output), "\n")
+	if n := len(lines); n > 0 {
+		last = strings.TrimSpace(lines[n-1])
+	}
+	s := fmt.Sprintf("验证命令 %s 退出码 %d", Cut(oneLine(v.Command), 120), v.ExitCode)
+	if last != "" {
+		s += "，最后一行：" + Cut(oneLine(last), 200)
+	}
+	return s
+}
+
+// ErrUnlockOrigin: only a person on the web unlocks a delegation.
+var ErrUnlockOrigin = errors.New("只有用户在网页上可以解锁委托；指挥者不能给自己解锁")
+
+// ErrNotBlocked: there is nothing to unlock.
+var ErrNotBlocked = errors.New("这个委托没有被返工闸门暂停，不需要解锁")
+
+// Unlock releases the rework gate of a delegation: the failures so far stop
+// counting. Only an unlock that came from a person on the web is accepted.
+func (m *Manager) Unlock(delegationID, note, origin string) (Gate, error) {
+	if origin != UnlockOriginUser {
+		return Gate{}, ErrUnlockOrigin
+	}
+	m.submitMu.Lock()
+	defer m.submitMu.Unlock()
+	d, err := m.opt.Store.Load(delegationID)
+	if err != nil {
+		return Gate{}, err
+	}
+	runs, err := m.opt.Store.Runs(delegationID)
+	if err != nil {
+		return Gate{}, fmt.Errorf("委托记录读不了：%w", err)
+	}
+	if g := gateOf(d, runs, m.reworkLimit()); !g.Blocked {
+		return g, ErrNotBlocked
+	}
+	now := time.Now()
+	d.Unlocks = append(d.Unlocks, Unlock{At: now, Note: Cut(strings.TrimSpace(note), MaxUnlockNoteChars), Origin: origin})
+	if err := m.opt.Store.Save(d); err != nil {
+		return Gate{}, fmt.Errorf("委托记录写不了：%w", err)
+	}
+	return gateOf(d, runs, m.reworkLimit()), nil
+}
+
+// GateOf reads the rework gate of a delegation.
+func (m *Manager) GateOf(delegationID string) (Gate, error) {
+	d, err := m.opt.Store.Load(delegationID)
+	if err != nil {
+		return Gate{}, err
+	}
+	runs, err := m.opt.Store.Runs(delegationID)
+	if err != nil {
+		return Gate{}, err
+	}
+	return gateOf(d, runs, m.reworkLimit()), nil
+}
+
+func (m *Manager) reworkLimit() int {
+	if m.opt.ReworkLimit > 0 {
+		return m.opt.ReworkLimit
+	}
+	return DefaultReworkLimit
+}
