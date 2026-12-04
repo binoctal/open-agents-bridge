@@ -470,27 +470,9 @@ func (b *Bridge) probeHostLoginModels(engineID string) ([]string, string) {
 		return nil, "no_list"
 	}
 	sort.Strings(models)
-	return withAliases(eng, models), ""
-}
-
-// withAliases puts the engine's own short names before a platform's list,
-// leaving out any the list already has.
-func withAliases(eng engine.Engine, models []string) []string {
-	ma, ok := eng.(engine.ModelAliases)
-	if !ok {
-		return models
-	}
-	seen := make(map[string]bool, len(models))
-	for _, m := range models {
-		seen[m] = true
-	}
-	out := make([]string, 0, len(models)+4)
-	for _, a := range ma.ModelAliases() {
-		if !seen[a] {
-			out = append(out, a)
-		}
-	}
-	return append(out, models...)
+	// Full model names only: the card never stores an alias such as opus,
+	// which names a different model on every platform and release.
+	return models, ""
 }
 
 // toolHookCommand makes the command a delegated session runs before each tool

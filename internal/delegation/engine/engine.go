@@ -169,12 +169,6 @@ type LocalSources interface {
 	CopyLocalSettings(sourceRepo, workspace string, overwrite bool) (status, rel string, err error)
 }
 
-// ModelAliases is optional: an engine implements it when it resolves some
-// short names to a model itself. They are offered before a platform's list.
-type ModelAliases interface {
-	ModelAliases() []string
-}
-
 // HostLogin is optional: an engine implements it when a role of the global
 // source may run on this machine's own login when the global settings name
 // no platform or credential (ADR 0004).

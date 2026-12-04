@@ -211,12 +211,6 @@ func hasCredential(vars map[string]string) bool {
 	return false
 }
 
-// ModelAliases are the names offered before a platform's model list: Claude
-// Code resolves them itself, as its /model command does (pinsFor).
-func (e *Engine) ModelAliases() []string {
-	return []string{"opus", "sonnet", "haiku", "fable"}
-}
-
 // ID is the value stored on the card.
 func (e *Engine) ID() string { return engineID }
 
