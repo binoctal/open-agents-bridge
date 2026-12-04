@@ -54,8 +54,16 @@ func delegateMachine(flag string) (string, error) {
 		if len(names) == 0 {
 			return "", errors.New("machine name is required: pass -d <machine>. No machines are paired yet: run 'open-agents-bridge pair' first")
 		}
-		if id, ok := onlyMachine(names); ok {
+		id, running := onlyMachine(names)
+		if id != "" {
 			return id, nil
+		}
+		if running == 0 {
+			// Nothing to choose between: no bridge runs at all. Say so with
+			// the code of a bridge that is down, not as a wrong command line.
+			return "", &delegation.ExitError{Code: delegation.ExitNoBridge, Message: fmt.Sprintf(
+				"bridge 没有在运行：这台电脑配对了几台机器（%s），没有一台的 bridge 在跑。委托命令不会代为启动 bridge：请先运行 open-agents-bridge start -d <电脑名>，再重试这条命令",
+				strings.Join(names, ", "))}
 		}
 		return "", fmt.Errorf("machine name is required: pass -d <machine>. Paired machines: %s", strings.Join(names, ", "))
 	}
@@ -70,9 +78,10 @@ func delegateMachine(flag string) (string, error) {
 }
 
 // onlyMachine is the machine nothing has to name: the one paired machine, or
-// — among several — the one whose bridge is running here. Machines without
-// an id do not count.
-func onlyMachine(names []string) (string, bool) {
+// — among several — the one whose bridge is running here ("" when there is
+// none such), and how many of their bridges run. Machines without an id do
+// not count.
+func onlyMachine(names []string) (string, int) {
 	var ids []string
 	for _, name := range names {
 		if cfg, err := config.LoadMachine(name); err == nil && cfg.MachineID != "" {
@@ -80,7 +89,7 @@ func onlyMachine(names []string) (string, bool) {
 		}
 	}
 	if len(ids) == 1 {
-		return ids[0], true
+		return ids[0], 1
 	}
 	var running []string
 	for _, id := range ids {
@@ -89,9 +98,9 @@ func onlyMachine(names []string) (string, bool) {
 		}
 	}
 	if len(running) == 1 {
-		return running[0], true
+		return running[0], 1
 	}
-	return "", false
+	return "", len(running)
 }
 
 // bridgeListening tells whether a bridge answers on the local entry socket.

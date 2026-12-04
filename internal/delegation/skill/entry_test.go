@@ -22,6 +22,33 @@ func TestEntrySkillNamesItselfAndPointsAtTheWorkspaceSkill(t *testing.T) {
 	}
 }
 
+// The commander decides to delegate on its own once a requirement is settled
+// (decided 12-04): the trigger is not a keyword the user has to say, and
+// nothing starts before the user agreed to a proposal.
+func TestEntrySkillLetsTheCommanderProposeDelegation(t *testing.T) {
+	content := string(EntryContent())
+	end := strings.Index(content[4:], "\n---\n")
+	if end < 0 {
+		t.Fatal("entry skill has no frontmatter")
+	}
+	front := content[:end+4]
+	if !strings.Contains(front, "description: 和用户谈定了一项要改代码的需求") {
+		t.Errorf("description does not trigger on a settled requirement:\n%s", front)
+	}
+	if strings.Contains(content, "要你自己改代码时，不要用这一篇") {
+		t.Error("entry skill still tells the commander to stay out unless asked")
+	}
+	for _, want := range []string{"## 委托提案", "回“开工”就开始", "用户同意", "你自己写"} {
+		if !strings.Contains(content, want) {
+			t.Errorf("entry skill lacks %q", want)
+		}
+	}
+	// The proposal comes before init.
+	if strings.Index(content, "## 委托提案") > strings.Index(content, "delegate init") {
+		t.Error("init is described before the proposal")
+	}
+}
+
 func TestInstallEntryWritesUpdatesAndLeavesOthersAlone(t *testing.T) {
 	dir := t.TempDir()
 	path, outcome, err := InstallEntry(dir)

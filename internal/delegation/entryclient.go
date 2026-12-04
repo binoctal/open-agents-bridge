@@ -190,6 +190,11 @@ func (c *Client) Run(call Call) error {
 	}
 	machine, err := c.ResolveMachine(call.Machine)
 	if err != nil {
+		// A resolver that knows the bridge is down says so with its own code.
+		var exit *ExitError
+		if errors.As(err, &exit) {
+			return fail(exit.Code, "%s", exit.Message)
+		}
 		return fail(ExitUsage, "%v", err)
 	}
 	// The id is the first line of the output of a command that starts a

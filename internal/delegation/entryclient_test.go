@@ -217,6 +217,15 @@ func TestClientRefusesACommandThatIsWrong(t *testing.T) {
 	if e.Code != ExitUsage || e.Message != "machine name is required" {
 		t.Errorf("the command ended with %d %q", e.Code, e.Message)
 	}
+
+	// A resolver that found no bridge running keeps its exit code.
+	cc.ResolveMachine = func(string) (string, error) {
+		return "", &ExitError{Code: ExitNoBridge, Message: "bridge 没有在运行"}
+	}
+	e = exitOf(t, cc.Run(Call{Command: CmdStatus}))
+	if e.Code != ExitNoBridge || e.Message != "bridge 没有在运行" {
+		t.Errorf("no bridge: the command ended with %d %q", e.Code, e.Message)
+	}
 }
 
 // Exit 3 is the bridge's absence, said as such: the command does not start a

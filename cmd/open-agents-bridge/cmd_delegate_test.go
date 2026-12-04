@@ -856,7 +856,10 @@ func TestDelegateMachinePicksTheOneRunningBridge(t *testing.T) {
 	bridgeListening = func(path string) bool { return running[path] }
 	socket := func(id string) string { return delegation.SocketPath(config.ConfigDir(), id) }
 
-	if _, err := delegateMachine(""); err == nil || !strings.Contains(err.Error(), "Paired machines: laptop, work") {
+	// None running is a bridge that is down (exit 3), not a wrong command line.
+	_, err := delegateMachine("")
+	var exit *delegation.ExitError
+	if !errors.As(err, &exit) || exit.Code != delegation.ExitNoBridge || !strings.Contains(exit.Message, "laptop, work") {
 		t.Errorf("none running: %v", err)
 	}
 	running[socket("machine-laptop")] = true
