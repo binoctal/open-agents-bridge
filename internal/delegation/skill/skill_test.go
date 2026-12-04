@@ -6,13 +6,14 @@ import (
 	"testing"
 )
 
-// headings are the skill's eight sections: seven ways of working that must
+// headings are the skill's nine sections: eight ways of working that must
 // read the same whatever tool the main session runs in, then the tool part.
 var headings = []string{
 	"## 开工前",
 	"## 固定节奏",
 	"## 分工",
 	"## 原话与完成标准",
+	"## 大任务先复述",
 	"## 每轮汇报",
 	"## 可以自己动手的条件",
 	"## 验收通过之后",
@@ -228,5 +229,21 @@ func TestFilesListsTheSkillRelativeToItsDirectory(t *testing.T) {
 	}
 	if _, ok := files["SKILL.md"]; !ok {
 		t.Errorf("Files = %v, want SKILL.md among them", files)
+	}
+}
+
+// ADR 0007: the bridge refuses a brief without its sections, and a large task
+// is read back before the first implementation round.
+func TestWaysOfWorkingExplainTheBriefCheckAndTheReadback(t *testing.T) {
+	working, tool := skillText(t)
+	for _, want := range []string{"怎么验", "【改动文件】", "【复述已确认】", "最多 3 轮复述", "bridge 附上的最近一次验证"} {
+		if !strings.Contains(working, want) {
+			t.Errorf("the ways of working lack %q", want)
+		}
+	}
+	for _, want := range []string{"--readback", "readback: true", "没过格式检查"} {
+		if !strings.Contains(tool, want) {
+			t.Errorf("the tool part lacks %q", want)
+		}
 	}
 }

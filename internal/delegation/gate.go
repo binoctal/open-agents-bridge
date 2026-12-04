@@ -99,7 +99,7 @@ func gateOf(d Delegation, runs []Run, limit int) Gate {
 				failures = append(failures, GateFailure{Run: run.Number, Role: run.Role, Summary: acceptorFailSummary(run)})
 			}
 		case RoleImplementer:
-			if run.Explore || run.Status != StatusCompleted || run.Verify == nil || len(run.Escalations) > 0 {
+			if run.Explore || run.Readback || run.Status != StatusCompleted || run.Verify == nil || len(run.Escalations) > 0 {
 				continue
 			}
 			if v := run.Verify; v.Problem == "" && v.ExitCode != 0 {

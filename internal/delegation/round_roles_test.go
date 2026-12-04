@@ -305,7 +305,7 @@ func TestRoundFirstUseIsProvedOncePerRoleAndConfiguration(t *testing.T) {
 		}
 	}
 	// The check got its text and nothing of the tasks.
-	if got := r.prompts(RoleReviewer); !sameList(got, "评审：one", "评审：two") {
+	if got := r.prompts(RoleReviewer); !sameList(got, "评审："+asked(RoleReviewer, "one"), "评审："+asked(RoleReviewer, "two")) {
 		t.Errorf("task prompts = %q", got)
 	}
 }

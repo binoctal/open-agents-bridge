@@ -179,7 +179,7 @@ func TestRoundsRunOneAtATimeInOrder(t *testing.T) {
 		t.Fatalf("%d turns ran, want %d", len(spans), len(messages))
 	}
 	for i, span := range spans {
-		if span.prompt != "评审："+messages[i] {
+		if span.prompt != "评审："+asked(RoleReviewer, messages[i]) {
 			t.Errorf("turn %d was asked %q", i+1, span.prompt)
 		}
 		if span.end == 0 || (i > 0 && spans[i-1].end > span.start) {
@@ -674,7 +674,7 @@ func TestRestartMarksOpenRoundsInterruptedAndNeverReruns(t *testing.T) {
 		t.Errorf("the round after the restart = %d, session %q, answer %q; want the next round with a session of its own",
 			fresh.Run, fresh.Session, fresh.FinalMessage)
 	}
-	want := []string{"任务：干做过的", "任务：干没做完", "任务：干重启之后"}
+	want := []string{"任务：" + asked(RoleImplementer, "干做过的"), "任务：" + asked(RoleImplementer, "干没做完"), "任务：" + asked(RoleImplementer, "干重启之后")}
 	if got := r.prompts(RoleImplementer); !reflect.DeepEqual(got, want) {
 		t.Errorf("the implementer was asked %q, want %q: nothing runs twice", got, want)
 	}
@@ -780,7 +780,7 @@ func TestCallerReleaseCancelsUnlessAskedToKeepRunning(t *testing.T) {
 		// The running round is not disturbed, the waiting round never reached
 		// the model, and its place is free.
 		assertStatus(t, r.wait(first), StatusCompleted)
-		if prompts := r.prompts(RoleImplementer); !reflect.DeepEqual(prompts, []string{"任务：干先跑"}) {
+		if prompts := r.prompts(RoleImplementer); !reflect.DeepEqual(prompts, []string{"任务：" + asked(RoleImplementer, "干先跑")}) {
 			t.Errorf("the implementer was asked %q", prompts)
 		}
 		third := r.wait(r.submit(RoleImplementer, "干后排"))
@@ -836,7 +836,7 @@ func TestSubmitWithTheSameRequestIDReturnsTheSameRound(t *testing.T) {
 	if got := r.count(RoleImplementer); got != 2 {
 		t.Errorf("%d processes of the implementer started, want the probe and one task", got)
 	}
-	if prompts := r.prompts(RoleImplementer); !reflect.DeepEqual(prompts, []string{"任务：干同一个请求"}) {
+	if prompts := r.prompts(RoleImplementer); !reflect.DeepEqual(prompts, []string{"任务：" + asked(RoleImplementer, "干同一个请求")}) {
 		t.Errorf("the implementer was asked %q", prompts)
 	}
 	d, err := r.store.Load(r.id)
@@ -898,7 +898,7 @@ func TestCancelStopsTheQueuedAndTheRunningRound(t *testing.T) {
 	if got := mtEventText(task.events, "cancel"); got != "被 cancel 命令取消" {
 		t.Errorf("the engine was told %q", got)
 	}
-	if prompts := r.prompts(RoleImplementer); !reflect.DeepEqual(prompts, []string{"任务：干长跑"}) {
+	if prompts := r.prompts(RoleImplementer); !reflect.DeepEqual(prompts, []string{"任务：" + asked(RoleImplementer, "干长跑")}) {
 		t.Errorf("the implementer was asked %q", prompts)
 	}
 
@@ -1205,9 +1205,9 @@ func TestRoundPromptFileHoldsWhatTheModelWasAsked(t *testing.T) {
 	r := newRig(t)
 	text := "把登录页的按钮改成紫色"
 	want := map[string]string{
-		RoleImplementer: "任务：" + text,
-		RoleReviewer:    "评审：" + text,
-		RoleAcceptor:    "验收：" + text,
+		RoleImplementer: "任务：" + asked(RoleImplementer, text),
+		RoleReviewer:    "评审：" + asked(RoleReviewer, text),
+		RoleAcceptor:    "验收：" + asked(RoleAcceptor, text),
 	}
 	for _, role := range DelegatedRoles {
 		t.Run(role, func(t *testing.T) {

@@ -87,6 +87,7 @@ func exitOf(t *testing.T, err error) *ExitError {
 func writeTask(t *testing.T, text string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "task.md")
+	text = briefOf(Request{Role: RoleImplementer, Message: text})
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +151,7 @@ func TestClientReadsTheTaskFromTheStandardInput(t *testing.T) {
 	er := newEntryRig(t)
 	cc := newClient(t, er)
 	er.plan(RoleImplementer, script("from-stdin", "final 做完了"))
-	cc.Stdin = strings.NewReader("from-stdin\n把按钮改成紫色\n")
+	cc.Stdin = strings.NewReader(asked(RoleImplementer, "from-stdin\n把按钮改成紫色") + "\n")
 
 	if err := cc.Run(Call{Command: CmdStart, DelegationID: er.id, MessageFile: "-"}); err != nil {
 		t.Fatalf("start: %v", err)
@@ -334,7 +335,7 @@ func TestClientEndsWithOneWhenTheRoundIsRefused(t *testing.T) {
 	// The main session inherited the executor's platform.
 	cc.Env = append(cc.Env, fakeBaseURL+"="+fakeThirdParty)
 
-	e := exitOf(t, cc.Run(Call{Command: CmdStart, DelegationID: er.id, MessageFile: writeTask(t, "first\n")}))
+	e := exitOf(t, cc.Run(Call{Command: CmdStart, DelegationID: er.id, MessageFile: writeTask(t, wellFormed(Request{Role: RoleImplementer, Message: "first"}))}))
 	if e.Code != ExitFailed || e.Message != "start 没有成功：这一轮已拒绝" {
 		t.Fatalf("the command ended with %d %q", e.Code, e.Message)
 	}
@@ -623,5 +624,26 @@ func TestClientThatIsNotWired(t *testing.T) {
 	}
 	if out.Len() != 0 {
 		t.Errorf("the command printed %q", out.String())
+	}
+}
+
+// ADR 0007: a brief the check refuses ends the command with the usage exit
+// code, says every problem on the standard error, and starts nothing.
+func TestClientEndsWithTwoWhenTheBriefIsRefused(t *testing.T) {
+	er := newEntryRig(t)
+	cc := newClient(t, er)
+	path := filepath.Join(t.TempDir(), "task.md")
+	if err := os.WriteFile(path, []byte("把排序做了\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := exitOf(t, cc.Run(Call{Command: CmdStart, DelegationID: er.id, MessageFile: path}))
+	if e.Code != ExitUsage {
+		t.Fatalf("the command ended with %d %q, want %d", e.Code, e.Message, ExitUsage)
+	}
+	if !strings.Contains(e.Message, "缺【用户原话】") || !strings.Contains(e.Message, "缺【完成标准】") {
+		t.Errorf("the error does not say what is missing: %q", e.Message)
+	}
+	if er.count(RoleImplementer) != 0 {
+		t.Error("a refused brief started a model process")
 	}
 }

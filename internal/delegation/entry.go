@@ -111,6 +111,7 @@ type EntryRequest struct {
 	Message       string `json:"message,omitempty"`
 	Fresh         bool   `json:"fresh,omitempty"`
 	Explore       bool   `json:"explore,omitempty"`
+	Readback      bool   `json:"readback,omitempty"`
 	KeepRunning   bool   `json:"keepRunning,omitempty"`
 	Run           int    `json:"run,omitempty"`
 	Follow        bool   `json:"follow,omitempty"`
@@ -173,6 +174,10 @@ func (r EntryRequest) problem() (code, message string) {
 			return ErrCodeBadRequest, ErrFreshRole.Error()
 		case r.Explore && role != RoleImplementer:
 			return ErrCodeBadRequest, ErrExploreRole.Error()
+		case r.Readback && role != RoleImplementer:
+			return ErrCodeBadRequest, ErrReadbackRole.Error()
+		case r.Readback && r.Explore:
+			return ErrCodeBadRequest, ErrReadbackExplore.Error()
 		}
 	case CmdStatus:
 		if r.DelegationID != "" && !ValidID(r.DelegationID) {
@@ -194,8 +199,8 @@ func (r EntryRequest) problem() (code, message string) {
 			if !ValidID(r.DelegationID) {
 				return badID()
 			}
-			if r.Repo != "" || r.Name != "" || r.Title != "" {
-				return ErrCodeBadRequest, "带 --id 重跑时不接 --repo、--name 和 --title：委托是已经建好的那一个"
+			if r.Repo != "" || r.Name != "" || r.Title != "" || r.Readback {
+				return ErrCodeBadRequest, "带 --id 重跑时不接 --repo、--name、--title 和 --readback：委托是已经建好的那一个"
 			}
 		}
 		for _, where := range []struct{ flag, value string }{{"--repo", r.Repo}, {"cwd", r.Cwd}} {

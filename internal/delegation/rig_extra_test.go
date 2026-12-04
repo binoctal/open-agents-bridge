@@ -52,6 +52,7 @@ func (r *rig) request(role, message string, opts ...func(*Request)) Request {
 	for _, opt := range opts {
 		opt(&req)
 	}
+	req.Message = wellFormed(req)
 	return req
 }
 

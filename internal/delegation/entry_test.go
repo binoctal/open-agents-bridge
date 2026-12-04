@@ -295,14 +295,14 @@ func decode(t *testing.T, blob json.RawMessage, v any) {
 // startRequest is a request of the first round.
 func startRequest(requestID, delegationID, message string) EntryRequest {
 	req := request(CmdStart, requestID, delegationID)
-	req.Message = message
+	req.Message = briefOf(Request{Role: RoleImplementer, Message: message})
 	return req
 }
 
 // sendRequest is a request of a round for a role.
 func sendRequest(requestID, delegationID, role, message string) EntryRequest {
 	req := request(CmdSend, requestID, delegationID)
-	req.Role, req.Message = role, message
+	req.Role, req.Message = role, briefOf(Request{Role: role, Message: message})
 	return req
 }
 
@@ -455,8 +455,10 @@ func TestEntryRequestProblem(t *testing.T) {
 		{"cancel without an id", func(r *EntryRequest) { r.Command, r.DelegationID = CmdCancel, "" }, ErrCodeBadRequest, "委托编号格式不对"},
 		{"log without an id", func(r *EntryRequest) { r.Command, r.DelegationID = CmdLog, "" }, ErrCodeBadRequest, "委托编号格式不对"},
 		{"log of round zero of the past", func(r *EntryRequest) { r.Command, r.Run = CmdLog, -1 }, ErrCodeBadRequest, "轮次序号从 1 起"},
-		{"init with an id and a repo", func(r *EntryRequest) { r.Command, r.Repo = CmdInit, "/repo" }, ErrCodeBadRequest, "带 --id 重跑时不接 --repo、--name 和 --title"},
-		{"init with an id and a title", func(r *EntryRequest) { r.Command, r.Title = CmdInit, "待办" }, ErrCodeBadRequest, "带 --id 重跑时不接 --repo、--name 和 --title"},
+		{"init with an id and a repo", func(r *EntryRequest) { r.Command, r.Repo = CmdInit, "/repo" }, ErrCodeBadRequest, "带 --id 重跑时不接 --repo、--name、--title 和 --readback"},
+		{"init with an id and a title", func(r *EntryRequest) { r.Command, r.Title = CmdInit, "待办" }, ErrCodeBadRequest, "带 --id 重跑时不接 --repo、--name、--title 和 --readback"},
+		{"init with an id and a readback", func(r *EntryRequest) { r.Command, r.Readback = CmdInit, true }, ErrCodeBadRequest, "带 --id 重跑时不接 --repo、--name、--title 和 --readback"},
+		{"a readback for a reviewer", func(r *EntryRequest) { r.Command, r.Role, r.Message, r.Readback = CmdSend, RoleReviewer, "x", true }, ErrCodeBadRequest, "--readback"},
 		{"init with a relative repo", func(r *EntryRequest) { r.Command, r.DelegationID, r.Repo = CmdInit, "", "../repo" }, ErrCodeBadRequest, "--repo 必须是绝对路径"},
 		{"init with a relative cwd", func(r *EntryRequest) { r.Command, r.DelegationID, r.Cwd = CmdInit, "", "." }, ErrCodeBadRequest, "cwd 必须是绝对路径"},
 		{"init with both verify flags", func(r *EntryRequest) {

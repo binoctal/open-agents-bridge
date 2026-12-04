@@ -406,7 +406,7 @@ func TestEntryInitRefusesWhatItCannotServe(t *testing.T) {
 		if err != nil {
 			t.Fatalf("no reply: %v", err)
 		}
-		if reply.Type != ReplyError || reply.Error != ErrCodeBadRequest || !strings.Contains(reply.Message, "带 --id 重跑时不接 --repo、--name 和 --title") {
+		if reply.Type != ReplyError || reply.Error != ErrCodeBadRequest || !strings.Contains(reply.Message, "带 --id 重跑时不接 --repo、--name、--title 和 --readback") {
 			t.Fatalf("reply = %+v; want a bad request", reply)
 		}
 		if got := workspaces(t, er); got != made {

@@ -44,7 +44,7 @@ func remoteCommand(command, requestID, delegationID string) RemoteCommand {
 func remoteStart(requestID, delegationID, sessionID, grantID, message string) RemoteCommand {
 	cmd := remoteCommand(CmdStart, requestID, delegationID)
 	cmd.Source = RemoteSource{SessionID: sessionID, GrantID: grantID}
-	cmd.Args.Message = message
+	cmd.Args.Message = briefOf(Request{Role: RoleImplementer, Message: message})
 	return cmd
 }
 

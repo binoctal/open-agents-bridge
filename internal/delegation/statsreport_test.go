@@ -66,6 +66,25 @@ func TestStatFromRunCarriesNumbersNeverContent(t *testing.T) {
 	}
 }
 
+// ADR 0007: how clear the briefs were travels with each round's numbers.
+func TestStatFromRunCarriesTheBriefClarity(t *testing.T) {
+	_, d := statsRig(t)
+	d.BriefRefusals = 3
+	fail := VerdictFail
+	run := Run{DelegationID: d.ID, Number: 4, Role: RoleAcceptor, Status: StatusCompleted, Finished: true, Verdict: &fail,
+		Criteria: []Criterion{{ID: "C1", Status: CriterionMet}, {ID: "C2", Status: CriterionUnverifiable}, {ID: "C3", Status: CriterionUnverifiable}}}
+	st, _ := StatFromRun(d, run)
+	if st.UnverifiableCount != 2 || st.BriefRefusals != 3 || st.Readback || st.EscalationCount != 0 {
+		t.Fatalf("stat = %+v", st)
+	}
+	rb := Run{DelegationID: d.ID, Number: 1, Role: RoleImplementer, Status: StatusCompleted, Finished: true, Readback: true,
+		Escalations: []Escalation{{ID: "Q1"}, {ID: "Q2"}}}
+	st, _ = StatFromRun(d, rb)
+	if !st.Readback || st.EscalationCount != 2 {
+		t.Fatalf("readback stat = %+v", st)
+	}
+}
+
 func TestOldRecordUsageIsMarkedEstimated(t *testing.T) {
 	_, d := statsRig(t)
 	run := Run{DelegationID: d.ID, Number: 1, Role: RoleImplementer, Status: StatusCompleted, Finished: true,

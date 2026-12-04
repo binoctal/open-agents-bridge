@@ -22,6 +22,11 @@ func RenderPrompt(template, message string) (string, error) {
 // the round to read-only whatever the model makes of it.
 const ExploreNote = "【调研轮】这一轮只读代码、交回报告：不修改、不新建、不删除任何文件，也不运行会改动工作区的命令。报告写清你看到了什么、依据是哪些文件和行、还有哪些不确定。\n\n"
 
+// ReadbackNote goes before the message of a readback round (ADR 0007). The
+// session is the implementer's usual one, kept for the implementation that
+// follows; the end of the round is held to the workspace it found.
+const ReadbackNote = "【复述轮】这一轮先不动手：只读代码，不修改、不新建、不删除任何文件，也不运行会改动工作区的命令。按三段答复：【我的理解】用你自己的话说这件事要做成什么样、每条完成标准怎么算做到；【计划】打算改哪些文件、按什么顺序、怎么验证；【疑问】拿不准、需要指挥者或用户决定的地方，用答复末尾的 json 块列出（和「需要指挥者决定」的格式相同，编号 Q1、Q2……），没有就不写。指挥者确认后，下一轮在这个会话里接着实现。\n\n"
+
 // PromptRefusal turns a rendering failure into the refusal of a round.
 func PromptRefusal(kind string, err error) string {
 	return TemplateName(kind) + "用不了：" + err.Error()

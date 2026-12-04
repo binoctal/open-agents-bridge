@@ -788,7 +788,7 @@ func TestDelegationOffTheWire(t *testing.T) {
 
 	// Round 1: a complete implementer turn.
 	offWireWriteScript(t, script, offWireRound(created.Workspace, marker))
-	if err := os.WriteFile(task, []byte(taskText), 0o600); err != nil {
+	if err := os.WriteFile(task, []byte("【用户原话】"+taskText+"\n【完成标准】\nC1 写好问候语——怎么验：跑测试"), 0o600); err != nil {
 		t.Fatalf("write the task: %v", err)
 	}
 	run := func(command string) delegation.Result {

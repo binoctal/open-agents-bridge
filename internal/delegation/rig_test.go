@@ -318,11 +318,50 @@ func (r *rig) submit(role, message string, opts ...func(*Request)) *Ticket {
 	for _, opt := range opts {
 		opt(&req)
 	}
+	req.Message = wellFormed(req)
 	tk, err := r.m.Submit(req)
 	if err != nil {
 		r.t.Fatalf("Submit(%s): %v", role, err)
 	}
 	return tk
+}
+
+// wellFormed wraps a test's bare message in the sections the brief check
+// asks of its kind of round (ADR 0007), keeping the message inside, so the
+// tests about something else need not spell briefs out. A message that has
+// sections of its own is left as it is.
+func wellFormed(req Request) string {
+	if strings.Contains(req.Message, "【") {
+		return req.Message
+	}
+	m := req.Message
+	switch BriefKindOf(req) {
+	case BriefExplore:
+		return m + "\n【用户原话】" + m + "\n【要回答的问题】\nQ1 " + m
+	case BriefReviewer:
+		return m + "\n【完成标准】\n" + rigCriterion + "\n【改动文件】\n（见执行者结果）"
+	}
+	// The message leads, so a test can still find "任务：<message>" in the
+	// prompt. The criterion stays the same from round to round: it is frozen
+	// once the first implementer round is taken.
+	return m + "\n【用户原话】" + m + "\n【完成标准】\n" + rigCriterion
+}
+
+// asked is what a role's round sends for a bare test message, after the
+// rig wrapped it.
+func asked(role, message string) string {
+	return wellFormed(Request{Role: role, Message: message})
+}
+
+const rigCriterion = "C1 做完这件事——怎么验：看结果"
+
+// briefOf is wellFormed for a message that has text: a blank one is left
+// blank, for the tests of what an empty task is refused with.
+func briefOf(req Request) string {
+	if strings.TrimSpace(req.Message) == "" {
+		return req.Message
+	}
+	return wellFormed(req)
 }
 
 // to sends the round to another delegation of the test.

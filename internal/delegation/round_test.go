@@ -53,7 +53,7 @@ func TestRoundImplementerRunsProbeThenTask(t *testing.T) {
 		r.dump("process count")
 		t.Fatalf("the implementer started %d processes, want 2 (probe and task)", got)
 	}
-	if got := r.prompts(RoleImplementer); len(got) != 1 || got[0] != "任务：task-one" {
+	if got := r.prompts(RoleImplementer); len(got) != 1 || got[0] != "任务："+asked(RoleImplementer, "task-one") {
 		t.Errorf("task prompts = %q", got)
 	}
 	// The two turns — the check and the task — ran on two processes.
@@ -72,7 +72,7 @@ func TestRoundImplementerRunsProbeThenTask(t *testing.T) {
 	}
 
 	// The prompt file holds the template with the message in it.
-	if got := r.promptFile(1, RoleImplementer); got != "任务：task-one" {
+	if got := r.promptFile(1, RoleImplementer); got != "任务："+asked(RoleImplementer, "task-one") {
 		t.Errorf("prompt file = %q", got)
 	}
 

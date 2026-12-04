@@ -22,10 +22,12 @@ type InitResult struct {
 	DelegationID string `json:"delegationId,omitempty"`
 	Name         string `json:"name,omitempty"`
 	Title        string `json:"title,omitempty"`
-	Workspace    string `json:"workspace,omitempty"`
-	Branch       string `json:"branch,omitempty"`
-	SourceRepo   string `json:"sourceRepo,omitempty"`
-	BaseCommit   string `json:"baseCommit,omitempty"`
+	// Readback says the first implementation round must follow a readback.
+	Readback   bool   `json:"readback,omitempty"`
+	Workspace  string `json:"workspace,omitempty"`
+	Branch     string `json:"branch,omitempty"`
+	SourceRepo string `json:"sourceRepo,omitempty"`
+	BaseCommit string `json:"baseCommit,omitempty"`
 	// VerifyCommand is what the bridge runs after every round of the
 	// implementer; empty when the delegation has none.
 	VerifyCommand string       `json:"verifyCommand,omitempty"`
@@ -156,6 +158,7 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 		}
 		res.Card = cardOf(d.Pinned)
 		res.DelegationID, res.Name, res.Title, res.VerifyCommand = d.ID, d.Name, d.Title, d.VerifyCommand
+		res.Readback = d.Readback
 	} else {
 		repo := req.Repo
 		if repo == "" {
@@ -205,12 +208,12 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 			ID: id, Name: res.Name, Title: res.Title, RepoKey: tree.RepoKey, SourceRepo: tree.SourceRepo, Project: tree.Project,
 			Workspace: tree.Path, Branch: tree.Branch, BaseCommit: tree.BaseCommit, CreatedAt: time.Now(),
 			VerifyCommand: command, NoVerify: req.NoVerify, Root: root, Repos: repos,
-			Pinned: PinCard(cfg, time.Now()),
+			Pinned: PinCard(cfg, time.Now()), Readback: req.Readback,
 		}); err != nil {
 			fail("委托记录写不下来：" + err.Error())
 			return
 		}
-		res.DelegationID, res.VerifyCommand = id, command
+		res.DelegationID, res.VerifyCommand, res.Readback = id, command, req.Readback
 		res.Card = cardOf(&PinnedCard{Source: cfg.Source})
 	}
 	res.CardNote = cardNote(res, tree.Project)

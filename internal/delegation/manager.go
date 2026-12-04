@@ -64,6 +64,10 @@ var (
 	ErrNoMessage = errors.New("任务内容是空的")
 	// ErrFreshRole: only the implementer keeps a session to replace.
 	ErrFreshRole = errors.New("只有执行者可以带 --fresh：评审者和验收者每一轮都用新会话")
+	// ErrReadbackRole: a readback round is a mode of the implementer.
+	ErrReadbackRole = errors.New("只有执行者可以带 --readback：复述轮是执行者只读代码、说出理解和计划的一种运行方式")
+	// ErrReadbackExplore: a round is either one or the other.
+	ErrReadbackExplore = errors.New("--readback 和 --explore 不能同时带：复述是为了开工，调研只是为了回答问题")
 	// ErrExploreRole: an explore round is a mode of the implementer.
 	ErrExploreRole = errors.New("只有执行者可以带 --explore：调研轮是执行者只读代码、交回报告的一种运行方式")
 	// ErrVerifyBoth: the two say opposite things.
@@ -145,6 +149,11 @@ type Request struct {
 	// code and reports back, read-only, on a session of its own; the round
 	// fails when the workspace changed under it.
 	Explore bool
+	// Readback makes the round a readback round (ADR 0007): the implementer
+	// reads the code and answers what it understood, its plan and its
+	// questions, on its usual session; the round fails when the workspace
+	// changed under it.
+	Readback bool
 	// KeepRunning lets the round finish when the caller goes away.
 	KeepRunning bool
 	// RequestID is minted by the caller; the same id gets the same round.
@@ -171,6 +180,10 @@ func (r Request) problem() error {
 		return ErrFreshRole
 	case r.Explore && r.Role != RoleImplementer:
 		return ErrExploreRole
+	case r.Readback && r.Role != RoleImplementer:
+		return ErrReadbackRole
+	case r.Readback && r.Explore:
+		return ErrReadbackExplore
 	}
 	return nil
 }
@@ -434,11 +447,15 @@ func (m *Manager) Submit(req Request) (*Ticket, error) {
 	case !errors.Is(err, ErrNotFound):
 		return nil, fmt.Errorf("委托记录读不了：%w", err)
 	}
-	if req.Role == RoleImplementer && !req.Explore {
-		runs, err := m.opt.Store.Runs(req.DelegationID)
-		if err != nil {
-			return nil, fmt.Errorf("委托记录读不了：%w", err)
-		}
+	runs, err := m.opt.Store.Runs(req.DelegationID)
+	if err != nil {
+		return nil, fmt.Errorf("委托记录读不了：%w", err)
+	}
+	criteria, err := m.checkBrief(&d, req, runs)
+	if err != nil {
+		return nil, err
+	}
+	if req.Role == RoleImplementer && !req.Explore && !req.Readback {
 		if g := gateOf(d, runs, m.reworkLimit()); g.Blocked {
 			return nil, &GateError{Gate: g}
 		}
@@ -457,6 +474,7 @@ func (m *Manager) Submit(req Request) (*Ticket, error) {
 		return nil, ErrQueueFull
 	}
 	d.MaxRun++
+	d.Criteria = criteria
 	if err := m.opt.Store.Save(d); err != nil {
 		return nil, fmt.Errorf("委托记录写不了：%w", err)
 	}
@@ -470,6 +488,56 @@ func (m *Manager) Submit(req Request) (*Ticket, error) {
 	m.remember(key, j)
 	m.signal()
 	return &Ticket{j}, nil
+}
+
+// checkBrief holds the message to the brief check (ADR 0007) and answers the
+// criteria the delegation keeps once the round is taken. A refused message
+// is counted on the delegation and nothing else happens.
+func (m *Manager) checkBrief(d *Delegation, req Request, runs []Run) ([]BriefCriterion, error) {
+	kind := BriefKindOf(req)
+	b := ParseBrief(req.Message)
+	frozen := d.Criteria
+	if len(frozen) == 0 {
+		frozen = nil
+	}
+	problems := CheckBrief(kind, b, frozen)
+	readbacks, readOK := 0, false
+	for _, run := range runs {
+		if run.Readback {
+			readbacks++
+			if run.Status == StatusCompleted {
+				readOK = true
+			}
+		}
+	}
+	switch {
+	case kind == BriefReadback && readbacks >= MaxReadbacks:
+		problems = append(problems, fmt.Sprintf("这个委托已经复述了 %d 轮，不能再复述：理解还对不上，停下来把分歧原样告诉用户，问清楚再继续", readbacks))
+	case kind == BriefImplementer && frozen == nil && (d.Readback || len(b.Live()) >= ReadbackThreshold):
+		why := "这个委托建立时定了先复述（init --readback）"
+		if !d.Readback {
+			why = fmt.Sprintf("这条说明有 %d 条标准（%d 条及以上算大任务）", len(b.Live()), ReadbackThreshold)
+		}
+		if !readOK {
+			problems = append(problems, why+"，第一轮实现之前要先有一轮完成的复述：用 send --role implementer --readback（或 start --readback）发同样的说明")
+		} else if !b.has(SectionReadbackOK) {
+			problems = append(problems, why+"，第一轮实现的说明要带【"+SectionReadbackOK+"】，后面一句话写确认了什么")
+		}
+	}
+	if len(problems) > 0 {
+		d.BriefRefusals++
+		if err := m.opt.Store.Save(*d); err != nil {
+			return nil, fmt.Errorf("委托记录写不了：%w", err)
+		}
+		return nil, &BriefError{Kind: kind, Problems: problems}
+	}
+	switch {
+	case frozen != nil:
+		return MergeFrozen(frozen, b.Criteria), nil
+	case kind == BriefImplementer:
+		return append([]BriefCriterion(nil), b.Criteria...), nil
+	}
+	return nil, nil
 }
 
 // replayed answers a requestId that was seen before. The round is never run

@@ -349,7 +349,7 @@ func (r *runner) prepare() {
 	}
 	r.d = d
 	r.stream.workspace = d.Workspace
-	r.loops = newLoopTracker(r.req.Explore, d.Workspace)
+	r.loops = newLoopTracker(r.req.Explore || r.req.Readback, d.Workspace)
 	r.hooks = filepath.Join(r.m.opt.Store.Dir(d.ID), hooksDirName)
 	if err := r.m.opt.Store.SaveRun(r.openRow()); err != nil {
 		r.raise(StatusFailed, "写不了这一轮的记录："+err.Error())
@@ -384,8 +384,15 @@ func (r *runner) prepare() {
 	// 6. The prompt comes from the cloud's template and nowhere else, and
 	// the workspace must be there to receive it.
 	message := r.req.Message
-	if r.req.Explore {
+	switch {
+	case r.req.Explore:
 		message = ExploreNote + message
+	case r.req.Readback:
+		message = ReadbackNote + message
+	case r.req.Role == RoleAcceptor:
+		// The evidence of the verify command comes from the bridge, not from
+		// the commander's copy of it (ADR 0007).
+		message += VerifyEvidence(r.latestVerify())
 	}
 	prompt, err := RenderPrompt(TemplateFor(r.cfg.Settings, r.req.Role), message)
 	if err != nil {
@@ -395,12 +402,12 @@ func (r *runner) prepare() {
 		r.raise(StatusRefused, "委托工作区不可用："+err.Error())
 	}
 
-	// 7. An explore round must leave the workspace as it found it: what it
-	// looks like now is what the end of the round is held to.
-	if r.req.Explore {
+	// 7. An explore or readback round must leave the workspace as it found
+	// it: what it looks like now is what the end of the round is held to.
+	if r.readOnly() {
 		before, err := d.Fingerprint()
 		if err != nil {
-			r.raise(StatusRefused, "看不清工作区现在的样子，调研轮不开始："+err.Error())
+			r.raise(StatusRefused, "看不清工作区现在的样子，"+r.readOnlyName()+"不开始："+err.Error())
 		}
 		r.before = before
 	}
@@ -431,6 +438,7 @@ func (r *runner) openRow() Run {
 		RequestID:            r.req.RequestID,
 		Source:               r.req.Source,
 		Explore:              r.req.Explore,
+		Readback:             r.req.Readback,
 		AuthKind:             nil,
 		StartedAt:            &started,
 		LimitMs:              r.limit.Milliseconds(),
@@ -1269,7 +1277,7 @@ func (r *runner) end(status, reason string) {
 // status stays as it is.
 func (r *runner) runVerify(status string) {
 	command := r.d.VerifyCommand
-	if command == "" || status != StatusCompleted || r.req.Role != RoleImplementer || r.req.Explore {
+	if command == "" || status != StatusCompleted || r.req.Role != RoleImplementer || r.readOnly() {
 		return
 	}
 	v := &VerifyResult{Command: command, ExitCode: -1}
@@ -1296,13 +1304,16 @@ func (r *runner) runVerify(status string) {
 // changed it failed, whatever else it came to. A round that never got as far
 // as looking at the workspace is left as it ended.
 func (r *runner) checkExplore(status, reason string) (string, string) {
-	if !r.req.Explore || r.before == "" {
+	if !r.readOnly() || r.before == "" {
 		return status, reason
 	}
 	after, err := r.d.Fingerprint()
+	name := r.readOnlyName()
 	switch {
 	case err != nil:
-		reason = joinReason(reason, "调研轮结束后看不清工作区："+err.Error())
+		reason = joinReason(reason, name+"结束后看不清工作区："+err.Error())
+	case after != r.before && r.req.Readback:
+		reason = joinReason(reason, "复述轮改动了工作区：复述轮只读代码、说出理解和计划，不改任何文件")
 	case after != r.before:
 		reason = joinReason(reason, "调研轮改动了工作区：调研轮只读代码、交回报告，不改任何文件")
 	default:
@@ -1312,6 +1323,34 @@ func (r *runner) checkExplore(status, reason string) (string, string) {
 		status = StatusFailed
 	}
 	return status, reason
+}
+
+// readOnly tells whether the round may change no file: an explore round
+// or a readback round.
+func (r *runner) readOnly() bool { return r.req.Explore || r.req.Readback }
+
+func (r *runner) readOnlyName() string {
+	if r.req.Readback {
+		return "复述轮"
+	}
+	return "调研轮"
+}
+
+// latestVerify is the verify run of the implementer's latest round that had
+// one, nil when none did.
+func (r *runner) latestVerify() *VerifyResult {
+	runs, err := r.m.opt.Store.Runs(r.d.ID)
+	if err != nil {
+		return nil
+	}
+	var latest *VerifyResult
+	top := 0
+	for _, run := range runs {
+		if run.Role == RoleImplementer && run.Verify != nil && run.Number > top {
+			top, latest = run.Number, run.Verify
+		}
+	}
+	return latest
 }
 
 func joinReason(reason, more string) string {
@@ -1373,6 +1412,7 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		Verdict:               nil,
 		Reason:                reason,
 		Explore:               r.req.Explore,
+		Readback:              r.req.Readback,
 		Verify:                r.verify,
 		Record:                r.m.opt.Store.RunPath(r.d.ID, r.n, r.req.Role),
 		ElapsedMs:             now.Sub(r.started).Milliseconds(),
@@ -1432,7 +1472,11 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		verdict, criteria, note := AcceptanceOf(r.answer.text())
 		res.Verdict, res.Criteria, res.VerdictNote = &verdict, criteria, note
 	}
-	if r.req.Role == RoleImplementer && !r.req.Explore && status != StatusRefused {
+	if r.req.Readback && status == StatusCompleted {
+		// The questions of a readback come back the way escalations do.
+		res.Escalations = EscalationsOf(r.answer.text())
+	}
+	if r.req.Role == RoleImplementer && !r.readOnly() && status != StatusRefused {
 		if status == StatusCompleted {
 			res.Escalations = EscalationsOf(r.answer.text())
 		}
@@ -1451,6 +1495,7 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		RequestID:             r.req.RequestID,
 		Source:                r.req.Source,
 		Explore:               r.req.Explore,
+		Readback:              r.req.Readback,
 		Verify:                r.verify,
 		Session:               kind,
 		Model:                 r.modelNow,

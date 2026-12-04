@@ -322,6 +322,15 @@ type Delegation struct {
 	// worktrees are gone, its branches and records stay, and it takes no
 	// more rounds.
 	ArchivedAt *time.Time `json:"archivedAt,omitempty"`
+	// Readback says the first implementation round must follow a readback
+	// the commander confirmed (init --readback, ADR 0007).
+	Readback bool `json:"readback,omitempty"`
+	// Criteria are the criteria frozen when the first implementation round
+	// was taken, as the latest message that carried them wrote them; empty
+	// until then (ADR 0007).
+	Criteria []BriefCriterion `json:"criteria,omitempty"`
+	// BriefRefusals counts the messages the brief check refused.
+	BriefRefusals int `json:"briefRefusals,omitempty"`
 }
 
 // PinnedCard is the settings part of the config a delegation keeps from init.
@@ -439,6 +448,9 @@ type Run struct {
 	// Explore marks an explore round of the implementer: read-only, on a
 	// session of its own.
 	Explore bool `json:"explore,omitempty"`
+	// Readback marks a readback round of the implementer: it reads the code
+	// and says what it understood, on its usual session (ADR 0007).
+	Readback bool `json:"readback,omitempty"`
 	// Verify is the verify command's run after the round, when there was one.
 	Verify *VerifyResult `json:"verify,omitempty"`
 	// Session is "fresh" or "continued" once a session was taken.
@@ -506,6 +518,9 @@ type Result struct {
 	// Explore marks an explore round: its answer is a report, and it
 	// changed no file.
 	Explore bool `json:"explore,omitempty"`
+	// Readback marks a readback round: its answer is what the implementer
+	// understood, its plan and its questions (in Escalations).
+	Readback bool `json:"readback,omitempty"`
 	// Verify is the delegation's verify command as the bridge ran it after
 	// the round: objective evidence for the acceptor and the commander. Its
 	// failure does not change Status; the round did what it did.

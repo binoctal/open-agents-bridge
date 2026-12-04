@@ -68,6 +68,14 @@ type RunStat struct {
 	VerifyExitCode *int `json:"verifyExitCode,omitempty"`
 	// LoopSignalCount is how many loop signals the round raised.
 	LoopSignalCount int `json:"loopSignalCount,omitempty"`
+	// How clear the commander's briefs were (ADR 0007): the questions the
+	// implementer handed back, the criteria the acceptor could not verify,
+	// and how many briefs of the delegation the check refused so far (a
+	// running total, read as the largest per delegation).
+	Readback          bool `json:"readback,omitempty"`
+	EscalationCount   int  `json:"escalationCount,omitempty"`
+	UnverifiableCount int  `json:"unverifiableCount,omitempty"`
+	BriefRefusals     int  `json:"briefRefusals,omitempty"`
 }
 
 // StatUsed is the usage of one round on the stats channel.
@@ -121,6 +129,14 @@ func StatFromRun(d Delegation, run Run) (RunStat, bool) {
 	}
 	st.Explore = run.Explore
 	st.LoopSignalCount = len(run.LoopSignals)
+	st.Readback = run.Readback
+	st.EscalationCount = len(run.Escalations)
+	for _, c := range run.Criteria {
+		if c.Status == CriterionUnverifiable {
+			st.UnverifiableCount++
+		}
+	}
+	st.BriefRefusals = d.BriefRefusals
 	if v := run.Verify; v != nil {
 		// The API takes -1 (did not run to an exit) through 255.
 		code := v.ExitCode

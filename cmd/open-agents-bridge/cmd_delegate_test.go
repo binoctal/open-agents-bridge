@@ -226,14 +226,14 @@ func TestDelegateCommandsTakeOnlyTheirOwnFlags(t *testing.T) {
 	want := map[string][]string{
 		"archive": {"force", "help", "id", "machine"},
 		"cancel":  {"help", "id", "machine"},
-		"init":    {"help", "id", "machine", "name", "no-verify-cmd", "only", "refresh", "repo", "title", "verify-cmd"},
+		"init":    {"help", "id", "machine", "name", "no-verify-cmd", "only", "readback", "refresh", "repo", "title", "verify-cmd"},
 		"log":     {"follow", "help", "id", "machine", "run"},
 		"merge":   {"commit-message", "help", "id", "machine"},
 		"open":    {"help", "id", "machine"},
 		"prune":   {"help", "machine", "yes"},
-		"send":    {"explore", "fresh", "help", "id", "keep-running", "machine", "message", "role"},
+		"send":    {"explore", "fresh", "help", "id", "keep-running", "machine", "message", "readback", "role"},
 		"setup":   {"help", "off", "repo"},
-		"start":   {"explore", "help", "id", "keep-running", "machine", "message"},
+		"start":   {"explore", "help", "id", "keep-running", "machine", "message", "readback"},
 		"status":  {"help", "id", "machine"},
 	}
 	commands := delegateCommands(t)
@@ -336,7 +336,7 @@ func TestDelegateNamesTheMachineItDials(t *testing.T) {
 func TestDelegateRefusesWhatIsWrongBeforeDialing(t *testing.T) {
 	cases := []struct {
 		name, role, id, task string
-		fresh, explore       bool
+		fresh, explore, rb   bool
 		reason               string
 	}{
 		{name: "a role that is not a role", role: "boss", id: testDelegation, task: "做点什么",
@@ -349,6 +349,10 @@ func TestDelegateRefusesWhatIsWrongBeforeDialing(t *testing.T) {
 			reason: "只有执行者可以带 --fresh：评审者和验收者每一轮都用新会话"},
 		{name: "an explore round for a reviewer", role: "reviewer", id: testDelegation, task: "评审一下", explore: true,
 			reason: "只有执行者可以带 --explore"},
+		{name: "a readback for a reviewer", role: "reviewer", id: testDelegation, task: "评审一下", rb: true,
+			reason: "--readback"},
+		{name: "a readback that is also an explore", role: "implementer", id: testDelegation, task: "看一下", explore: true, rb: true,
+			reason: "--readback"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -360,6 +364,9 @@ func TestDelegateRefusesWhatIsWrongBeforeDialing(t *testing.T) {
 			}
 			if tc.explore {
 				args = append(args, "--explore")
+			}
+			if tc.rb {
+				args = append(args, "--readback")
 			}
 			code := c.run(t, args...)
 			if code != delegation.ExitUsage || len(c.dials) != 0 {

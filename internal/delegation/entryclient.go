@@ -93,6 +93,8 @@ type Call struct {
 	KeepRunning bool
 	Fresh       bool
 	Explore     bool
+	// Readback is start's and send's --readback, and init's.
+	Readback bool
 	// VerifyCommand and NoVerify are init's --verify-cmd and --no-verify-cmd.
 	VerifyCommand string
 	NoVerify      bool
@@ -156,6 +158,7 @@ func (c *Client) Run(call Call) error {
 		Role:          call.Role,
 		Fresh:         call.Fresh,
 		Explore:       call.Explore,
+		Readback:      call.Readback,
 		KeepRunning:   call.KeepRunning,
 		Run:           call.Run,
 		Follow:        call.Follow,

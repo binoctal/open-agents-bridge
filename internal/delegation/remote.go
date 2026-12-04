@@ -41,14 +41,15 @@ type RemoteSource struct {
 // RemoteArgs carries what each command needs; a field a command does not use
 // is simply absent.
 type RemoteArgs struct {
-	Role    string `json:"role,omitempty"`
-	Message string `json:"message,omitempty"`
-	Fresh   bool   `json:"fresh,omitempty"`
-	Explore bool   `json:"explore,omitempty"`
-	Repo    string `json:"repo,omitempty"`
-	Name    string `json:"name,omitempty"`
-	Title   string `json:"title,omitempty"`
-	Run     int    `json:"run,omitempty"`
+	Role     string `json:"role,omitempty"`
+	Message  string `json:"message,omitempty"`
+	Fresh    bool   `json:"fresh,omitempty"`
+	Explore  bool   `json:"explore,omitempty"`
+	Readback bool   `json:"readback,omitempty"`
+	Repo     string `json:"repo,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Run      int    `json:"run,omitempty"`
 	// VerifyCommand and NoVerify are init's, as on the command line.
 	VerifyCommand string `json:"verifyCommand,omitempty"`
 	NoVerify      bool   `json:"noVerify,omitempty"`
@@ -206,7 +207,7 @@ func (e *Entry) ServeRemote(ctx context.Context, payload []byte) RemoteReply {
 	req := EntryRequest{
 		V: EntryVersion, RequestID: cmd.RequestID, Command: cmd.Command,
 		DelegationID: cmd.DelegationID, Role: cmd.Args.Role, Message: cmd.Args.Message,
-		Fresh: cmd.Args.Fresh, Explore: cmd.Args.Explore, Run: cmd.Args.Run, Repo: cmd.Args.Repo, Name: cmd.Args.Name, Title: cmd.Args.Title,
+		Fresh: cmd.Args.Fresh, Explore: cmd.Args.Explore, Readback: cmd.Args.Readback, Run: cmd.Args.Run, Repo: cmd.Args.Repo, Name: cmd.Args.Name, Title: cmd.Args.Title,
 		VerifyCommand: cmd.Args.VerifyCommand, NoVerify: cmd.Args.NoVerify, Refresh: cmd.Args.Refresh, Only: cmd.Args.Only,
 	}
 	// The local entry refuses a malformed request before anything runs; the
@@ -262,6 +263,7 @@ func (e *Entry) remoteSubmit(cmd RemoteCommand, src *Source, req EntryRequest) R
 		Message:      req.Message,
 		Fresh:        req.Fresh,
 		Explore:      req.Explore,
+		Readback:     req.Readback,
 		// KeepRunning: the online side drops and reconnects as a matter of
 		// course; a round that survives its caller is the design, not a leak.
 		KeepRunning: true,

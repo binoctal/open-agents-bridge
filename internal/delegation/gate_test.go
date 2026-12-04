@@ -44,6 +44,7 @@ func TestGateCountsFailedChecksInARow(t *testing.T) {
 	// round nor a run without a verify command counts.
 	runs = append(runs,
 		gateRun(3, RoleImplementer, StatusCompleted, at(3), func(r *Run) { r.Explore = true; verifyExit(1)(r) }),
+		gateRun(3, RoleImplementer, StatusCompleted, at(3), func(r *Run) { r.Readback = true; verifyExit(1)(r) }),
 		gateRun(4, RoleReviewer, StatusCompleted, at(4), nil),
 		gateRun(5, RoleImplementer, StatusStalled, at(5), verifyExit(1)),
 		gateRun(6, RoleImplementer, StatusCompleted, at(6), func(r *Run) {
@@ -89,7 +90,7 @@ func TestReworkGateHoldsTheImplementerUntilUnlocked(t *testing.T) {
 			t.Fatalf("round %d verify = %+v, want a failure", i+1, res.Verify)
 		}
 	}
-	_, err := r.m.Submit(Request{DelegationID: r.id, Role: RoleImplementer, Message: "again", RequestID: "held-1"})
+	_, err := r.m.Submit(Request{DelegationID: r.id, Role: RoleImplementer, Message: asked(RoleImplementer, "again"), RequestID: "held-1"})
 	var held *GateError
 	if !errors.As(err, &held) || !held.Gate.Blocked || held.Gate.FailStreak != 3 {
 		t.Fatalf("Submit = %v, want the rework gate", err)

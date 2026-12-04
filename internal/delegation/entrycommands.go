@@ -30,11 +30,19 @@ func (e *Entry) round(ctx context.Context, req EntryRequest, out replyWriter, bu
 		Message:       req.Message,
 		Fresh:         req.Fresh,
 		Explore:       req.Explore,
+		Readback:      req.Readback,
 		KeepRunning:   req.KeepRunning,
 		RequestID:     req.RequestID,
 		CommanderHost: req.CommanderHost,
 	})
 	if err != nil {
+		// A brief the check refused is the caller's mistake, like a missing
+		// flag: it ends the command with the usage exit code (ADR 0007).
+		var brief *BriefError
+		if errors.As(err, &brief) {
+			_ = out.errorReply(ErrCodeBadRequest, brief.Error())
+			return
+		}
 		// Nothing was started. The answer has the shape of a result, so the
 		// command line need not tell the two apart.
 		_ = out.result(refusedResult(req.DelegationID, role, err))
