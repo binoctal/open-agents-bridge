@@ -122,6 +122,17 @@ func TestToolPartExplainsClaudeCodeAndEverySubcommand(t *testing.T) {
 	}
 }
 
+// A background command of Claude Code that names no timeout is killed at ten
+// minutes, and a round whose caller goes away is cancelled with it: in the
+// first real-model experiment the first round was lost that way in four of
+// seven delegations. The tool part must tell the main session to set one.
+func TestToolPartTellsTheMainSessionToSetTheTimeout(t *testing.T) {
+	_, toolPart := skillText(t)
+	if !strings.Contains(toolPart, "`run_in_background: true` 和 `timeout: ") {
+		t.Error("the tool part does not tell the main session to set a timeout next to run_in_background")
+	}
+}
+
 // The model of a delegated session is shown only the engine's generic refusal
 // for a command the local policy refused, so the main session is the one who
 // reads the reason. A command that is simply not on the allow-list (cp, mkdir,

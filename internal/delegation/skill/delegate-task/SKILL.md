@@ -103,7 +103,7 @@ v1 写 Claude Code 的做法，以及被用户授权线上指挥时云端会话�
 
 ### Claude Code
 
-- **发一轮**：用 Bash 工具运行 `start` 或 `send`，并设 `run_in_background: true`。一轮通常比前台命令的上限长；命令退出时你会被唤醒，不用守着。
+- **发一轮**：用 Bash 工具运行 `start` 或 `send`，并设 `run_in_background: true` 和 `timeout: 7200000`。一轮通常比前台命令的上限长；命令退出时你会被唤醒，不用守着。`timeout` 不能省：后台命令不设它，10 分钟就会被杀，这一轮会跟着取消，只能重发。
 - **传消息**：用 heredoc 从标准输入传（`--message -`）。定界符加单引号，消息里的 `$` 和反引号才不会被 shell 展开；消息里不要出现单独一行的 `MSG`。也可以改用 `--message <文件>`。
 - **读结果**：标准输出最后一行是 JSON。常用字段：`status`、`role`、`model`（实际用的模型）、`elapsedMs`、`finalMessage`（完整答复，过长时被截断，完整的看 `log`）；执行者那轮另有 `filesChanged` 和 `commandsDenied`，以及 `verify`（验证命令的 `command`、`exitCode`、`output` 尾部；没跑完时 `exitCode` 是 -1、`problem` 写原因）、`testsTouched`（相对建委托时的提交改过的测试文件：`path`、`change` 为 added/modified/deleted、`removed`、`skips`）、`escalations`（执行者交给你定的问题：`id`、`question`、`options`）、`loopSignals`（疑似绕圈：`kind` 为 repeatRead/repeatCommand/noEdit、`target`、`count`，只是记录，不改变 `status`）；调研轮带 `explore: true`、没有 `verify`；验收那轮另有 `verdict`，答复里写了逐条判定的 json 块时还有 `criteria`（每条 `id` 与 `status`）；答复写 PASS 却有 NOT_MET、或没写 VERDICT 行时，`verdict` 由 bridge 按协议改定，`verdictNote` 写明原因。验证失败不改变这一轮的 `status`。文件路径相对委托工作区。
 - **退出码**：0 是完成；1 是这一轮以别的状态结束，原因在 JSON 里；2 是命令写错了；3 是 bridge 没在运行或版本太旧。
@@ -115,7 +115,7 @@ v1 写 Claude Code 的做法，以及被用户授权线上指挥时云端会话�
   - 退出码 3：告诉用户，请用户处理 bridge，不要自己去启动它。
 - **看进度**：发出第一轮时告诉用户两件事：输入 `/tasks` 打开正在跑的那条命令，看实时输出；按 `Ctrl+T` 看待办清单。你自己要查进度，用 `status --id <编号>` 或 `log --follow`。
 - **待办清单**：用 TodoWrite 工具维护。
-- **可选参数**：`send --fresh` 只对执行者有效，不续用它上一次的会话；`--explore` 只对执行者有效，是只读的调研轮，改了文件这一轮判失败，也不打断执行者保留的会话；`--keep-running` 让这一轮在你退出之后照样跑完。
+- **可选参数**：`send --fresh` 只对执行者有效，不续用它上一次的会话；`--explore` 只对执行者有效，是只读的调研轮，改了文件这一轮判失败，也不打断执行者保留的会话；`--keep-running` 让这一轮在命令被杀或你退出之后照样跑完（默认不带：调用方走了，这一轮就取消）。
 
 发一轮评审的例子：
 
