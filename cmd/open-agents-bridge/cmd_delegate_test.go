@@ -172,10 +172,10 @@ func flagNames(cmd *cobra.Command) []string {
 	return names
 }
 
-// The help lists the seven commands, and nothing else to run.
+// The help lists its commands, and nothing else to run.
 //
 // Spec scenario 「`delegate --help` 列出七条子命令」.
-func TestDelegateHelpListsItsEightCommands(t *testing.T) {
+func TestDelegateHelpListsItsCommands(t *testing.T) {
 	c := newCLI(t)
 	if code := c.run(t, "delegate", "--help"); code != 0 {
 		t.Fatalf("exit code %d, errors:\n%s", code, c.errs.String())
@@ -198,7 +198,7 @@ func TestDelegateHelpListsItsEightCommands(t *testing.T) {
 			listed = append(listed, fields[0])
 		}
 	}
-	want := []string{"cancel", "init", "log", "merge", "open", "send", "start", "status"}
+	want := []string{"cancel", "init", "log", "merge", "open", "send", "setup", "start", "status"}
 	if strings.Join(listed, " ") != strings.Join(want, " ") {
 		t.Fatalf("the help lists %q, not %q:\n%s", listed, want, c.out.String())
 	}
@@ -228,6 +228,7 @@ func TestDelegateCommandsTakeOnlyTheirOwnFlags(t *testing.T) {
 		"merge":  {"commit-message", "help", "id", "machine"},
 		"open":   {"help", "id", "machine"},
 		"send":   {"explore", "fresh", "help", "id", "keep-running", "machine", "message", "role"},
+		"setup":  {"help"},
 		"start":  {"explore", "help", "id", "keep-running", "machine", "message"},
 		"status": {"help", "id", "machine"},
 	}
@@ -699,7 +700,8 @@ func TestDelegateMachineIsReadAsStartReadsIt(t *testing.T) {
 		{name: "the flag", flag: testMachineName, id: testMachineID},
 		{name: "the environment", env: testMachineName, id: testMachineID},
 		{name: "the flag over the environment", flag: testMachineName, env: "broken", id: testMachineID},
-		{name: "neither", reason: "machine name is required: pass -d <machine>. Paired machines: broken, work"},
+		// The one machine with an id is the one nothing has to name.
+		{name: "neither", id: testMachineID},
 		{name: "a machine that is not paired", flag: "elsewhere", reason: "machine 'elsewhere' is not paired. Run 'open-agents-bridge machines' to see the paired ones"},
 		{name: "a machine without an id", flag: "broken", reason: "machine 'broken' has no machine id: pair it again"},
 	}
@@ -720,6 +722,56 @@ func TestDelegateMachineIsReadAsStartReadsIt(t *testing.T) {
 	}
 	if machineNamedBy("a") != "a" {
 		t.Errorf("machineNamedBy(a) = %q", machineNamedBy("a"))
+	}
+}
+
+// `delegate setup` installs the entry skill into the person's Claude Code
+// configuration directory, and running it again changes nothing.
+func TestDelegateSetupInstallsTheEntrySkill(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	for i, want := range []string{"Installed", "up to date"} {
+		var out bytes.Buffer
+		cmd := newDelegateSetupCmd()
+		cmd.SetOut(&out)
+		cmd.SetArgs(nil)
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("run %d: %v", i, err)
+		}
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("run %d said %q, want %q", i, out.String(), want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "skills", "delegate-entry", "SKILL.md")); err != nil {
+		t.Error(err)
+	}
+}
+
+// Among several paired machines, the one whose bridge is running is the one
+// nothing has to name; with none or two running a name is still required.
+func TestDelegateMachinePicksTheOneRunningBridge(t *testing.T) {
+	c := newCLI(t)
+	t.Setenv("HOME", c.home)
+	t.Setenv("OPEN_AGENTS_MACHINE", "")
+	if err := config.SaveMachine("laptop", &config.Config{MachineID: "machine-laptop"}); err != nil {
+		t.Fatal(err)
+	}
+	running := map[string]bool{}
+	was := bridgeListening
+	t.Cleanup(func() { bridgeListening = was })
+	bridgeListening = func(path string) bool { return running[path] }
+	socket := func(id string) string { return delegation.SocketPath(config.ConfigDir(), id) }
+
+	if _, err := delegateMachine(""); err == nil || !strings.Contains(err.Error(), "Paired machines: laptop, work") {
+		t.Errorf("none running: %v", err)
+	}
+	running[socket("machine-laptop")] = true
+	if id, err := delegateMachine(""); err != nil || id != "machine-laptop" {
+		t.Errorf("laptop running: %q, %v", id, err)
+	}
+	running[socket(testMachineID)] = true
+	if _, err := delegateMachine(""); err == nil {
+		t.Error("two running: want a name required")
 	}
 }
 

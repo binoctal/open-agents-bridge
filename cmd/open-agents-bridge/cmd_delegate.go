@@ -5,11 +5,14 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/binoctal/open-agents-bridge/internal/config"
 	"github.com/binoctal/open-agents-bridge/internal/delegation"
 	"github.com/binoctal/open-agents-bridge/internal/delegation/claudecode"
+	"github.com/binoctal/open-agents-bridge/internal/delegation/skill"
 	"github.com/spf13/cobra"
 )
 
@@ -49,6 +52,9 @@ func delegateMachine(flag string) (string, error) {
 		if len(names) == 0 {
 			return "", errors.New("machine name is required: pass -d <machine>. No machines are paired yet: run 'open-agents-bridge pair' first")
 		}
+		if id, ok := onlyMachine(names); ok {
+			return id, nil
+		}
 		return "", fmt.Errorf("machine name is required: pass -d <machine>. Paired machines: %s", strings.Join(names, ", "))
 	}
 	cfg, err := config.LoadMachine(name)
@@ -59,6 +65,41 @@ func delegateMachine(flag string) (string, error) {
 		return "", fmt.Errorf("machine '%s' has no machine id: pair it again", name)
 	}
 	return cfg.MachineID, nil
+}
+
+// onlyMachine is the machine nothing has to name: the one paired machine, or
+// — among several — the one whose bridge is running here. Machines without
+// an id do not count.
+func onlyMachine(names []string) (string, bool) {
+	var ids []string
+	for _, name := range names {
+		if cfg, err := config.LoadMachine(name); err == nil && cfg.MachineID != "" {
+			ids = append(ids, cfg.MachineID)
+		}
+	}
+	if len(ids) == 1 {
+		return ids[0], true
+	}
+	var running []string
+	for _, id := range ids {
+		if bridgeListening(delegation.SocketPath(config.ConfigDir(), id)) {
+			running = append(running, id)
+		}
+	}
+	if len(running) == 1 {
+		return running[0], true
+	}
+	return "", false
+}
+
+// bridgeListening tells whether a bridge answers on the local entry socket.
+var bridgeListening = func(path string) bool {
+	conn, err := net.DialTimeout("unix", path, 300*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
 }
 
 // dialDelegate reaches the local entry of the bridge of a machine.
@@ -90,7 +131,7 @@ var (
 	delegateCmd = newDelegateCmd()
 )
 
-// newDelegateCmd makes `delegate` with its eight commands. Each command takes
+// newDelegateCmd makes `delegate` with its commands. Each command takes
 // the flags named for it — and no others.
 func newDelegateCmd() *cobra.Command {
 	delegate := &cobra.Command{
@@ -205,7 +246,64 @@ how to merge each branch into them. Local only.`,
 			"machine", "id", "commit-message"),
 	)
 	delegate.AddCommand(newDelegateHookCmd())
+	delegate.AddCommand(newDelegateSetupCmd())
 	return delegate
+}
+
+// newDelegateSetupCmd is `delegate setup`: it installs, once and on request,
+// the entry skill into the person's own Claude Code skills, so that a main
+// session opened in any repository knows a delegation can be started there.
+// Nothing installs it on its own: what goes into the person's Claude Code
+// configuration is theirs to decide.
+func newDelegateSetupCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "setup",
+		Short: "Let Claude Code in any repository start a delegation",
+		Long: `Installs the delegate-entry skill into your Claude Code skills
+($CLAUDE_CONFIG_DIR/skills, or ~/.claude/skills). With it, a Claude Code
+session in any repository knows that work can be delegated: say "delegate
+this" and it makes the delegation and directs it.
+
+Running it again brings the skill up to date. A file of your own at that
+place is left alone. To undo, remove the delegate-entry directory.`,
+		Args:          cobra.NoArgs,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dir, err := claudeConfigDir()
+			if err != nil {
+				return err
+			}
+			path, outcome, err := skill.InstallEntry(dir)
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			switch outcome {
+			case skill.EntryUnchanged:
+				fmt.Fprintf(out, "The delegate-entry skill is up to date: %s\n", path)
+			case skill.EntryUpdated:
+				fmt.Fprintf(out, "Updated the delegate-entry skill: %s\n", path)
+			default:
+				fmt.Fprintf(out, "Installed the delegate-entry skill: %s\n", path)
+			}
+			fmt.Fprintln(out, "Keep 'open-agents-bridge start' running, open Claude Code in a repository, and ask it to delegate the work.")
+			return nil
+		},
+	}
+}
+
+// claudeConfigDir is the configuration directory of the person's Claude
+// Code: CLAUDE_CONFIG_DIR, else ~/.claude.
+func claudeConfigDir() (string, error) {
+	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+		return dir, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".claude"), nil
 }
 
 // newDelegateHookCmd is `delegate hook pretool`: the command a delegated
