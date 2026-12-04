@@ -1051,6 +1051,8 @@ func (m *Manager) resultOf(run Run) Result {
 		Source:                  run.Source,
 		Usage:                   run.Usage,
 		Verdict:                 run.Verdict,
+		Criteria:                run.Criteria,
+		VerdictNote:             run.VerdictNote,
 		Reason:                  run.Reason,
 		Record:                  m.opt.Store.RunPath(run.DelegationID, run.Number, run.Role),
 		ElapsedMs:               run.ElapsedMs,

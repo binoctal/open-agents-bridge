@@ -143,6 +143,8 @@ type LogResult struct {
 	FilesChangedAbsolute []string        `json:"filesChangedAbsolute"`
 	CommandsDenied       []DeniedCommand `json:"commandsDenied"`
 	Verdict              *string         `json:"verdict"`
+	Criteria             []Criterion     `json:"criteria,omitempty"`
+	VerdictNote          string          `json:"verdictNote,omitempty"`
 	RecordDir            string          `json:"recordDir"`
 	Record               string          `json:"record"`
 	Reason               string          `json:"reason,omitempty"`
@@ -279,7 +281,7 @@ func (e *Entry) logResult(res *LogResult, number int) {
 	res.FilesChanged = orEmptyList(run.FilesChanged)
 	res.FilesChangedAbsolute = orEmptyList(run.FilesChangedAbsolute)
 	res.CommandsDenied = orEmptyDenied(run.CommandsDenied)
-	res.Verdict = run.Verdict
+	res.Verdict, res.Criteria, res.VerdictNote = run.Verdict, run.Criteria, run.VerdictNote
 	res.RecordDir = e.opt.Records.Dir(res.DelegationID)
 	res.Record = e.opt.Records.RunPath(res.DelegationID, number, run.Role)
 }

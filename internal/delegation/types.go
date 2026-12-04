@@ -297,6 +297,37 @@ type Delegation struct {
 	// in the order they are merged back. Records made before projects have
 	// none: they are a project of one repository.
 	Repos []workspace.RepoTree `json:"repos,omitempty"`
+	// Pinned is the card the delegation was made with (ADR 0004): its rounds
+	// run with these members and templates whatever the delegation page says
+	// later. Records made before pinning have none and read the card live.
+	Pinned *PinnedCard `json:"pinned,omitempty"`
+}
+
+// PinnedCard is the settings part of the config a delegation keeps from init.
+// It holds no credential: profiles and the local sources are still read every
+// round.
+type PinnedCard struct {
+	Settings Settings `json:"settings"`
+	// Source is the config's Source when pinned: "project" or "account".
+	Source   string    `json:"source,omitempty"`
+	PinnedAt time.Time `json:"pinnedAt"`
+}
+
+// PinCard makes the card of a config the one a delegation keeps.
+func PinCard(cfg *Config, now time.Time) *PinnedCard {
+	return &PinnedCard{Settings: cfg.Settings, Source: cfg.Source, PinnedAt: now}
+}
+
+// UsePinned returns the config with a delegation's pinned card in place of
+// the live one; the config it was given is not changed. A delegation without
+// one gets the config as it is.
+func UsePinned(cfg *Config, d Delegation) *Config {
+	if d.Pinned == nil {
+		return cfg
+	}
+	pinned := *cfg
+	pinned.Settings = d.Pinned.Settings
+	return &pinned
 }
 
 // MainRepo is the main worktree as one of the project's repositories.
@@ -403,6 +434,11 @@ type Run struct {
 	CommandsDeniedCount int     `json:"commandsDeniedCount"`
 	Usage               *Usage  `json:"usage,omitempty"`
 	Verdict             *string `json:"verdict,omitempty"`
+	// Criteria are the acceptor's judgments of each criterion, read from the
+	// json block of its answer; VerdictNote says when they changed or made
+	// the verdict (AcceptanceOf).
+	Criteria    []Criterion `json:"criteria,omitempty"`
+	VerdictNote string      `json:"verdictNote,omitempty"`
 	// Reason says why the round ended in a status other than completed.
 	Reason string `json:"reason,omitempty"`
 	// Finished is the "over" mark: nothing that arrives later is recorded.
@@ -438,12 +474,16 @@ type Result struct {
 	// Verify is the delegation's verify command as the bridge ran it after
 	// the round: objective evidence for the acceptor and the commander. Its
 	// failure does not change Status; the round did what it did.
-	Verify    *VerifyResult `json:"verify,omitempty"`
-	Usage     *Usage        `json:"usage"`
-	Verdict   *string       `json:"verdict"`
-	Reason    string        `json:"reason,omitempty"`
-	Record    string        `json:"record"`
-	ElapsedMs int64         `json:"elapsedMs"`
+	Verify  *VerifyResult `json:"verify,omitempty"`
+	Usage   *Usage        `json:"usage"`
+	Verdict *string       `json:"verdict"`
+	// Criteria and VerdictNote: the acceptor's judgment of each criterion
+	// and what corrected the verdict, when its answer listed them.
+	Criteria    []Criterion `json:"criteria,omitempty"`
+	VerdictNote string      `json:"verdictNote,omitempty"`
+	Reason      string      `json:"reason,omitempty"`
+	Record      string      `json:"record"`
+	ElapsedMs   int64       `json:"elapsedMs"`
 }
 
 // VerifyResult is one run of a delegation's verify command. ExitCode is -1

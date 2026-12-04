@@ -58,11 +58,35 @@ type simple struct {
 
 var errParse = errors.New("unparseable command")
 
+// The forms refused for a reason the session can act on, each said in its own
+// words: a session told only "unparseable" tends to retry the same form.
+var (
+	// errExpand: a variable, command or arithmetic substitution ($ or `).
+	errExpand = errors.New("expansion")
+	// errCompound: a subshell, a brace group, a background job.
+	errCompound = errors.New("compound command")
+	// errGlob: an unquoted glob character.
+	errGlob = errors.New("glob")
+)
+
+// parseReason turns a lexing error into the denial the session reads.
+func parseReason(err error) string {
+	switch err {
+	case errExpand:
+		return reasonExpand
+	case errCompound:
+		return reasonCompound
+	case errGlob:
+		return reasonGlob
+	}
+	return reasonParse
+}
+
 // parseCommand splits a command line into its simple commands.
 func parseCommand(src string) ([]simple, string) {
 	toks, err := lex(src)
 	if err != nil {
-		return nil, reasonParse
+		return nil, parseReason(err)
 	}
 	var simples []simple
 	var current simple
@@ -148,8 +172,11 @@ func lex(src string) ([]token, error) {
 				// (|& ;; &>) is a form the policy does not take.
 				toks = append(toks, token{kind: tokOp, text: string(c)})
 				i++
+			case c == '&' && next != '>':
+				// & alone puts a job in the background.
+				return nil, errCompound
 			default:
-				// & alone puts a job in the background, &> redirects.
+				// &> redirects both outputs, a bash-only form.
 				return nil, errParse
 			}
 		case c == '>', c == '<', c >= '0' && c <= '9' && ioNumber(src, i) > 0:
@@ -161,7 +188,7 @@ func lex(src string) ([]token, error) {
 			i = next
 		case c == '(', c == ')', c == '{', c == '}':
 			// Subshells, process substitution and brace grouping.
-			return nil, errParse
+			return nil, errCompound
 		default:
 			text, next, err := lexWord(src, i)
 			if err != nil {
@@ -235,7 +262,10 @@ func lexRedirect(src string, i int) (token, int, error) {
 		return token{}, 0, errParse
 	}
 	target, next, err := lexWord(src, i)
-	if err != nil || target == "" {
+	if err != nil {
+		return token{}, 0, err
+	}
+	if target == "" {
 		return token{}, 0, errParse
 	}
 	op := string(c)
@@ -297,7 +327,7 @@ func lexWord(src string, i int) (string, int, error) {
 				}
 				i += 2
 			case '$', '`':
-				return "", 0, errParse
+				return "", 0, errExpand
 			default:
 				b.WriteByte(c)
 				i++
@@ -318,11 +348,13 @@ func lexWord(src string, i int) (string, int, error) {
 				i += 2
 			case c == ' ', c == '\t', c == '|', c == '&', c == ';', c == '<', c == '>':
 				return b.String(), i, nil
-			case c == '$', c == '`', c == '(', c == ')', c == '{', c == '}':
-				return "", 0, errParse
+			case c == '$', c == '`':
+				return "", 0, errExpand
+			case c == '(', c == ')', c == '{', c == '}':
+				return "", 0, errCompound
 			case c == '*', c == '?', c == '[':
 				// A glob names paths the policy cannot see in advance.
-				return "", 0, errParse
+				return "", 0, errGlob
 			default:
 				b.WriteByte(c)
 				i++
@@ -363,7 +395,7 @@ func (rc *ruleContext) judgeSimple(s simple) string {
 	}
 	name := s.words[0]
 	if shellKeywords[name] {
-		return reasonParse
+		return reasonCompound
 	}
 	if isAssignment(name) {
 		// `FOO=bar cmd` looks like a command with one word more and hides

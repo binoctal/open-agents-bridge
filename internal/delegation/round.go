@@ -437,6 +437,9 @@ func (r *runner) loadConfig() {
 		r.stopping()
 		r.raise(StatusRefused, "拉不到委托配置："+err.Error())
 	}
+	// The members and templates are the ones the delegation was made with;
+	// what the cloud sends besides them (profiles) is still this round's.
+	cfg = UsePinned(cfg, r.d)
 	r.cfg = cfg
 	r.m.rememberConfig(cfg)
 	if problems := RoundProblems(CheckSettings(cfg.Settings, r.m.opt.Engines)); len(problems) > 0 {
@@ -448,6 +451,10 @@ func (r *runner) loadConfig() {
 		r.loadLocalSource(row.Identity.Kind)
 	} else {
 		p, ok := cfg.Profile(r.req.Role)
+		if !ok && r.d.Pinned != nil {
+			r.raise(StatusRefused, "「"+RoleName(r.req.Role)+"」在这个委托建立时选的身份档案，云端现在不再给它（改选了别的，或档案已删除）；"+
+				"要换成委托页现在的配置，运行 open-agents-bridge delegate init --id "+r.d.ID+" --refresh")
+		}
 		if !ok {
 			r.raise(StatusRefused, "「"+RoleName(r.req.Role)+"」选的身份档案在云端已经不存在，请到网页的「委托」页重新选择")
 		}
@@ -1342,8 +1349,8 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		res.CommandsDeniedTruncated = true
 	}
 	if status == StatusCompleted && r.req.Role == RoleAcceptor {
-		verdict := VerdictOf(r.answer.text())
-		res.Verdict = &verdict
+		verdict, criteria, note := AcceptanceOf(r.answer.text())
+		res.Verdict, res.Criteria, res.VerdictNote = &verdict, criteria, note
 	}
 	started, ended := r.started, now
 	run := Run{
@@ -1373,6 +1380,8 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		CommandsDeniedCount:   res.CommandsDeniedCount,
 		Usage:                 res.Usage,
 		Verdict:               res.Verdict,
+		Criteria:              res.Criteria,
+		VerdictNote:           res.VerdictNote,
 		Reason:                reason,
 		Finished:              true,
 	}

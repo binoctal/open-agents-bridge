@@ -128,6 +128,30 @@ func TestRoundResultCarriesEverythingTheMainSessionNeeds(t *testing.T) {
 	assertNoSecret(t, toJSON(t, res), toJSON(t, snap), r.recordFiles(r.id))
 }
 
+// The acceptor's json block reaches the result and the record as criteria,
+// and a PASS that contradicts a NOT_MET is turned into FAIL by the bridge.
+func TestRoundAcceptorCriteriaComeFromTheJSONBlock(t *testing.T) {
+	r := newRig(t)
+	r.plan(RoleAcceptor, script("验收",
+		"text C1 MET：跑过 npm test\\nC2 NOT_MET：README 没写\\n```json\\n{\"criteria\":[{\"id\":\"C1\",\"status\":\"MET\"},{\"id\":\"C2\",\"status\":\"NOT_MET\"}]}\\n```\\nVERDICT: PASS"))
+	res := r.wait(r.submit(RoleAcceptor, "验收"))
+	assertStatus(t, res, StatusCompleted)
+	if res.Verdict == nil || *res.Verdict != VerdictFail {
+		t.Errorf("verdict = %v, want FAIL: C2 is NOT_MET", res.Verdict)
+	}
+	want := []Criterion{{"C1", CriterionMet}, {"C2", CriterionNotMet}}
+	if len(res.Criteria) != 2 || res.Criteria[0] != want[0] || res.Criteria[1] != want[1] {
+		t.Errorf("criteria = %+v, want %+v", res.Criteria, want)
+	}
+	if !strings.Contains(res.VerdictNote, "C2") {
+		t.Errorf("verdictNote = %q, want it to name C2", res.VerdictNote)
+	}
+	run := r.runOf(r.id, 1)
+	if len(run.Criteria) != 2 || run.VerdictNote != res.VerdictNote {
+		t.Errorf("the record keeps criteria %+v and note %q", run.Criteria, run.VerdictNote)
+	}
+}
+
 // The verdict of an acceptor's round is the conclusion its answer spells out;
 // the last one wins; an answer without one leaves the verdict unknown and the
 // whole answer with it.

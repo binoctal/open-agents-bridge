@@ -43,9 +43,14 @@ type InitResult struct {
 	Root      string               `json:"root,omitempty"`
 	Repos     []workspace.RepoTree `json:"repos,omitempty"`
 	Commander string               `json:"commander,omitempty"`
-	Notices   []string             `json:"notices"`
-	Next      string               `json:"next"`
-	Reason    string               `json:"reason,omitempty"`
+	// Card says whose member card the delegation keeps: "project" or
+	// "account" (ADR 0004). Repinned: this init replaced the kept card.
+	Card     string   `json:"card,omitempty"`
+	CardNote string   `json:"cardNote,omitempty"`
+	Repinned bool     `json:"repinned,omitempty"`
+	Notices  []string `json:"notices"`
+	Next     string   `json:"next"`
+	Reason   string   `json:"reason,omitempty"`
 }
 
 // InitInstall says how installing the dependencies went. Output is the end of
@@ -85,6 +90,10 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 		fail("拉不到委托配置：" + err.Error())
 		return
 	}
+	// Installing reads the delegation page as it is now, pinned card or not:
+	// after a failed install the user fixes the command there and runs
+	// init --id again. Rounds never install.
+	installCommand := cfg.Settings.InstallCommand
 	// The installing is the only part of init that reads a setting. The rest
 	// of the settings belongs to the rounds and is reported as notices.
 	for _, problem := range CheckSettings(cfg.Settings, e.opt.Engines) {
@@ -103,13 +112,14 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 			fail(err.Error())
 			return
 		}
-		tree = workspace.Tree{Path: d.Workspace, Branch: d.Branch, BaseCommit: d.BaseCommit, RepoKey: d.RepoKey, SourceRepo: d.SourceRepo}
+		tree = workspace.Tree{Path: d.Workspace, Branch: d.Branch, BaseCommit: d.BaseCommit, RepoKey: d.RepoKey, SourceRepo: d.SourceRepo, Project: delegationProject(d)}
 		root, repos = d.Root, d.Repos
 		if err := d.CheckWorkspace(); err != nil {
 			// The error says itself how to get a new workspace.
 			fail("这个委托的工作区不能用了：" + err.Error())
 			return
 		}
+		changed := false
 		// A verify command given again replaces the saved one: the delegation
 		// was made before verify commands, or the command changed.
 		if req.VerifyCommand != "" || req.NoVerify {
@@ -119,11 +129,23 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 				return
 			}
 			d.VerifyCommand, d.NoVerify = command, req.NoVerify
+			changed = true
+		}
+		// The card stays the one the delegation was made with; --refresh, or
+		// a record made before pinning, takes the delegation page's current one.
+		if d.Pinned != nil && !req.Refresh {
+			cfg = UsePinned(cfg, d)
+		} else {
+			d.Pinned, changed = PinCard(cfg, time.Now()), true
+			res.Repinned = true
+		}
+		if changed {
 			if err := e.opt.Records.Save(d); err != nil {
 				fail("委托记录写不下来：" + err.Error())
 				return
 			}
 		}
+		res.Card = cardOf(d.Pinned)
 		res.DelegationID, res.Name, res.VerifyCommand = d.ID, d.Name, d.VerifyCommand
 	} else {
 		repo := req.Repo
@@ -173,12 +195,15 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 			ID: id, Name: res.Name, RepoKey: tree.RepoKey, SourceRepo: tree.SourceRepo, Project: tree.Project,
 			Workspace: tree.Path, Branch: tree.Branch, BaseCommit: tree.BaseCommit, CreatedAt: time.Now(),
 			VerifyCommand: command, NoVerify: req.NoVerify, Root: root, Repos: repos,
+			Pinned: PinCard(cfg, time.Now()),
 		}); err != nil {
 			fail("委托记录写不下来：" + err.Error())
 			return
 		}
 		res.DelegationID, res.VerifyCommand = id, command
+		res.Card = cardOf(&PinnedCard{Source: cfg.Source})
 	}
+	res.CardNote = cardNote(res, tree.Project)
 	res.Workspace, res.Branch, res.SourceRepo, res.BaseCommit = tree.Path, tree.Branch, tree.SourceRepo, tree.BaseCommit
 	res.Root, res.Repos = root, repos
 	// The id goes out first: the command line prints it before anything else,
@@ -187,8 +212,8 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 		return
 	}
 
-	res.Install = &InitInstall{Command: cfg.Settings.InstallCommand, Status: "ok"}
-	if output, err := workspace.InstallDeps(ctx, &tree, cfg.Settings.InstallCommand); err != nil {
+	res.Install = &InitInstall{Command: installCommand, Status: "ok"}
+	if output, err := workspace.InstallDeps(ctx, &tree, installCommand); err != nil {
 		res.Install.Status, res.Install.Output = StatusFailed, output
 		fail("工作区已建、依赖未装好：" + err.Error())
 		return
@@ -362,4 +387,26 @@ func onlyList(only string) []string {
 		}
 	}
 	return out
+}
+
+// cardOf names whose card a delegation keeps: "project" for the project's own,
+// "account" for the account's (also from a cloud before per-project cards).
+func cardOf(p *PinnedCard) string {
+	if p != nil && p.Source == "project" {
+		return "project"
+	}
+	return "account"
+}
+
+// cardNote says which members the delegation runs with and that they are
+// kept (ADR 0004: init says which card it used).
+func cardNote(res InitResult, project string) string {
+	which := "账号的默认成员配置"
+	if res.Card == "project" {
+		which = "项目「" + project + "」自己的成员配置"
+	}
+	if res.DelegationID != "" && res.Repinned {
+		return "成员配置换成了委托页现在的" + which + "；之后改委托页只影响新委托"
+	}
+	return "用的是" + which + "，已钉在这个委托上：之后改委托页只影响新委托（要换成新的，运行 delegate init --id " + res.DelegationID + " --refresh）"
 }

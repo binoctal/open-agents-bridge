@@ -41,7 +41,10 @@ const (
 
 // One plain reason per rule class.
 const (
-	reasonParse      = "命令无法解析，换一种更直接的写法"
+	reasonParse      = "命令无法解析，换一种更直接的写法：只写简单命令，可以用 ; && || | 和 2>&1 连接"
+	reasonExpand     = "命令里有 $ 变量或反引号（如 $?、$HOME、$(...)），委托会话不展开它们：去掉这部分、只写命令本身再跑；退出码看工具返回的结果"
+	reasonCompound   = "命令里有子 shell、花括号、后台 & 或 if/for/while 这类结构，委托会话不接受：拆成几条简单命令分别跑"
+	reasonGlob       = "命令里有通配符（* ? [），委托会话不展开：写出具体的文件或目录名"
 	reasonNoCommand  = "拿不到命令内容，无法判断"
 	reasonNotListed  = "命令不在允许清单里"
 	reasonFlag       = "命令带了不允许的参数"

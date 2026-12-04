@@ -399,11 +399,17 @@ func TestSpecDenialsAreVerbatim(t *testing.T) {
 			t.Errorf("the denial %q is written %q", want, got)
 		}
 	}
+	// The session reads the denial and writes the command again: the denial
+	// of an expansion has to name it and say what to write instead.
+	if !strings.Contains(reasonExpand, "$") || !strings.Contains(reasonExpand, "反引号") || !strings.Contains(reasonExpand, "只写命令本身") {
+		t.Errorf("the denial of an expansion (%q) does not name $ and backticks or say to run the bare command", reasonExpand)
+	}
 	if !strings.Contains(reasonParse, "换一种更直接的写法") {
 		t.Errorf("the denial of an unparseable command (%q) does not say to write it another way", reasonParse)
 	}
 	for name, reason := range map[string]string{
 		"commit": ReasonCommit, "delete": ReasonDelete, "install": ReasonInstall, "parse": reasonParse,
+		"expand": reasonExpand, "compound": reasonCompound, "glob": reasonGlob,
 	} {
 		if strings.TrimSpace(reason) != reason || strings.ContainsAny(reason, "\n\t") {
 			t.Errorf("the denial %s is not one clean line: %q", name, reason)
