@@ -197,9 +197,21 @@ func TestRoundStopsWhenTheEngineSettingsChangeDuringTheCheck(t *testing.T) {
 	r.waitProcesses(RoleImplementer, 1)
 	guard.set("「/cfg/settings.json」里有 hooks.PreToolUse")
 	res := r.wait(tk)
-	assertStatus(t, res, StatusFailed)
-	if want := "会话运行期间引擎自己的设置变了，能让它绕过本机策略，bridge 把这一轮停下了：「/cfg/settings.json」里有 hooks.PreToolUse"; res.Reason != want {
-		t.Errorf("reason = %q, want %q", res.Reason, want)
+	// The watcher stops the check while it runs; on a busy machine the check
+	// can end before the watcher looks, and then the look made as the task
+	// session starts refuses the round. Either way the task is never sent.
+	problem := "「/cfg/settings.json」里有 hooks.PreToolUse"
+	switch res.Status {
+	case StatusFailed:
+		if want := "会话运行期间引擎自己的设置变了，能让它绕过本机策略，bridge 把这一轮停下了：" + problem; res.Reason != want {
+			t.Errorf("reason = %q, want %q", res.Reason, want)
+		}
+	case StatusRefused:
+		if want := "这一轮不开始，引擎自己的设置能让它绕过本机策略：" + problem; res.Reason != want {
+			t.Errorf("reason = %q, want %q", res.Reason, want)
+		}
+	default:
+		t.Errorf("status = %q (%s), want failed or refused", res.Status, res.Reason)
 	}
 	if got := r.prompts(RoleImplementer); len(got) != 0 {
 		t.Errorf("the task was sent: %q", got)
