@@ -164,6 +164,10 @@ type Request struct {
 	// CommanderHost is the interface host the main session inherited from
 	// its environment, "" when it inherited none.
 	CommanderHost string
+
+	// resume is the record of a round an earlier bridge left waiting for
+	// the usage budget; the round goes on from it (ADR 0008).
+	resume *Run
 }
 
 func (r Request) problem() error {
@@ -221,7 +225,10 @@ func (t *Ticket) Result() Result {
 // running one is asked to stop.
 func (t *Ticket) Release(keepRunning bool) {
 	j := t.j
-	if keepRunning || j.isFinished() {
+	j.mu.Lock()
+	kept := j.kept
+	j.mu.Unlock()
+	if keepRunning || kept || j.isFinished() {
 		return
 	}
 	if j.m.dequeue(j) {
@@ -239,6 +246,8 @@ type CurrentRound struct {
 	Source    *Source `json:"source,omitempty"`
 	ElapsedMs int64   `json:"elapsedMs"`
 	LimitMs   int64   `json:"limitMs"`
+	// ResumeAt is set while the round waits for the usage budget.
+	ResumeAt *time.Time `json:"resumeAt,omitempty"`
 }
 
 // RoundRow is one round of the history a snapshot carries.
@@ -368,6 +377,9 @@ func (m *Manager) Start() error {
 	default:
 	}
 	if !m.started {
+		if err := m.resumePaused(); err != nil && sweepErr == nil {
+			sweepErr = err
+		}
 		m.started = true
 		m.wg.Add(1)
 		go m.work()
@@ -388,6 +400,15 @@ func (m *Manager) Stop() {
 
 	m.stopOnce.Do(func() { close(m.stopped) })
 	for _, j := range queued {
+		if j.req.resume != nil {
+			// A round an earlier bridge left waiting for the budget still
+			// waits: its record stays paused for the next start (ADR 0008).
+			j.mu.Lock()
+			res := j.pausedRes
+			j.mu.Unlock()
+			j.finish(res)
+			continue
+		}
 		m.interrupt(j, StatusInterrupted, reasonNeverRan)
 	}
 	for _, j := range running {
@@ -446,6 +467,12 @@ func (m *Manager) Submit(req Request) (*Ticket, error) {
 		return m.replayed(req, run)
 	case !errors.Is(err, ErrNotFound):
 		return nil, fmt.Errorf("委托记录读不了：%w", err)
+	}
+	m.mu.Lock()
+	paused, resumeAt := m.pausedRound(req.DelegationID)
+	m.mu.Unlock()
+	if paused != nil {
+		return nil, &QuotaPausedError{Run: paused.number, ResumeAt: resumeAt}
 	}
 	runs, err := m.opt.Store.Runs(req.DelegationID)
 	if err != nil {
@@ -696,6 +723,7 @@ func (m *Manager) Snapshot(delegationID string) (Snapshot, error) {
 		snap.Current = &CurrentRound{
 			Run: j.number, Role: j.req.Role, Status: view.status, Source: j.req.Source,
 			ElapsedMs: time.Since(view.started).Milliseconds(), LimitMs: view.limitMs,
+			ResumeAt: view.resumeAt,
 		}
 		snap.RecentEvents = orEmptyList(view.recent)
 		snap.CommandsDenied = orEmptyDenied(view.denied)
@@ -1157,6 +1185,12 @@ func (m *Manager) resultOf(run Run) Result {
 		Reason:                  run.Reason,
 		Record:                  m.opt.Store.RunPath(run.DelegationID, run.Number, run.Role),
 		ElapsedMs:               run.ElapsedMs,
+		QuotaPauses:             len(run.QuotaPauses),
+		ResumeAt:                run.ResumeAt,
+	}
+	if n := len(run.QuotaPauses); n > 0 && run.Status == StatusQuotaPaused {
+		reset := run.QuotaPauses[n-1].ResetAt
+		res.ResetAt = &reset
 	}
 	if run.Model != "" {
 		model := run.Model
@@ -1256,6 +1290,15 @@ type job struct {
 	asks   []*toolAsk
 	seen   liveView
 	result Result
+
+	// pausing is true while the round waits for the usage budget, and
+	// pausedRes is what it came to at that pause; next is closed when the
+	// round next pauses. kept: the round paused once, and no caller leaving
+	// cancels it any more (ADR 0008).
+	pausing   bool
+	pausedRes Result
+	next      chan struct{}
+	kept      bool
 }
 
 type inboxItem struct {
@@ -1272,6 +1315,7 @@ type liveView struct {
 	recent   []string
 	lastText string
 	denied   []DeniedCommand
+	resumeAt *time.Time
 }
 
 func newJob(m *Manager, req Request, number int) *job {
@@ -1283,6 +1327,7 @@ func newJob(m *Manager, req Request, number int) *job {
 		done:   make(chan struct{}),
 		cancel: make(chan struct{}),
 		wake:   make(chan struct{}, 1),
+		next:   make(chan struct{}),
 		queued: true,
 		seen: liveView{
 			status: StatusQueued,

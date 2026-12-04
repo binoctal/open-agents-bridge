@@ -12,6 +12,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/binoctal/open-agents-bridge/internal/delegation/engine"
 )
@@ -32,6 +33,9 @@ const (
 	ExitUsage = 2
 	// ExitNoBridge: the bridge is not running, or speaks another version.
 	ExitNoBridge = 3
+	// ExitQuotaPaused: the round waits for the engine's usage budget and
+	// goes on by itself; `wait --id` follows it (ADR 0008).
+	ExitQuotaPaused = 4
 )
 
 // ExitError is the failure of a delegation command, with the code the process
@@ -271,6 +275,8 @@ type answerHead struct {
 	Followed bool   `json:"followed"`
 	Run      int    `json:"run"`
 	Reason   string `json:"reason"`
+	// ResumeAt is set on a round paused for the usage budget.
+	ResumeAt *time.Time `json:"resumeAt"`
 }
 
 // finish prints the result as the last line and says how the command ended.
@@ -302,6 +308,12 @@ func (c *Client) finish(call Call, blob json.RawMessage, out io.Writer, fail fun
 		if head.Status != "ok" && head.Status != "ready" {
 			code, what = ExitFailed, orEmpty(head.Reason, "状态是 "+head.Status)
 		}
+	case head.Status == StatusQuotaPaused:
+		code, what = ExitQuotaPaused, "引擎额度用完，这一轮暂停"
+		if head.ResumeAt != nil {
+			what += "，" + clockOf(*head.ResumeAt) + " 自动续跑"
+		}
+		what += "；用 wait --id 等它结束"
 	default:
 		if head.Status != StatusCompleted {
 			code, what = ExitFailed, "这一轮"+StatusName(head.Status)

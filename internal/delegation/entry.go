@@ -53,10 +53,13 @@ const (
 	// without losing work (ADR 0006).
 	CmdArchive = "archive"
 	CmdPrune   = "prune"
+	// CmdWait follows the delegation's current round to its end or its next
+	// pause, and never stops it (ADR 0008).
+	CmdWait = "wait"
 )
 
 // EntryCommands lists the commands in the order the help shows them.
-var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdStatus, CmdLog, CmdCancel, CmdOpen, CmdMerge, CmdArchive, CmdPrune}
+var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdWait, CmdStatus, CmdLog, CmdCancel, CmdOpen, CmdMerge, CmdArchive, CmdPrune}
 
 // Codes of an error reply. UNSUPPORTED means the command and the bridge do
 // not speak the same protocol.
@@ -183,7 +186,7 @@ func (r EntryRequest) problem() (code, message string) {
 		if r.DelegationID != "" && !ValidID(r.DelegationID) {
 			return badID()
 		}
-	case CmdCancel:
+	case CmdCancel, CmdWait:
 		if !ValidID(r.DelegationID) {
 			return badID()
 		}
@@ -265,6 +268,12 @@ type RoundTicket interface {
 	Watch() (<-chan Event, func())
 	Result() Result
 	Release(keepRunning bool)
+	// Paused is closed when the round waits for the usage budget — at once
+	// when it already does; NextPause only at a pause that starts later.
+	// PausedResult is what the round came to at its latest pause.
+	Paused() <-chan struct{}
+	NextPause() <-chan struct{}
+	PausedResult() Result
 }
 
 // RoundSource is what runs the rounds behind the local entry. The bridge
@@ -275,6 +284,11 @@ type RoundSource interface {
 	Follow(delegationID string) (<-chan Event, func(), int, bool)
 	Snapshot(delegationID string) (Snapshot, error)
 	Running(delegationID string) int
+	// Current is the delegation's round that has not ended — running,
+	// paused or queued — or nil. LastResult is the result of its latest
+	// round.
+	Current(delegationID string) RoundTicket
+	LastResult(delegationID string) (Result, error)
 }
 
 // Rounds makes a Manager answer the local entry.
@@ -294,6 +308,17 @@ func (s managerRounds) Submit(req Request) (RoundTicket, error) {
 }
 
 func (s managerRounds) Cancel(delegationID string) []int { return s.m.Cancel(delegationID) }
+
+func (s managerRounds) Current(delegationID string) RoundTicket {
+	if tk := s.m.Current(delegationID); tk != nil {
+		return tk
+	}
+	return nil
+}
+
+func (s managerRounds) LastResult(delegationID string) (Result, error) {
+	return s.m.LastResult(delegationID)
+}
 
 func (s managerRounds) Follow(delegationID string) (<-chan Event, func(), int, bool) {
 	return s.m.Follow(delegationID)
@@ -660,6 +685,8 @@ func (e *Entry) dispatch(ctx context.Context, req EntryRequest, out replyWriter,
 	switch req.Command {
 	case CmdStart, CmdSend:
 		e.round(ctx, req, out, buf)
+	case CmdWait:
+		e.wait(req, out, buf)
 	case CmdStatus:
 		e.status(ctx, req, out)
 	case CmdLog:

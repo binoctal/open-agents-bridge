@@ -102,7 +102,7 @@ description: 把编码工作委托出去时使用（open-agents-bridge delegate 
 
 v1 写 Claude Code 的做法，以及被用户授权线上指挥时云端会话里的做法（最后一小节）。委托命令都不会代你启动 bridge。
 
-八条子命令，都要带 `open-agents-bridge delegate` 前缀：
+下面这些子命令都要带 `open-agents-bridge delegate` 前缀：
 
 | 子命令 | 什么时候用 |
 |--------|------------|
@@ -113,6 +113,7 @@ v1 写 Claude Code 的做法，以及被用户授权线上指挥时云端会话�
 | `start --id <编号> --message - [--explore \| --readback]` | 第一轮：把任务书发给执行者；带 `--explore` 是调研轮，带 `--readback` 是复述轮 |
 | `send --id <编号> --role <角色> --message -` | 之后的每一轮；角色是 `implementer`、`reviewer`、`acceptor` 之一 |
 | `status --id <编号>` | 随时查这个委托：在跑的轮次、最近的事件、改动的文件、被拒的命令。不影响在跑的那一轮 |
+| `wait --id <编号>` | 只旁观：等这个委托当前这一轮结束（或下一次额度暂停），输出和 `start`/`send` 一样，退出码也一样；它被杀不会取消这一轮。没有轮次在跑时直接给最后一轮的结果 |
 | `log --id <编号> [--run <序号>] [--follow]` | 某一轮的完整记录：完整答复、改动文件的绝对路径 |
 | `cancel --id <编号>` | 取消这个委托；用户说“停”的时候用 |
 | `merge --id <编号> --commit-message "<说明>"` | 验收通过、用户同意提交时用：把每个仓库的改动分别提交到各自的委托分支（先子模块、后主仓库），不动原检出；结果的 `next` 是把各分支合进原仓库的命令，转告用户。只能在本机用 |
@@ -124,10 +125,11 @@ v1 写 Claude Code 的做法，以及被用户授权线上指挥时云端会话�
 - **发一轮**：用 Bash 工具运行 `start` 或 `send`，并设 `run_in_background: true` 和 `timeout: 7200000`。一轮通常比前台命令的上限长；命令退出时你会被唤醒，不用守着。`timeout` 不能省：后台命令不设它，10 分钟就会被杀，这一轮会跟着取消，只能重发。
 - **传消息**：用 heredoc 从标准输入传（`--message -`）。定界符加单引号，消息里的 `$` 和反引号才不会被 shell 展开；消息里不要出现单独一行的 `MSG`。也可以改用 `--message <文件>`。
 - **读结果**：标准输出最后一行是 JSON。常用字段：`status`、`role`、`model`（实际用的模型）、`elapsedMs`、`finalMessage`（完整答复，过长时被截断，完整的看 `log`）；执行者那轮另有 `filesChanged` 和 `commandsDenied`，以及 `verify`（验证命令的 `command`、`exitCode`、`output` 尾部；没跑完时 `exitCode` 是 -1、`problem` 写原因）、`testsTouched`（相对建委托时的提交改过的测试文件：`path`、`change` 为 added/modified/deleted、`removed`、`skips`）、`escalations`（执行者交给你定的问题：`id`、`question`、`options`）、`loopSignals`（疑似绕圈：`kind` 为 repeatRead/repeatCommand/noEdit、`target`、`count`，只是记录，不改变 `status`）；调研轮带 `explore: true`、复述轮带 `readback: true`，都没有 `verify`；验收那轮另有 `verdict`，答复里写了逐条判定的 json 块时还有 `criteria`（每条 `id` 与 `status`）；答复写 PASS 却有 NOT_MET、或没写 VERDICT 行时，`verdict` 由 bridge 按协议改定，`verdictNote` 写明原因。验证失败不改变这一轮的 `status`。文件路径相对委托工作区。
-- **退出码**：0 是完成；1 是这一轮以别的状态结束，原因在 JSON 里；2 是命令写错了，或说明没过格式检查（这一轮没开始，原因逐条写着缺什么，照着改了重发）；3 是 bridge 没在运行或版本太旧。
-- **状态**：`completed` 完成、`refused` 已拒绝、`failed` 失败、`cancelled` 已取消、`timed_out` 超时、`stalled` 卡死、`interrupted` 中断、`needs_human` 返工闸门暂停。
+- **退出码**：0 是完成；1 是这一轮以别的状态结束，原因在 JSON 里；2 是命令写错了，或说明没过格式检查（这一轮没开始，原因逐条写着缺什么，照着改了重发）；3 是 bridge 没在运行或版本太旧；4 是引擎额度用完、这一轮暂停（见下面 `quota_paused`）。
+- **状态**：`completed` 完成、`refused` 已拒绝、`failed` 失败、`cancelled` 已取消、`timed_out` 超时、`stalled` 卡死、`interrupted` 中断、`needs_human` 返工闸门暂停、`quota_paused` 额度暂停。
   - `refused`、`failed`：把原因原样告诉用户，不要自己改配置重试。原因以「绕圈被停下（looping）」开头的例外：带着 `loopSignals` 用 `--fresh` 重发这一轮。
   - `needs_human`：连续失败到了上限，`gate.failures` 是最近两次失败。把它和原因原样告诉用户，停下来等用户在网页上解锁或改方案；不要换说法重发执行者轮。调研轮（`--explore`）、评审、验收不受影响，可以先发调研轮查原因。`status --id` 的 `gate` 随时看得到闸门状态。
+  - `quota_paused`（退出码 4）：执行者用的引擎额度用完了，这一轮没有失败，只是暂停；bridge 会在 `resumeAt` 往同一个会话发一句话让它接着做，这一轮还是同一个轮号。把 `resetAt`（额度重置时间）告诉用户，然后用 Bash 在后台跑 `wait --id <编号>`（`run_in_background: true`、`timeout: 7200000`），按它的结果继续；它超时被杀了就再跑一次。暂停期间这个委托的 `start`/`send` 会被拒（退出码 2，原因写着几点续跑），不要换说法重发；用户说不等了，用 `cancel --id`。连着 3 次撞额度、中间模型什么也没做，这一轮会以 `failed` 结束，原因写明，原样转告用户。
   - `timed_out`：把任务拆小再发，或请用户在卡片上调大超时。
   - `stalled`、`interrupted`：重发这一轮。
   - 退出码 3：告诉用户，请用户处理 bridge，不要自己去启动它。

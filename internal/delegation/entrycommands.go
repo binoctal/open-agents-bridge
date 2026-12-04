@@ -43,40 +43,80 @@ func (e *Entry) round(ctx context.Context, req EntryRequest, out replyWriter, bu
 			_ = out.errorReply(ErrCodeBadRequest, brief.Error())
 			return
 		}
+		// So is a round asked for while the last one waits for the usage
+		// budget (ADR 0008).
+		var paused *QuotaPausedError
+		if errors.As(err, &paused) {
+			_ = out.errorReply(ErrCodeBadRequest, paused.Error())
+			return
+		}
 		// Nothing was started. The answer has the shape of a result, so the
 		// command line need not tell the two apart.
 		_ = out.result(refusedResult(req.DelegationID, role, err))
 		return
 	}
+	e.follow(tk, tk.Paused(), out, buf, func() { e.leaving(req, tk) })
+}
+
+// follow streams the lines of a round and ends with its result, or with
+// what it came to when it pauses for the usage budget. gone is what is done
+// when the caller goes away first.
+func (e *Entry) follow(tk RoundTicket, paused <-chan struct{}, out replyWriter, buf *lineBuffer, gone func()) {
 	lines, release := tk.Watch()
 	defer release()
-	e.spawn(func() { e.pump(lines, buf) })
+	e.spawn(func() { e.pump(lines, paused, buf) })
 	for {
 		line, ok := buf.next()
 		if !ok {
 			break
 		}
 		if out.event(line) != nil {
-			e.leaving(req, tk)
+			gone()
 			return
 		}
 	}
 	if buf.aborted() {
-		e.leaving(req, tk)
+		gone()
 		return
 	}
+	var res Result
 	select {
 	case <-tk.Done():
-	case <-e.stoppedCh:
-		e.leaving(req, tk)
-		return
+		res = tk.Result()
+	default:
+		select {
+		case <-tk.Done():
+			res = tk.Result()
+		case <-paused:
+			res = tk.PausedResult()
+		case <-e.stoppedCh:
+			gone()
+			return
+		}
 	}
-	res := tk.Result()
 	if out.result(res) != nil {
-		e.leaving(req, tk)
+		gone()
 		return
 	}
 	e.opt.Logf("委托 %s 第 %d 轮（%s）%s", res.DelegationID, res.Run, RoleName(res.Role), StatusName(res.Status))
+}
+
+// wait follows the delegation's current round, as start and send do, until
+// it ends or next pauses. It never stops the round; with none under way it
+// answers the result of the latest one (ADR 0008).
+func (e *Entry) wait(req EntryRequest, out replyWriter, buf *lineBuffer) {
+	tk := e.opt.Rounds.Current(req.DelegationID)
+	if tk == nil {
+		buf.close()
+		res, err := e.opt.Rounds.LastResult(req.DelegationID)
+		if err != nil {
+			_ = out.result(refusedResult(req.DelegationID, "", err))
+			return
+		}
+		_ = out.result(res)
+		return
+	}
+	e.follow(tk, tk.NextPause(), out, buf, func() {})
 }
 
 // pump moves the lines of a stream into the buffer until the stream ends or
@@ -84,12 +124,28 @@ func (e *Entry) round(ctx context.Context, req EntryRequest, out replyWriter, bu
 // up; a round must never wait for a terminal, so everything the stream gives
 // is moved at once. Stopping with the entry is what lets Stop return while a
 // round is still running: the round goes on, only nobody is shown its lines.
-func (e *Entry) pump(lines <-chan Event, buf *lineBuffer) {
+func (e *Entry) pump(lines <-chan Event, paused <-chan struct{}, buf *lineBuffer) {
 	defer buf.close()
 	for {
 		select {
 		case <-e.stoppedCh:
 			return
+		case <-paused:
+			// The round waits for the usage budget: its lines so far are
+			// handed on, and the stream ends here for this command.
+			for {
+				select {
+				case ev, ok := <-lines:
+					if !ok {
+						return
+					}
+					if ev.Line != "" {
+						buf.add(ev.Line)
+					}
+				default:
+					return
+				}
+			}
 		case ev, ok := <-lines:
 			if !ok {
 				return
@@ -222,7 +278,7 @@ func (e *Entry) log(req EntryRequest, out replyWriter, buf *lineBuffer) {
 	}
 	if lines != nil {
 		res.Followed = true
-		e.spawn(func() { e.pump(lines, buf) })
+		e.spawn(func() { e.pump(lines, nil, buf) })
 	} else {
 		events, err := e.opt.Records.ReadEvents(req.DelegationID, number)
 		if err != nil {

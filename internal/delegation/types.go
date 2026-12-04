@@ -181,6 +181,9 @@ const (
 	StatusTimedOut    = "timed_out"
 	StatusStalled     = "stalled"
 	StatusInterrupted = "interrupted"
+	// StatusQuotaPaused: the engine's usage budget ran out; the round waits
+	// for it to come back and goes on by itself (ADR 0008). Not an end.
+	StatusQuotaPaused = "quota_paused"
 )
 
 // IsTerminal tells whether a round in this status is over.
@@ -213,6 +216,8 @@ func StatusName(status string) string {
 		return "排队中"
 	case StatusRunning:
 		return "进行中"
+	case StatusQuotaPaused:
+		return "额度暂停"
 	}
 	return status
 }
@@ -486,6 +491,12 @@ type Run struct {
 	TestsTouched []TestTouch  `json:"testsTouched,omitempty"`
 	// LoopSignals: see Result.
 	LoopSignals []LoopSignal `json:"loopSignals,omitempty"`
+	// QuotaPauses are the times the round waited for the engine's usage
+	// budget (ADR 0008); PausedMs is how long it waited in all, which does
+	// not count toward its time limit. ResumeAt is set while it waits.
+	QuotaPauses []QuotaPause `json:"quotaPauses,omitempty"`
+	PausedMs    int64        `json:"pausedMs,omitempty"`
+	ResumeAt    *time.Time   `json:"resumeAt,omitempty"`
 	// Reason says why the round ended in a status other than completed.
 	Reason string `json:"reason,omitempty"`
 	// Finished is the "over" mark: nothing that arrives later is recorded.
@@ -541,10 +552,28 @@ type Result struct {
 	// circles (loopsignals.go); evidence, the round's status stays its own.
 	LoopSignals []LoopSignal `json:"loopSignals,omitempty"`
 	// Gate is set when the rework gate held the round (StatusNeedsHuman).
-	Gate      *Gate  `json:"gate,omitempty"`
-	Reason    string `json:"reason,omitempty"`
-	Record    string `json:"record"`
-	ElapsedMs int64  `json:"elapsedMs"`
+	Gate *Gate `json:"gate,omitempty"`
+	// QuotaPauses counts the round's waits for the usage budget. ResetAt
+	// and ResumeAt are set on a quota_paused result: when the engine said
+	// its budget comes back, and when the bridge goes on (ADR 0008).
+	QuotaPauses int        `json:"quotaPauses,omitempty"`
+	ResetAt     *time.Time `json:"resetAt,omitempty"`
+	ResumeAt    *time.Time `json:"resumeAt,omitempty"`
+	Reason      string     `json:"reason,omitempty"`
+	Record      string     `json:"record"`
+	ElapsedMs   int64      `json:"elapsedMs"`
+}
+
+// QuotaPause is one wait of a round for the engine's usage budget.
+type QuotaPause struct {
+	At       time.Time `json:"at"`
+	ResetAt  time.Time `json:"resetAt"`
+	ResumeAt time.Time `json:"resumeAt"`
+	// ResumedAt is when the round went on; nil while it waits, or when it
+	// never did (cancelled, the bridge stopped).
+	ResumedAt *time.Time `json:"resumedAt,omitempty"`
+	// Known tells whether ResetAt is the engine's own time.
+	Known bool `json:"known"`
 }
 
 // VerifyResult is one run of a delegation's verify command. ExitCode is -1

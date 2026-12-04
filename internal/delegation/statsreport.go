@@ -76,6 +76,9 @@ type RunStat struct {
 	EscalationCount   int  `json:"escalationCount,omitempty"`
 	UnverifiableCount int  `json:"unverifiableCount,omitempty"`
 	BriefRefusals     int  `json:"briefRefusals,omitempty"`
+	// QuotaPauses is how many times the round waited for the engine's
+	// usage budget (ADR 0008).
+	QuotaPauses int `json:"quotaPauses,omitempty"`
 }
 
 // StatUsed is the usage of one round on the stats channel.
@@ -137,6 +140,7 @@ func StatFromRun(d Delegation, run Run) (RunStat, bool) {
 		}
 	}
 	st.BriefRefusals = d.BriefRefusals
+	st.QuotaPauses = len(run.QuotaPauses)
 	if v := run.Verify; v != nil {
 		// The API takes -1 (did not run to an exit) through 255.
 		code := v.ExitCode

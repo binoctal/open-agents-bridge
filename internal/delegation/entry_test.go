@@ -510,6 +510,7 @@ func TestEntryRequestIsWellFormedAsTheCommandLineSendsIt(t *testing.T) {
 		{"log of one round", EntryRequest{Command: CmdLog, DelegationID: id, Run: 2}},
 		{"log following", EntryRequest{Command: CmdLog, DelegationID: id, Follow: true}},
 		{"cancel", EntryRequest{Command: CmdCancel, DelegationID: id}},
+		{"wait", EntryRequest{Command: CmdWait, DelegationID: id}},
 		{"open", EntryRequest{Command: CmdOpen}},
 		{"open in a workspace", EntryRequest{Command: CmdOpen, DelegationID: id, Cwd: "/work/delegate-web"}},
 		{"init of some repositories of a project", EntryRequest{Command: CmdInit, Repo: "/work/repo", Only: "lib,shared", NoVerify: true}},
@@ -524,14 +525,14 @@ func TestEntryRequestIsWellFormedAsTheCommandLineSendsIt(t *testing.T) {
 			t.Errorf("%s: a well-formed request was refused: %s %s", c.name, code, message)
 		}
 	}
-	if got := strings.Join(EntryCommands, " "); got != "init start send status log cancel open merge archive prune" {
+	if got := strings.Join(EntryCommands, " "); got != "init start send wait status log cancel open merge archive prune" {
 		t.Fatalf("the commands are %q", got)
 	}
 	for _, command := range EntryCommands {
 		req := request(command, "req-1", "")
 		req.NoVerify = command == CmdInit
 		code, message := req.problem()
-		aboutOne := command == CmdStart || command == CmdSend || command == CmdCancel || command == CmdLog || command == CmdMerge || command == CmdArchive
+		aboutOne := command == CmdStart || command == CmdSend || command == CmdCancel || command == CmdWait || command == CmdLog || command == CmdMerge || command == CmdArchive
 		switch {
 		case aboutOne && code != ErrCodeBadRequest:
 			t.Errorf("%s without an id was not refused as a bad request: %q %s", command, code, message)

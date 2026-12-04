@@ -424,7 +424,27 @@ func (s *Store) WriteFinal(id string, n int, role, answer string) error {
 		[]byte(Cut(s.text(answer), MaxFinalFileChars)))
 }
 
-// ReadPrompt and ReadFinal read those files back (for `delegate log`).
+// ReadPrompt reads back the prompt a round was started with, "" when there
+// is none.
+func (s *Store) ReadPrompt(id string, n int) (string, error) {
+	if !ValidID(id) {
+		return "", ErrBadID
+	}
+	role, err := s.runRole(id, n)
+	if err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(s.file(id, "runs", runBase(n, role)+".prompt.md"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	return string(data), nil
+}
+
+// ReadFinal reads back the full answer of a round (for `delegate log`).
 func (s *Store) ReadFinal(id string, n int) (string, error) {
 	if !ValidID(id) {
 		return "", ErrBadID

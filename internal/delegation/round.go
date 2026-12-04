@@ -15,6 +15,7 @@ import (
 	"github.com/binoctal/open-agents-bridge/internal/delegation/policy"
 	"github.com/binoctal/open-agents-bridge/internal/delegation/workspace"
 	"github.com/binoctal/open-agents-bridge/internal/protocol"
+	"github.com/binoctal/open-agents-bridge/internal/quota"
 	"github.com/binoctal/open-agents-bridge/internal/session"
 )
 
@@ -96,6 +97,8 @@ type liveSession struct {
 	fail *failure
 	// kept is true when the session is left open for a later round.
 	kept bool
+	// quota is set when the engine said its usage budget ran out.
+	quota *quota.Hit
 }
 
 // failWith records why the session's round failed and reports whether it did.
@@ -219,6 +222,14 @@ type runner struct {
 	verify *VerifyResult
 	// loops counts the task session's tool calls for loop signals.
 	loops *loopTracker
+
+	// hits counts the round's runs into the usage budget since the model
+	// last did something (progressed); pauses are its waits for the budget
+	// and pausedFor their length (ADR 0008).
+	hits       int
+	progressed bool
+	pauses     []QuotaPause
+	pausedFor  time.Duration
 }
 
 func newRunner(m *Manager, j *job) *runner {
@@ -351,6 +362,9 @@ func (r *runner) prepare() {
 	r.stream.workspace = d.Workspace
 	r.loops = newLoopTracker(r.req.Explore || r.req.Readback, d.Workspace)
 	r.hooks = filepath.Join(r.m.opt.Store.Dir(d.ID), hooksDirName)
+	if r.req.resume != nil {
+		r.waitRestart(*r.req.resume)
+	}
 	if err := r.m.opt.Store.SaveRun(r.openRow()); err != nil {
 		r.raise(StatusFailed, "写不了这一轮的记录："+err.Error())
 	}
@@ -398,6 +412,10 @@ func (r *runner) prepare() {
 	if err != nil {
 		r.raise(StatusRefused, PromptRefusal(templateKind(r.req.Role), err))
 	}
+	if r.req.resume != nil {
+		// The task as it was first sent, on a new session.
+		prompt = QuotaRestartNote + r.req.Message
+	}
 	if err := d.CheckWorkspace(); err != nil {
 		r.raise(StatusRefused, "委托工作区不可用："+err.Error())
 	}
@@ -420,9 +438,11 @@ func (r *runner) prepare() {
 	r.firstUse()
 
 	// 10. The task: written down first, so a round that sent it always has a
-	// record of what it sent.
-	if err := r.m.opt.Store.WritePrompt(d.ID, r.n, r.req.Role, prompt); err != nil {
-		r.raise(StatusFailed, "任务内容记不下来，这一轮不开始："+err.Error())
+	// record of what it sent. A resumed round keeps the one it was given.
+	if r.req.resume == nil {
+		if err := r.m.opt.Store.WritePrompt(d.ID, r.n, r.req.Role, prompt); err != nil {
+			r.raise(StatusFailed, "任务内容记不下来，这一轮不开始："+err.Error())
+		}
 	}
 	r.ask(prompt)
 }
@@ -445,6 +465,8 @@ func (r *runner) openRow() Run {
 		FilesChanged:         []string{},
 		FilesChangedAbsolute: []string{},
 		CommandsDenied:       []DeniedCommand{},
+		QuotaPauses:          r.pauses,
+		PausedMs:             r.pausedFor.Milliseconds(),
 	}
 }
 
@@ -490,7 +512,7 @@ func (r *runner) loadConfig() {
 	}
 	r.mode = mode
 	r.limit = time.Duration(cfg.Settings.TimeoutMinutes) * timeoutUnit
-	r.deadline = r.started.Add(r.limit)
+	r.deadline = r.started.Add(r.limit + r.pausedFor)
 	r.key, _ = RoleKey(cfg, r.eng, r.req.Role)
 
 	r.j.show(func(v *liveView) { v.limitMs = r.limit.Milliseconds() })
@@ -781,6 +803,15 @@ func (r *runner) firstUse() {
 	}
 	problem := ""
 	waited := r.pump(ls, func() bool { return ls.over || ls.fail != nil }, budget)
+	if ls.quota != nil && waited == outcomeDone {
+		// The budget ran out before the role could answer: the check is
+		// done again once it is back.
+		hit, reason := *ls.quota, ls.fail.reason
+		r.retire(ls)
+		r.waitQuota(hit, reason)
+		r.firstUse()
+		return
+	}
 	switch {
 	case waited == outcomeHalted:
 		r.halt()
@@ -797,6 +828,7 @@ func (r *runner) firstUse() {
 	}
 	r.stream.Probe(model, true)
 	r.m.markProbed(r.key)
+	r.progressed = true
 	// The check is over: its session has done what it was for and gives its
 	// place back before the task begins.
 	r.retire(ls)
@@ -827,19 +859,29 @@ func (r *runner) probeFailed(model, problem string) {
 func (r *runner) ask(prompt string) {
 	// The task session's model was read back when the round took it, before
 	// anything of the task existed.
-	ls := r.task
-	r.resetBlock()
-	ls.busy, ls.said = true, time.Now()
-	if err := ls.sess.Protocol.SendMessage(protocol.Message{Type: protocol.MessageTypeContent, Content: prompt}); err != nil {
-		ls.busy = false
-		r.raise(StatusFailed, "任务内容发不出去："+err.Error())
+	ls, message := r.task, prompt
+	for {
+		r.resetBlock()
+		ls.busy, ls.said = true, time.Now()
+		if err := ls.sess.Protocol.SendMessage(protocol.Message{Type: protocol.MessageTypeContent, Content: message}); err != nil {
+			ls.busy = false
+			r.raise(StatusFailed, "任务内容发不出去："+err.Error())
+		}
+		r.sent = true
+		if r.pump(ls, func() bool { return ls.over || ls.fail != nil }, 0) == outcomeHalted {
+			r.halt()
+		}
+		// A stop asked while the turn was ending still counts.
+		r.stopping()
+		if ls.quota == nil {
+			break
+		}
+		// The usage budget ran out: the round waits for it and goes on
+		// (ADR 0008).
+		r.blockEnd()
+		r.waitQuota(*ls.quota, ls.fail.reason)
+		ls, message = r.resumeTask(ls, prompt)
 	}
-	r.sent = true
-	if r.pump(ls, func() bool { return ls.over || ls.fail != nil }, 0) == outcomeHalted {
-		r.halt()
-	}
-	// A stop asked while the turn was ending still counts.
-	r.stopping()
 	if ls.fail != nil {
 		r.raise(ls.fail.status, ls.fail.reason)
 	}
@@ -975,6 +1017,7 @@ func (r *runner) handle(ls *liveSession, msg protocol.Message) {
 			return
 		}
 		if text, ok := msg.Content.(string); ok && ls == r.task && r.sent {
+			r.progressed = true
 			r.text(text)
 		}
 	case protocol.MessageTypeThought:
@@ -984,6 +1027,7 @@ func (r *runner) handle(ls *liveSession, msg protocol.Message) {
 			r.blockEnd()
 			r.stream.ToolCall(tc)
 			if ls == r.task {
+				r.progressed = true
 				r.watchLoops(tc)
 			}
 		}
@@ -1131,6 +1175,12 @@ func (r *runner) error(ls *liveSession, msg protocol.Message) {
 	if r.aborting || ls.over {
 		return
 	}
+	if hit, ok := quota.Classify(detail, time.Now(), time.Local); ok {
+		if ls.failWith(StatusQuotaPaused, "引擎额度用完："+detail) {
+			ls.quota = &hit
+		}
+		return
+	}
 	code, named := msg.Meta["code"].(string)
 	switch {
 	case named && code == "SET_MODE_FAILED":
@@ -1242,6 +1292,11 @@ func (r *runner) end(status, reason string) {
 	r.stream.Foot(r.n, status)
 
 	res, run := r.collect(status, reason, now)
+	if status == StatusQuotaPaused {
+		// The bridge stopped during a pause: the round stays paused for the
+		// next start (ADR 0008).
+		r.pausedRecord(&res, &run)
+	}
 	if answer := r.answer.text(); answer != "" {
 		_ = r.m.opt.Store.WriteFinal(r.d.ID, r.n, r.req.Role, answer)
 	}
@@ -1522,7 +1577,10 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		LoopSignals:           res.LoopSignals,
 		Reason:                reason,
 		Finished:              true,
+		QuotaPauses:           r.pauses,
+		PausedMs:              r.pausedFor.Milliseconds(),
 	}
+	res.QuotaPauses = len(r.pauses)
 	return res, run
 }
 

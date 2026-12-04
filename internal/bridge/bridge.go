@@ -35,6 +35,7 @@ import (
 	"github.com/binoctal/open-agents-bridge/internal/permission"
 	"github.com/binoctal/open-agents-bridge/internal/preview"
 	"github.com/binoctal/open-agents-bridge/internal/protocol"
+	"github.com/binoctal/open-agents-bridge/internal/quota"
 	"github.com/binoctal/open-agents-bridge/internal/reconnect"
 	"github.com/binoctal/open-agents-bridge/internal/replay"
 	"github.com/binoctal/open-agents-bridge/internal/rules"
@@ -217,6 +218,9 @@ type Bridge struct {
 	// Per-session FIFO lanes for prompts (see enqueuePrompt).
 	promptLanes   map[string]*promptLane
 	promptLanesMu sync.Mutex
+
+	// ADR 0008 §5: ordinary sessions' "continue after the quota resets".
+	quotaResume *quotaResumer
 
 	// HTTP client for API requests (reused to avoid connection reset issues)
 	httpClient *http.Client
@@ -511,6 +515,7 @@ func New(cfg *config.Config) (*Bridge, error) {
 	// add-local-delegation: the delegation manager and its local entry. Only
 	// built here; Start() starts them and Stop() stops them.
 	b.wireDelegation()
+	b.wireQuotaResume()
 
 	return b, nil
 }
@@ -524,6 +529,7 @@ func (b *Bridge) Start() error {
 	// manager there and never forwarded.
 	b.sessions.SetOutputCallback(b.dispatchSessionOutput)
 	b.startDelegation()
+	b.quotaResume.Start()
 
 	// 5e.1: no token leaves this process until the control plane proves its
 	// identity. Official builds retry with backoff instead of crash-looping.
@@ -1480,6 +1486,12 @@ func (b *Bridge) forwardSessionOutput(sessionID string, msg protocol.Message) {
 		// verbatim with no code — never worse than the status quo.
 		if code := authErrorCodeOf(msg); code != "" {
 			errorPayload["code"] = code
+		} else if hit, ok := quota.Classify(fmt.Sprint(msg.Content), time.Now(), time.Local); ok {
+			// ADR 0008 §5: the web shows when the quota resets and offers to
+			// continue then.
+			errorPayload["code"] = quota.Code
+			errorPayload["resetAt"] = hit.ResetAt.UnixMilli()
+			b.quotaResume.Hit(sessionID, hit.ResetAt)
 		}
 		b.sendMessage(Message{
 			Type:      "session:error",
@@ -1511,7 +1523,10 @@ func (b *Bridge) handleMessage(msg Message) {
 	case "session:resume":
 		b.handleSessionResume(msg)
 	case "session:send":
+		b.quotaResume.UserSent(sessionIDOf(msg))
 		b.enqueuePrompt(msg, b.handleSessionSend)
+	case "session:quota_resume":
+		b.handleQuotaResume(msg)
 	case "session:stop":
 		b.handleSessionStop(msg)
 	case "session:spec_update":
@@ -2277,6 +2292,7 @@ func (b *Bridge) handleSessionStop(msg Message) {
 
 	b.forgetSessionPermissions(sessionID)
 	b.reclaimIsolatedSession(sessionID)
+	b.quotaResume.Forget(sessionID)
 
 	// Send session stopped notification
 	b.sendMessage(Message{

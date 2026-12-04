@@ -162,6 +162,8 @@ Exit codes:
   1  it ended another way, or the command was refused
   2  the command line is wrong
   3  the bridge is not running, or is of another version
+  4  the engine's usage budget ran out: the round is paused and goes on
+     by itself at the reset time; follow it with wait --id
 
 Examples:
   open-agents-bridge delegate init --repo /work/app --name checkout
@@ -242,6 +244,13 @@ at all.`,
 model, the files it changed and the commands it was denied. With --follow
 it keeps showing the lines of a round until the round ends.`,
 			"machine", "id", "run", "follow"),
+		delegateCommand("wait --id <id>",
+			"Wait for the current round of a delegation",
+			`Follows the round of a delegation that is running, paused or queued,
+as start and send do, until it ends or next pauses for the usage budget.
+It never stops the round: killing this command leaves the round running.
+With no round under way it prints the result of the latest one.`,
+			"machine", "id"),
 		delegateCommand("cancel --id <id>",
 			"Cancel the round of a delegation",
 			`Cancels the round of a delegation that is running, or waiting to
@@ -548,7 +557,7 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 		case strings.TrimSpace(f.commitMessage) == "":
 			return f.usage(cmd, "--commit-message is required")
 		}
-	case delegation.CmdLog, delegation.CmdCancel, delegation.CmdArchive:
+	case delegation.CmdLog, delegation.CmdCancel, delegation.CmdArchive, delegation.CmdWait:
 		if f.id == "" {
 			return f.usage(cmd, "--id is required: the id printed by delegate init")
 		}
