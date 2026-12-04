@@ -68,6 +68,9 @@ func unsafeReasons(states []workspace.RepoState) []string {
 		if where == "" || where == "." {
 			where = "主仓库"
 		}
+		if s.SourceGone && s.Present {
+			out = append(out, where+" 的原仓库已经不在了，工作区里剩下的文件只此一份")
+		}
 		if len(s.Dirty) > 0 {
 			out = append(out, fmt.Sprintf("%s 有 %d 个文件改了没提交", where, len(s.Dirty)))
 		}

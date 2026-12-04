@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -17,6 +18,10 @@ type RepoState struct {
 	Rel  string `json:"rel"`
 	// Present is false when the worktree directory is gone already.
 	Present bool `json:"present"`
+	// SourceGone tells that the source repository is not on disk any more
+	// (one under /tmp, after a reboot). Its branch went with it; a worktree
+	// directory left behind holds the only copy of its files.
+	SourceGone bool `json:"sourceGone,omitempty"`
 	// Dirty lists what is not committed in the worktree.
 	Dirty []string `json:"dirty,omitempty"`
 	// Changed tells whether the branch moved past its base commit.
@@ -28,11 +33,20 @@ type RepoState struct {
 }
 
 // Safe tells whether the worktree can go without losing work.
-func (s RepoState) Safe() bool { return len(s.Dirty) == 0 && s.Merged }
+func (s RepoState) Safe() bool {
+	return len(s.Dirty) == 0 && s.Merged && !(s.SourceGone && s.Present)
+}
 
 // StateOf reads the state of one repository of a delegation.
 func StateOf(ctx context.Context, r RepoTree) (RepoState, error) {
 	st := RepoState{Kind: r.Kind, Rel: r.Rel}
+	if sourceGone(r) {
+		// Nothing is left to merge or to compare with: only the directory.
+		st.SourceGone, st.Merged = true, true
+		_, err := os.Stat(r.Path)
+		st.Present = err == nil
+		return st, nil
+	}
 	if info, err := os.Stat(r.Path); err == nil && info.IsDir() {
 		st.Present = true
 		dirty, err := ChangedFiles(r.Path)
@@ -74,6 +88,9 @@ func StateOf(ctx context.Context, r RepoTree) (RepoState, error) {
 // worktree that holds the worktrees of submodules is otherwise refused. A
 // worktree whose directory is gone already is only unregistered.
 func RemoveWorktree(ctx context.Context, r RepoTree) error {
+	if sourceGone(r) {
+		return removeOrphan(r)
+	}
 	if _, err := os.Stat(r.Path); errors.Is(err, fs.ErrNotExist) {
 		_, err := gitOutputCtx(ctx, r.SourceRepo, "worktree", "prune")
 		return err
@@ -87,4 +104,29 @@ func RemoveWorktree(ctx context.Context, r RepoTree) error {
 	}
 	_, err = gitOutputCtx(ctx, r.SourceRepo, "worktree", "remove", "--force", r.Path)
 	return err
+}
+
+// sourceGone tells whether the source repository of r is not on disk.
+func sourceGone(r RepoTree) bool {
+	_, err := os.Stat(r.SourceRepo)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+// removeOrphan removes a worktree directory whose source repository is gone,
+// which git can no longer do. Only a directory whose .git file points into
+// that very repository goes: anything else is not one of its worktrees.
+func removeOrphan(r RepoTree) error {
+	if _, err := os.Stat(r.Path); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(r.Path, ".git"))
+	if err != nil {
+		return fmt.Errorf("「%s」看不出是哪个仓库的工作树，没有删它：%w", r.Path, err)
+	}
+	gitdir, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir: ")
+	source := filepath.Clean(r.SourceRepo) + string(filepath.Separator)
+	if !ok || !strings.HasPrefix(filepath.Clean(gitdir), source) {
+		return fmt.Errorf("「%s」不是「%s」的工作树，没有删它", r.Path, r.SourceRepo)
+	}
+	return os.RemoveAll(r.Path)
 }

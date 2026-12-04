@@ -145,6 +145,54 @@ func TestArchiveForceRemovesAWorktreeThatHoldsWork(t *testing.T) {
 	}
 }
 
+// When the source repository is gone (a repository under /tmp, after a
+// reboot), its branch went with it. The worktree left behind holds the only
+// copy of its files, so archiving it asks for --force; once forced, the
+// directory goes even though git can no longer remove it.
+func TestArchiveOfADelegationWhoseSourceRepositoryIsGone(t *testing.T) {
+	er := newEntryRig(t)
+	r := er.rig
+	d, _ := er.store.Load(er.id)
+	if err := os.Rename(r.repo, r.repo+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+
+	res := archiveVia(t, er, "req-1", er.id, false)
+	if res.Status != StatusRefused || !strings.Contains(res.Reason, "原仓库") || len(res.Repos) != 1 || !res.Repos[0].SourceGone {
+		t.Fatalf("archive with the source gone = %+v", res)
+	}
+	if !exists(d.Workspace) {
+		t.Fatal("a refused archive removed the worktree")
+	}
+	dry := pruneVia(t, er, "req-2", false)
+	if len(dry.Candidates) != 1 || dry.Candidates[0].Safe || !strings.Contains(dry.Candidates[0].Reason, "原仓库") {
+		t.Fatalf("prune with the source gone = %+v", dry)
+	}
+
+	res = archiveVia(t, er, "req-3", er.id, true)
+	if res.Status != "ok" || exists(d.Workspace) {
+		t.Fatalf("forced archive with the source gone = %+v", res)
+	}
+}
+
+// A directory whose .git does not point into the gone source repository is
+// not one of its worktrees: archiving never removes it.
+func TestArchiveDoesNotRemoveADirectoryThatIsNotTheWorktree(t *testing.T) {
+	er := newEntryRig(t)
+	r := er.rig
+	d, _ := er.store.Load(er.id)
+	if err := os.Rename(r.repo, r.repo+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d.Workspace, ".git"), []byte("gitdir: /elsewhere/.git/worktrees/x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := archiveVia(t, er, "req-1", er.id, true)
+	if res.Status == "ok" || !exists(d.Workspace) {
+		t.Fatalf("forced archive of a foreign directory = %+v", res)
+	}
+}
+
 // A round that runs or waits keeps its delegation, forced or not.
 func TestArchiveIsRefusedWhileARoundRuns(t *testing.T) {
 	er := newEntryRig(t)
