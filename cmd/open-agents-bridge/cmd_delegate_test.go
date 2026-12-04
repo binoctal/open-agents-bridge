@@ -19,6 +19,7 @@ import (
 	"github.com/binoctal/open-agents-bridge/internal/config"
 	"github.com/binoctal/open-agents-bridge/internal/delegation"
 	"github.com/binoctal/open-agents-bridge/internal/delegation/claudecode"
+	"github.com/binoctal/open-agents-bridge/internal/delegation/skill"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -229,7 +230,7 @@ func TestDelegateCommandsTakeOnlyTheirOwnFlags(t *testing.T) {
 		"merge":  {"commit-message", "help", "id", "machine"},
 		"open":   {"help", "id", "machine"},
 		"send":   {"explore", "fresh", "help", "id", "keep-running", "machine", "message", "role"},
-		"setup":  {"help", "repo"},
+		"setup":  {"help", "off", "repo"},
 		"start":  {"explore", "help", "id", "keep-running", "machine", "message"},
 		"status": {"help", "id", "machine"},
 	}
@@ -731,6 +732,7 @@ func TestDelegateMachineIsReadAsStartReadsIt(t *testing.T) {
 func TestDelegateSetupInstallsTheEntrySkill(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	t.Setenv("HOME", t.TempDir())
 	for i, want := range []string{"Installed", "up to date"} {
 		var out bytes.Buffer
 		cmd := newDelegateSetupCmd()
@@ -748,9 +750,54 @@ func TestDelegateSetupInstallsTheEntrySkill(t *testing.T) {
 	}
 }
 
+// --off takes the skill away and keeps the bridge from installing it again;
+// a plain setup turns that back on.
+func TestDelegateSetupOffAndBackOn(t *testing.T) {
+	claude, home := t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", claude)
+	t.Setenv("HOME", home)
+	run := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		cmd := newDelegateSetupCmd()
+		cmd.SetOut(&out)
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	if _, err := run(); err != nil {
+		t.Fatal(err)
+	}
+	said, err := run("--off")
+	if err != nil || !strings.Contains(said, "Removed") {
+		t.Fatalf("--off said %q err=%v", said, err)
+	}
+	if !skill.EntryOff(config.ConfigDir()) {
+		t.Fatal("--off did not turn the automatic install off")
+	}
+	if state, _, _, _ := skill.SyncEntry(claude, config.ConfigDir(), true); state != skill.EntryStateOff {
+		t.Fatalf("after --off the bridge would install: state %q", state)
+	}
+	if said, err = run("--off"); err != nil || !strings.Contains(said, "not installed") {
+		t.Fatalf("second --off said %q err=%v", said, err)
+	}
+	if _, err := run("--off", "--repo", t.TempDir()); err == nil {
+		t.Fatal("--off with --repo was accepted")
+	}
+	if _, err := run(); err != nil {
+		t.Fatal(err)
+	}
+	if skill.EntryOff(config.ConfigDir()) {
+		t.Fatal("setup did not turn the automatic install back on")
+	}
+	if skill.EntryState(claude) != skill.EntryStateCurrent {
+		t.Fatal("setup did not install the skill again")
+	}
+}
+
 // --repo puts the entry skill into one repository and keeps it out of git.
 func TestDelegateSetupRepoInstallsIntoTheRepository(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
 	repo := t.TempDir()
 	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v %s", err, out)

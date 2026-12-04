@@ -252,13 +252,15 @@ how to merge each branch into them. Local only.`,
 	return delegate
 }
 
-// newDelegateSetupCmd is `delegate setup`: it installs, once and on request,
-// the entry skill into the person's own Claude Code skills, so that a main
-// session opened in any repository knows a delegation can be started there.
-// Nothing installs it on its own: what goes into the person's Claude Code
-// configuration is theirs to decide.
+// newDelegateSetupCmd is `delegate setup`: it installs the entry skill into
+// the person's own Claude Code skills, so that a main session opened in any
+// repository knows a delegation can be started there. A running bridge does
+// the same by itself once a delegation config is saved (skill.SyncEntry);
+// this is the way to do it without one, into a single repository, or to turn
+// that off.
 func newDelegateSetupCmd() *cobra.Command {
 	var repo string
+	var off bool
 	cmd := &cobra.Command{
 		Use:   "setup",
 		Short: "Let Claude Code in any repository start a delegation",
@@ -267,16 +269,46 @@ func newDelegateSetupCmd() *cobra.Command {
 session in any repository knows that work can be delegated: say "delegate
 this" and it makes the delegation and directs it.
 
+A running bridge installs it by itself once a delegation config is saved on
+the Delegation page, and keeps it up to date, so this command is only needed
+without a running bridge.
+
 With --repo, the skill goes into that repository only
 (<repo>/.claude/skills/delegate-entry), kept out of git through the
 repository's info/exclude.
 
-Running it again brings the skill up to date. A file of your own at that
-place is left alone. To undo, remove the delegate-entry directory.`,
+With --off, the skill is taken out of your Claude Code skills and the bridge
+stops installing it; running setup without --off turns it back on.
+
+A file of your own at that place is never touched.`,
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			out := cmd.OutOrStdout()
+			if off {
+				if repo != "" {
+					return fmt.Errorf("--off and --repo cannot be used together: remove <repo>/.claude/skills/%s yourself", skill.EntryDirName)
+				}
+				dir, err := skill.ClaudeConfigDir()
+				if err != nil {
+					return err
+				}
+				if err := skill.SetEntryOff(config.ConfigDir(), true); err != nil {
+					return err
+				}
+				path, outcome, err := skill.RemoveEntry(dir)
+				if err != nil {
+					return err
+				}
+				if outcome == skill.EntryAbsent {
+					fmt.Fprintf(out, "The delegate-entry skill is not installed (%s).\n", path)
+				} else {
+					fmt.Fprintf(out, "Removed the delegate-entry skill: %s\n", path)
+				}
+				fmt.Fprintln(out, "The bridge will not install it again; run 'open-agents-bridge delegate setup' to turn it back on.")
+				return nil
+			}
 			dir, err := skill.ClaudeConfigDir()
 			if repo != "" {
 				dir, err = repoClaudeDir(repo)
@@ -292,8 +324,9 @@ place is left alone. To undo, remove the delegate-entry directory.`,
 				if err := workspace.ExcludeEntrySkill(repo); err != nil {
 					return err
 				}
+			} else if err := skill.SetEntryOff(config.ConfigDir(), false); err != nil {
+				return err
 			}
-			out := cmd.OutOrStdout()
 			switch outcome {
 			case skill.EntryUnchanged:
 				fmt.Fprintf(out, "The delegate-entry skill is up to date: %s\n", path)
@@ -311,6 +344,7 @@ place is left alone. To undo, remove the delegate-entry directory.`,
 		},
 	}
 	cmd.Flags().StringVar(&repo, "repo", "", "install into this repository only instead of your Claude Code skills")
+	cmd.Flags().BoolVar(&off, "off", false, "remove the skill from your Claude Code skills and stop the bridge installing it")
 	return cmd
 }
 

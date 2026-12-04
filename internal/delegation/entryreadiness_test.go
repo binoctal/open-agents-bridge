@@ -2,6 +2,7 @@ package delegation
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
@@ -369,6 +370,32 @@ func TestEntryReadinessWithoutADelegationSaysToMakeOne(t *testing.T) {
 	}
 }
 
+// A saved config is one that came or came unusable; only an unreached cloud
+// leaves the question open.
+func TestHasSavedConfigAndSettled(t *testing.T) {
+	for _, tc := range []struct {
+		err            error
+		saved, settled bool
+	}{
+		{nil, true, true},
+		{&ConfigError{Kind: ErrProfileMissing}, true, true},
+		{&ConfigError{Kind: ErrInvalid}, true, true},
+		{&ConfigError{Kind: ErrNotConfigured}, false, true},
+		{&ConfigError{Kind: ErrDisabled}, false, true},
+		{&ConfigError{Kind: ErrUnsupported}, false, true},
+		{&ConfigError{Kind: ErrUnreachable}, false, false},
+		{&ConfigError{Kind: ErrCloudError}, false, false},
+		{errors.New("other"), false, false},
+	} {
+		if got := HasSavedConfig(tc.err); got != tc.saved {
+			t.Errorf("HasSavedConfig(%v) = %v", tc.err, got)
+		}
+		if got := ConfigPullSettled(tc.err); got != tc.settled {
+			t.Errorf("ConfigPullSettled(%v) = %v", tc.err, got)
+		}
+	}
+}
+
 // The no-id status says whether the delegate-entry skill is installed, and a
 // missing or outdated one is a notice — never a problem: a round can start
 // without it.
@@ -379,13 +406,19 @@ func TestEntryReadinessReportsTheEntrySkill(t *testing.T) {
 		{"missing", "delegate setup"},
 		{"outdated", "不是最新版"},
 		{"current", ""},
+		{"off", ""},
 	} {
 		t.Run(tc.state, func(t *testing.T) {
 			er := newEntryRig(t)
+			var got []bool
 			e := er.listen(t, "m-entry-"+tc.state, func(o *EntryOptions) {
-				o.EntrySkill = func() string { return tc.state }
+				o.EntrySkill = func(configured bool) string { got = append(got, configured); return tc.state }
 			})
 			res, raw := askReadiness(t, e, "q-entry-"+tc.state)
+			// The rig's cloud has a saved config: the reporter may install.
+			if len(got) != 1 || !got[0] {
+				t.Errorf("reporter called with %v, want [true]", got)
+			}
 			if res.EntrySkill != tc.state || !strings.Contains(raw, `"entrySkill":"`+tc.state+`"`) {
 				t.Errorf("entrySkill = %q in %s", res.EntrySkill, raw)
 			}
@@ -402,6 +435,22 @@ func TestEntryReadinessReportsTheEntrySkill(t *testing.T) {
 				}
 			}
 		})
+	}
+	// An account that never saved a config: the reporter is told so and
+	// must not install.
+	{
+		er := newEntryRig(t)
+		var got []bool
+		e := er.listen(t, "m-entry-unsaved", func(o *EntryOptions) {
+			o.PullConfig = func(context.Context, string) (*Config, error) {
+				return nil, &ConfigError{Kind: ErrNotConfigured, Message: "还没有委托配置"}
+			}
+			o.EntrySkill = func(configured bool) string { got = append(got, configured); return "missing" }
+		})
+		askReadiness(t, e, "q-entry-unsaved")
+		if len(got) != 1 || got[0] {
+			t.Errorf("reporter called with %v, want [false]", got)
+		}
 	}
 	// Without a reporter the field stays out of the JSON.
 	er := newEntryRig(t)

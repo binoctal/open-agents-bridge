@@ -308,6 +308,9 @@ type Bridge struct {
 	delegationEntry *delegation.Entry
 	// delegationStats uploads the numbers of ended rounds (ADR 0003).
 	delegationStats *delegation.StatsReporter
+	// entrySkillAtStart keeps the delegate-entry skill in place once per
+	// start (syncEntrySkillAtStart); nil when the entry was not wired.
+	entrySkillAtStart func()
 }
 
 // taskMeta stores metadata for workflow tasks

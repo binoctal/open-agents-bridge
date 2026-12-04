@@ -128,13 +128,7 @@ func (b *Bridge) wireDelegation() {
 		Engines:    engines,
 		ProcessEnv: processEnv,
 		PathEnv:    os.Getenv("PATH"),
-		EntrySkill: func() string {
-			dir, err := skill.ClaudeConfigDir()
-			if err != nil {
-				return skill.EntryStateMissing
-			}
-			return skill.EntryState(dir)
-		},
+		EntrySkill: func(configured bool) string { return syncEntrySkill(configDir, configured) },
 		Logf: func(format string, args ...any) {
 			logger.Info("[%s] "+format, append([]any{modDelegation}, args...)...)
 		},
@@ -144,6 +138,53 @@ func (b *Bridge) wireDelegation() {
 		return
 	}
 	b.delegationEntry = entry
+	b.entrySkillAtStart = func() { syncEntrySkillAtStart(configDir, pullConfig) }
+}
+
+// syncEntrySkill keeps the delegate-entry skill in the person's Claude Code
+// skills in line (skill.SyncEntry: installed once a delegation config is
+// saved, an old copy brought up to date) and says its state. Each write is
+// logged with where it went and how to undo it.
+func syncEntrySkill(bridgeDir string, configured bool) string {
+	claudeDir, err := skill.ClaudeConfigDir()
+	if err != nil {
+		return skill.EntryStateMissing
+	}
+	state, path, outcome, err := skill.SyncEntry(claudeDir, bridgeDir, configured)
+	switch {
+	case err != nil:
+		logger.Warn("[%s] Could not write the delegate-entry skill %s: %v", modDelegation, path, err)
+	case outcome == skill.EntryInstalled:
+		logger.Info("[%s] Installed the delegate-entry skill: %s (Claude Code in any repository can now delegate; to turn this off: open-agents-bridge delegate setup --off)", modDelegation, path)
+	case outcome == skill.EntryUpdated:
+		logger.Info("[%s] Updated the delegate-entry skill: %s", modDelegation, path)
+	}
+	return state
+}
+
+// entrySkillTries and entrySkillWait bound how long a start keeps asking a
+// cloud it cannot reach yet whether a delegation config is saved: the pull
+// waits for the control plane to prove itself, which the connection does.
+var (
+	entrySkillTries = 20
+	entrySkillWait  = 15 * time.Second
+)
+
+// syncEntrySkillAtStart runs syncEntrySkill once per bridge start with the
+// account's answer. A cloud never reached leaves only the update of an old
+// copy, which needs no answer.
+func syncEntrySkillAtStart(bridgeDir string, pull func(context.Context, string) (*delegation.Config, error)) {
+	for i := 0; i < entrySkillTries; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), delegation.PullTimeout)
+		_, err := pull(ctx, "")
+		cancel()
+		if delegation.ConfigPullSettled(err) {
+			syncEntrySkill(bridgeDir, delegation.HasSavedConfig(err))
+			return
+		}
+		time.Sleep(entrySkillWait)
+	}
+	syncEntrySkill(bridgeDir, false)
 }
 
 // startDelegation starts the local side: the manager first, then the entry.
@@ -164,6 +205,9 @@ func (b *Bridge) startDelegation() {
 				logger.Debug("[%s] Round stats were not uploaded: %v", modDelegation, err)
 			}
 		}()
+	}
+	if b.entrySkillAtStart != nil {
+		go b.entrySkillAtStart()
 	}
 	if b.delegationEntry == nil {
 		return

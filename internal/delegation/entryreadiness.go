@@ -125,6 +125,7 @@ func (e *Entry) readiness(ctx context.Context, req EntryRequest) Readiness {
 
 	cfg, err := e.opt.PullConfig(ctx, e.requestProject(req))
 	pulled := err == nil
+	configured := HasSavedConfig(err)
 	if err != nil {
 		// The cloud that cannot be reached, does not know the route, has not
 		// enabled the account, or answers with an error, is a cloud problem;
@@ -264,11 +265,13 @@ func (e *Entry) readiness(ctx context.Context, req EntryRequest) Readiness {
 
 	// Whether Claude Code in any repository knows it can delegate. It never
 	// keeps a round from starting: a workspace made by hand works without it.
+	// With a saved config the bridge installs it here, so a refresh of the
+	// web page right after saving is all a person has to do.
 	if e.opt.EntrySkill != nil {
-		res.EntrySkill = e.opt.EntrySkill()
+		res.EntrySkill = e.opt.EntrySkill(configured)
 		switch res.EntrySkill {
 		case skill.EntryStateMissing:
-			notice("未安装委托入口：运行 open-agents-bridge delegate setup，之后在任何仓库里打开的 Claude Code 都能直接委托")
+			notice("未安装委托入口：在网页「委托」页保存配置后 bridge 会自动装上；也可以现在运行 open-agents-bridge delegate setup")
 		case skill.EntryStateOutdated:
 			notice("委托入口不是最新版：运行 open-agents-bridge delegate setup 更新")
 		}
@@ -303,6 +306,27 @@ func (e *Entry) roleEngines(cfg *Config) map[string]engine.Engine {
 
 // cloudFailure says whether a failed pull is the cloud's doing rather than a
 // matter of what the user saved.
+// HasSavedConfig says whether a config pull that ended with err shows the
+// account has saved a delegation config: one that came, or one that came but
+// cannot be used as it stands. A cloud that was not reached says nothing.
+func HasSavedConfig(err error) bool {
+	if err == nil {
+		return true
+	}
+	var ce *ConfigError
+	return errors.As(err, &ce) && (ce.Kind == ErrProfileMissing || ce.Kind == ErrInvalid)
+}
+
+// ConfigPullSettled says whether a pull that ended with err is an answer
+// (configured or not) rather than a cloud that could not be asked yet.
+func ConfigPullSettled(err error) bool {
+	var ce *ConfigError
+	if err == nil || !errors.As(err, &ce) {
+		return err == nil
+	}
+	return ce.Kind != ErrUnreachable && ce.Kind != ErrCloudError
+}
+
 func cloudFailure(kind string) bool {
 	switch kind {
 	case ErrUnreachable, ErrUnsupported, ErrDisabled, ErrCloudError:
