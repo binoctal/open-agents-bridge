@@ -14,8 +14,10 @@ import (
 	"unicode/utf8"
 )
 
-// defaultInstallCommand runs when the delegation settings name none.
-const defaultInstallCommand = "npm install"
+// retiredDefaultInstall is what the delegation page filled in by itself
+// before v0.13.54, whatever the repository: a card that still says it was
+// most likely never set by anyone, so it is read as unset.
+const retiredDefaultInstall = "npm install"
 
 // maxInstallTail is how much of the install command's output is kept.
 const maxInstallTail = 4096
@@ -44,7 +46,9 @@ func InstallDeps(ctx context.Context, tree *Tree, installCommand string) (string
 	}
 	installCommand = strings.TrimSpace(installCommand)
 	if installCommand == "" {
-		installCommand = defaultInstallCommand
+		// The caller decides what runs (ResolveInstallCommand); nothing is
+		// guessed here.
+		return "", errors.New("没有" + installLabel)
 	}
 	if strings.ContainsAny(installCommand, "\r\n") {
 		return "", errors.New(installLabel + "必须是单行")
@@ -74,6 +78,20 @@ var detectedInstalls = []struct{ marker, command string }{
 	{"uv.lock", "uv sync"},
 	{"poetry.lock", "poetry install"},
 	{"Gemfile.lock", "bundle install"},
+}
+
+// ResolveInstallCommand is the command that installs the dependencies of the
+// repository at dir: the configured one, or — when none is configured, or the
+// one configured is the retired default "npm install" — the one its marker
+// files name (detected is then true). "" when nothing says how: the
+// dependencies are left alone rather than installed by a guess.
+func ResolveInstallCommand(dir, configured string) (command string, detected bool) {
+	configured = strings.TrimSpace(configured)
+	if configured != "" && configured != retiredDefaultInstall {
+		return configured, false
+	}
+	command = DetectInstallCommand(dir)
+	return command, command != ""
 }
 
 // DetectInstallCommand names the install command for the repository at dir

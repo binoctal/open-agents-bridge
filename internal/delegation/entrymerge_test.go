@@ -195,7 +195,7 @@ func TestEntryInitInstallsTheSiblingRepositories(t *testing.T) {
 	c = dialEntry(t, er.entry)
 	_, res, _ = readInit(t, c, initRequest("req-2", r.repo, "sibs-fail", ""))
 	if res.Status != StatusFailed || !strings.Contains(res.Reason, "兄弟仓库") ||
-		len(res.RepoInstalls) != 1 || res.RepoInstalls[0].Status != StatusFailed || res.Skill != "" {
+		len(res.RepoInstalls) != 1 || res.RepoInstalls[0].Status != StatusFailed || res.Skill != "ok" {
 		t.Fatalf("init with a failing sibling = %+v", res)
 	}
 	cfg.RepoInstallCommands = map[string]string{configured: "true"}

@@ -100,24 +100,58 @@ func TestInstallDepsReportsAFailureWithItsOutput(t *testing.T) {
 	}
 }
 
-// Only the configured command runs: the default when none is named, and no
-// other when the named one fails.
+// Only the configured command runs, and no other when it fails; with none
+// nothing runs at all.
 func TestInstallDepsRunsTheConfiguredCommandAndNoOther(t *testing.T) {
 	tree, _ := newWorkspace(t)
 	calls := fakePackageManagers(t)
 
-	if _, err := InstallDeps(context.Background(), tree, "   "); err != nil {
-		t.Fatalf("InstallDeps with no command: %v", err)
+	if _, err := InstallDeps(context.Background(), tree, "   "); err == nil {
+		t.Fatal("InstallDeps with no command ran something")
 	}
-	if got := readFile(t, calls); got != "npm install\n" {
-		t.Errorf("without a configured command %q ran, want exactly \"npm install\\n\"", got)
+	if _, err := os.Stat(calls); err == nil {
+		t.Errorf("without a command %q ran, want nothing", readFile(t, calls))
 	}
 
 	if _, err := InstallDeps(context.Background(), tree, "yarn install --frozen-lockfile"); err != nil {
 		t.Fatalf("InstallDeps: %v", err)
 	}
-	if got := readFile(t, calls); got != "npm install\nyarn install --frozen-lockfile\n" {
-		t.Errorf("calls = %q, want npm's default and then yarn's, each once", got)
+	if got := readFile(t, calls); got != "yarn install --frozen-lockfile\n" {
+		t.Errorf("calls = %q, want yarn's once", got)
+	}
+}
+
+// The configured command wins; an empty one, or the retired default
+// "npm install", goes by the repository's files, and nothing is guessed when
+// they say nothing.
+func TestResolveInstallCommand(t *testing.T) {
+	repo := func(markers ...string) string {
+		dir := t.TempDir()
+		for _, m := range markers {
+			if err := os.WriteFile(filepath.Join(dir, m), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	cases := []struct {
+		name, dir, configured, want string
+		detected                    bool
+	}{
+		{"configured", repo("go.mod"), "  make deps ", "make deps", false},
+		{"empty, a Go repository", repo("go.mod"), "", "go mod download", true},
+		{"the retired default, a Go repository", repo("go.mod"), "npm install", "go mod download", true},
+		{"the retired default, a pnpm repository", repo("package.json", "pnpm-lock.yaml"), " npm install ", "pnpm install --frozen-lockfile", true},
+		{"the retired default, an npm repository", repo("package.json"), "npm install", "npm install", true},
+		{"npm install with flags is the user's own", repo("go.mod"), "npm install --legacy-peer-deps", "npm install --legacy-peer-deps", false},
+		{"nothing to go by", repo("README.md"), "", "", false},
+		{"the retired default, nothing to go by", repo(), "npm install", "", false},
+	}
+	for _, c := range cases {
+		got, detected := ResolveInstallCommand(c.dir, c.configured)
+		if got != c.want || detected != c.detected {
+			t.Errorf("%s: got %q (detected %v), want %q (detected %v)", c.name, got, detected, c.want, c.detected)
+		}
 	}
 }
 

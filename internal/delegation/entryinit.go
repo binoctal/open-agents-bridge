@@ -53,6 +53,10 @@ type InitResult struct {
 	Reason   string   `json:"reason,omitempty"`
 }
 
+// InstallSkipped is the status of an install that did not run: no command
+// was configured and the repository names none.
+const InstallSkipped = "skipped"
+
 // InitInstall says how installing the dependencies went. Output is the end of
 // what the command printed, and only when it failed.
 type InitInstall struct {
@@ -216,20 +220,36 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 		return
 	}
 
-	res.Install = &InitInstall{Command: installCommand, Status: "ok"}
-	if output, err := workspace.InstallDeps(ctx, &tree, installCommand); err != nil {
-		res.Install.Status, res.Install.Output = StatusFailed, output
-		fail("工作区已建、依赖未装好：" + err.Error())
-		return
-	}
-	if reason := e.installSiblings(ctx, cfg, repos, &res); reason != "" {
-		fail(reason)
-		return
-	}
+	// The skill goes in first: it takes no time and cannot fail on the
+	// repository, and a main session started in a workspace whose
+	// dependencies did not install still knows how to delegate.
 	res.Skill = "ok"
 	if err := workspace.InstallSkill(tree.Path, e.skillDir(cfg, tree.Path)); err != nil {
 		res.Skill = StatusFailed
-		fail("工作区已建、依赖已装好，但 skill 没装上：" + err.Error())
+		fail("工作区已建，但 skill 没装上：" + err.Error())
+		return
+	}
+	// No command on the card (or the retired default npm install) goes by
+	// the repository's files, the way the siblings do; when they say nothing
+	// the dependencies are left alone.
+	command, detected := workspace.ResolveInstallCommand(tree.Path, installCommand)
+	switch {
+	case command == "":
+		res.Install = &InitInstall{Status: InstallSkipped}
+		res.Notices = append(res.Notices, "委托页没填装依赖命令，仓库里也认不出（没有锁文件或 package.json、go.mod 之类）：没装依赖；需要的话在委托页填一条，再运行 init --id "+res.DelegationID)
+	default:
+		if detected {
+			res.Notices = append(res.Notices, "委托页没填装依赖命令，按仓库认出："+command)
+		}
+		res.Install = &InitInstall{Command: command, Status: "ok"}
+		if output, err := workspace.InstallDeps(ctx, &tree, command); err != nil {
+			res.Install.Status, res.Install.Output = StatusFailed, output
+			fail("工作区已建、skill 已装好，依赖未装好：" + err.Error())
+			return
+		}
+	}
+	if reason := e.installSiblings(ctx, cfg, repos, &res); reason != "" {
+		fail(reason)
 		return
 	}
 

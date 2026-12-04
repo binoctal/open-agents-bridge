@@ -13,7 +13,7 @@ import (
 // refused.
 
 // installCommand makes the next pull name command as the one that installs
-// the dependencies. The default is npm install, which a test must not run.
+// the dependencies. A test must not run a real package manager.
 func (r *rig) installCommand(command string) {
 	cfg := r.copyConfig()
 	cfg.Settings.InstallCommand = command
@@ -168,8 +168,8 @@ func TestEntryInitMakesAWorkspace(t *testing.T) {
 }
 
 // Task 7.2. Spec scenario "按云端配置安装依赖" — a command that fails is
-// reported as it is: the workspace is there, the dependencies are not, and
-// the skill was not installed either. The id went out all the same, and a
+// reported as it is: the workspace is there, the dependencies are not, but
+// the skill is, so the main session knows how to delegate all the same. The id went out all the same, and a
 // second run with --id finishes the same workspace: nothing new is made.
 func TestEntryInitStopsAtTheDependenciesAndIsFinishedWithTheID(t *testing.T) {
 	er := newEntryRig(t)
@@ -184,14 +184,14 @@ func TestEntryInitStopsAtTheDependenciesAndIsFinishedWithTheID(t *testing.T) {
 	if res.Status != StatusFailed || res.DelegationID != before[0].DelegationID {
 		t.Fatalf("init = %+v (id %q went out first)", res, before[0].DelegationID)
 	}
-	if !strings.HasPrefix(res.Reason, "工作区已建、依赖未装好：") || !strings.Contains(res.Reason, "exit status 3") {
+	if !strings.HasPrefix(res.Reason, "工作区已建、skill 已装好，依赖未装好：") || !strings.Contains(res.Reason, "exit status 3") {
 		t.Fatalf("reason = %q", res.Reason)
 	}
 	if res.Install == nil || res.Install.Status != StatusFailed || !strings.Contains(res.Install.Output, "boom") {
 		t.Fatalf("install = %+v; want the failure and what the command printed", res.Install)
 	}
-	if res.Skill != "" || fileExists(filepath.Join(r.eng.SkillDir(res.Workspace), "SKILL.md")) {
-		t.Fatalf("skill = %q: it was installed after the dependencies failed", res.Skill)
+	if res.Skill != "ok" || !fileExists(filepath.Join(r.eng.SkillDir(res.Workspace), "SKILL.md")) {
+		t.Fatalf("skill = %q: it was not installed before the dependencies", res.Skill)
 	}
 	if !fileExists(res.Workspace) {
 		t.Fatal("the workspace is not there")
@@ -234,6 +234,64 @@ func TestEntryInitStopsAtTheDependenciesAndIsFinishedWithTheID(t *testing.T) {
 		t.Fatalf("%d delegations are recorded; the second run made another", len(list))
 	}
 	assertNoSecret(t, raw)
+}
+
+// No install command on the card — or the retired default npm install — goes
+// by the repository's files: a Go repository gets go mod download, and a
+// repository that names nothing is left alone with a notice, not handed to
+// npm.
+func TestEntryInitDetectsTheInstallCommandWhenTheCardNamesNone(t *testing.T) {
+	bin := t.TempDir()
+	calls := filepath.Join(t.TempDir(), "calls")
+	for _, tool := range []string{"go", "npm"} {
+		script := "#!/bin/sh\necho \"" + tool + " $*\" >> " + calls + "\n"
+		if err := os.WriteFile(filepath.Join(bin, tool), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ran := func() string { b, _ := os.ReadFile(calls); return string(b) }
+
+	t.Run("a Go repository", func(t *testing.T) {
+		er := newEntryRig(t)
+		r := er.rig
+		if err := os.WriteFile(filepath.Join(r.repo, "go.mod"), []byte("module demo\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, r, r.repo, "add", "go.mod")
+		mustGit(t, r, r.repo, "commit", "-q", "-m", "go module")
+		os.Remove(calls)
+		r.installCommand("npm install")
+
+		_, res, _ := readInit(t, dialEntry(t, er.entry), initRequest("req-1", r.repo, "web", ""))
+		if res.Status != "ok" || res.Install == nil || res.Install.Command != "go mod download" || res.Install.Status != "ok" {
+			t.Fatalf("init = %+v, install = %+v", res, res.Install)
+		}
+		if got := ran(); got != "go mod download\n" {
+			t.Fatalf("ran %q, want go mod download alone", got)
+		}
+		if strings.Join(res.Notices, "\n") != "委托页没填装依赖命令，按仓库认出：go mod download" {
+			t.Fatalf("notices = %q", res.Notices)
+		}
+	})
+
+	t.Run("a repository that names nothing", func(t *testing.T) {
+		er := newEntryRig(t)
+		r := er.rig
+		os.Remove(calls)
+		r.installCommand("")
+
+		_, res, _ := readInit(t, dialEntry(t, er.entry), initRequest("req-1", r.repo, "web", ""))
+		if res.Status != "ok" || res.Install == nil || res.Install.Status != InstallSkipped || res.Install.Command != "" || res.Skill != "ok" {
+			t.Fatalf("init = %+v, install = %+v", res, res.Install)
+		}
+		if got := ran(); got != "" {
+			t.Fatalf("ran %q, want nothing", got)
+		}
+		if len(res.Notices) != 1 || !strings.Contains(res.Notices[0], "没装依赖") || !strings.Contains(res.Notices[0], "init --id "+res.DelegationID) {
+			t.Fatalf("notices = %q", res.Notices)
+		}
+	})
 }
 
 // What init cannot do is said as it is, and nothing is left half-made: no
