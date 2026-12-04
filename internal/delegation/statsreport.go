@@ -65,6 +65,8 @@ type RunStat struct {
 	// the verify command after the round, nil when it did not run.
 	Explore        bool `json:"explore,omitempty"`
 	VerifyExitCode *int `json:"verifyExitCode,omitempty"`
+	// LoopSignalCount is how many loop signals the round raised.
+	LoopSignalCount int `json:"loopSignalCount,omitempty"`
 }
 
 // StatUsed is the usage of one round on the stats channel.
@@ -116,6 +118,7 @@ func StatFromRun(d Delegation, run Run) (RunStat, bool) {
 		st.Verdict = *run.Verdict
 	}
 	st.Explore = run.Explore
+	st.LoopSignalCount = len(run.LoopSignals)
 	if v := run.Verify; v != nil {
 		// The API takes -1 (did not run to an exit) through 255.
 		code := v.ExitCode

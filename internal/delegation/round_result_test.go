@@ -551,8 +551,9 @@ func TestRoundStopsRecordingEventsPastTheCap(t *testing.T) {
 	if note.Type != TypeNote || !strings.Contains(note.Line, "事件超过") || !strings.Contains(note.Reason, "完整答复与改动清单仍会写入结果") {
 		t.Errorf("the event at the cap is not the note that says so: %+v", note)
 	}
-	if got := counted(events, TypeNote); len(got) != 1 {
-		t.Errorf("%d notes are recorded, want the one", len(got))
+	// So many reads without an edit also raise the no-edit loop signal.
+	if got, loops := counted(events, TypeNote), loopNotes(events); len(got)-len(loops) != 1 || len(loops) != 1 {
+		t.Errorf("%d notes are recorded (%d loop signals), want the cap's one and one loop signal", len(got), len(loops))
 	}
 	if last := events[len(events)-1]; last.Type != TypeFoot || !strings.HasPrefix(utBody(last.Line), "第 1 轮结束：完成，用时 ") {
 		t.Errorf("the last event is %+v, want the foot of the round", last)

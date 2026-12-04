@@ -209,6 +209,8 @@ type runner struct {
 	before string
 	// verify is the verify command's run after the round, nil when none ran.
 	verify *VerifyResult
+	// loops counts the task session's tool calls for loop signals.
+	loops *loopTracker
 }
 
 func newRunner(m *Manager, j *job) *runner {
@@ -339,6 +341,7 @@ func (r *runner) prepare() {
 	}
 	r.d = d
 	r.stream.workspace = d.Workspace
+	r.loops = newLoopTracker(r.req.Explore, d.Workspace)
 	r.hooks = filepath.Join(r.m.opt.Store.Dir(d.ID), hooksDirName)
 	if err := r.m.opt.Store.SaveRun(r.openRow()); err != nil {
 		r.raise(StatusFailed, "写不了这一轮的记录："+err.Error())
@@ -936,6 +939,9 @@ func (r *runner) handle(ls *liveSession, msg protocol.Message) {
 		if tc, ok := msg.Content.(protocol.ToolCall); ok {
 			r.blockEnd()
 			r.stream.ToolCall(tc)
+			if ls == r.task {
+				r.watchLoops(tc)
+			}
 		}
 	case protocol.MessageTypeUsage:
 		r.takeUsage(ls, msg)
@@ -943,6 +949,28 @@ func (r *runner) handle(ls *liveSession, msg protocol.Message) {
 		r.status(ls, msg)
 	case protocol.MessageTypeError:
 		r.error(ls, msg)
+	}
+}
+
+// watchLoops counts a tool call of the task session. A pattern that crosses
+// its threshold gets a line; with Options.LoopCancel set, one that reaches
+// twice its threshold ends the round.
+func (r *runner) watchLoops(tc protocol.ToolCall) {
+	if r.loops == nil {
+		return
+	}
+	fresh, over := r.loops.observe(tc)
+	if fresh != nil {
+		r.stream.Note(loopReason(*fresh))
+	}
+	if over != "" && r.m.opt.LoopCancel && !r.aborting {
+		r.aborting = true
+		for _, ls := range r.opened {
+			r.m.closeSession(ls.id)
+		}
+		r.stream.Note(over + "，这一轮被停下")
+		r.stopping()
+		r.raise(StatusFailed, reasonLooping+"："+over)
 	}
 }
 
@@ -1357,6 +1385,9 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		}
 	}
 	res.CommandsDeniedCount = len(res.CommandsDenied)
+	if r.loops != nil {
+		res.LoopSignals = r.loops.list()
+	}
 	if len(res.CommandsDenied) > MaxDeniedCommands {
 		res.CommandsDenied = res.CommandsDenied[:MaxDeniedCommands]
 		res.CommandsDeniedTruncated = true
@@ -1407,6 +1438,7 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		VerdictNote:           res.VerdictNote,
 		Escalations:           res.Escalations,
 		TestsTouched:          res.TestsTouched,
+		LoopSignals:           res.LoopSignals,
 		Reason:                reason,
 		Finished:              true,
 	}

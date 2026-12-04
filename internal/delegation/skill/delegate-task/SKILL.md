@@ -51,6 +51,7 @@ description: 把编码工作委托出去时使用（open-agents-bridge delegate 
 - 测试一项先写结果里 `verify` 的命令和退出码——那是 bridge 在这一轮之后自己跑的验证命令，比执行者的自述可信；再补执行者答复里报告的验证。两样都没有，就写“没有报告”。`verify` 失败时，下一步是带着它的输出尾部让执行者返工，不要进验收。这一轮不是“完成”的，照实写状态和原因。
 - 执行者结果带 `escalations`（它没有自己猜、交给你定的问题）时，逐条转告用户（编号、问题、选项），等用户定了再发下一轮；这一轮不算返工失败。
 - 执行者结果带 `testsTouched`（委托改过的测试文件）时，把每个文件的 `change`、删掉的测试 `removed` 和新增的跳过数 `skips` 告诉用户；有 `removed` 或 `skips` 的，在验收说明里写上，请验收者核对是不是削弱了测试。
+- 结果带 `loopSignals`（疑似绕圈：同一文件改动以来反复读、同一命令反复跑、长时间没有改动）时，逐条告诉用户 `kind`、`target`、`count`；下一轮的消息里点明它在原地打转、换个方向，信号重复出现时改用 `--fresh` 开新会话重发。
 - 评审和验收的轮次以结论收尾：评审写必改几条、建议几条；验收写 MET、NOT_MET、UNVERIFIABLE 各几条和结论（结果里有 `criteria` 就按它数，没有再读答复正文）；结果带 `verdictNote` 时把它原样告诉用户。有 UNVERIFIABLE 的，逐条告诉用户为什么判断不了，由用户决定接不接受；NOT_MET 的编号带给执行者返工。
 
 执行者一轮的报告长这样：
@@ -104,10 +105,10 @@ v1 写 Claude Code 的做法，以及被用户授权线上指挥时云端会话�
 
 - **发一轮**：用 Bash 工具运行 `start` 或 `send`，并设 `run_in_background: true`。一轮通常比前台命令的上限长；命令退出时你会被唤醒，不用守着。
 - **传消息**：用 heredoc 从标准输入传（`--message -`）。定界符加单引号，消息里的 `$` 和反引号才不会被 shell 展开；消息里不要出现单独一行的 `MSG`。也可以改用 `--message <文件>`。
-- **读结果**：标准输出最后一行是 JSON。常用字段：`status`、`role`、`model`（实际用的模型）、`elapsedMs`、`finalMessage`（完整答复，过长时被截断，完整的看 `log`）；执行者那轮另有 `filesChanged` 和 `commandsDenied`，以及 `verify`（验证命令的 `command`、`exitCode`、`output` 尾部；没跑完时 `exitCode` 是 -1、`problem` 写原因）、`testsTouched`（相对建委托时的提交改过的测试文件：`path`、`change` 为 added/modified/deleted、`removed`、`skips`）、`escalations`（执行者交给你定的问题：`id`、`question`、`options`）；调研轮带 `explore: true`、没有 `verify`；验收那轮另有 `verdict`，答复里写了逐条判定的 json 块时还有 `criteria`（每条 `id` 与 `status`）；答复写 PASS 却有 NOT_MET、或没写 VERDICT 行时，`verdict` 由 bridge 按协议改定，`verdictNote` 写明原因。验证失败不改变这一轮的 `status`。文件路径相对委托工作区。
+- **读结果**：标准输出最后一行是 JSON。常用字段：`status`、`role`、`model`（实际用的模型）、`elapsedMs`、`finalMessage`（完整答复，过长时被截断，完整的看 `log`）；执行者那轮另有 `filesChanged` 和 `commandsDenied`，以及 `verify`（验证命令的 `command`、`exitCode`、`output` 尾部；没跑完时 `exitCode` 是 -1、`problem` 写原因）、`testsTouched`（相对建委托时的提交改过的测试文件：`path`、`change` 为 added/modified/deleted、`removed`、`skips`）、`escalations`（执行者交给你定的问题：`id`、`question`、`options`）、`loopSignals`（疑似绕圈：`kind` 为 repeatRead/repeatCommand/noEdit、`target`、`count`，只是记录，不改变 `status`）；调研轮带 `explore: true`、没有 `verify`；验收那轮另有 `verdict`，答复里写了逐条判定的 json 块时还有 `criteria`（每条 `id` 与 `status`）；答复写 PASS 却有 NOT_MET、或没写 VERDICT 行时，`verdict` 由 bridge 按协议改定，`verdictNote` 写明原因。验证失败不改变这一轮的 `status`。文件路径相对委托工作区。
 - **退出码**：0 是完成；1 是这一轮以别的状态结束，原因在 JSON 里；2 是命令写错了；3 是 bridge 没在运行或版本太旧。
 - **状态**：`completed` 完成、`refused` 已拒绝、`failed` 失败、`cancelled` 已取消、`timed_out` 超时、`stalled` 卡死、`interrupted` 中断、`needs_human` 返工闸门暂停。
-  - `refused`、`failed`：把原因原样告诉用户，不要自己改配置重试。
+  - `refused`、`failed`：把原因原样告诉用户，不要自己改配置重试。原因以「绕圈被停下（looping）」开头的例外：带着 `loopSignals` 用 `--fresh` 重发这一轮。
   - `needs_human`：连续失败到了上限，`gate.failures` 是最近两次失败。把它和原因原样告诉用户，停下来等用户在网页上解锁或改方案；不要换说法重发执行者轮。调研轮（`--explore`）、评审、验收不受影响，可以先发调研轮查原因。`status --id` 的 `gate` 随时看得到闸门状态。
   - `timed_out`：把任务拆小再发，或请用户在卡片上调大超时。
   - `stalled`、`interrupted`：重发这一轮。

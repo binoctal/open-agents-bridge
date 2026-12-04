@@ -44,6 +44,9 @@ const (
 	reasonNeverStarted = "调用方断开了，这一轮没有启动"
 	reasonInterrupted  = "bridge 停止了，这一轮没有跑完；bridge 不会自动重跑"
 	reasonNeverRan     = "bridge 停止了，这一轮没有启动；bridge 不会自动重跑"
+	// reasonLooping heads the reason of a round phase two of loop detection
+	// ended; the skill resends it with --fresh and the signal in hand.
+	reasonLooping = "绕圈被停下（looping）"
 )
 
 // unknownModel stands in for a model a round ended before it could know.
@@ -123,6 +126,10 @@ type Options struct {
 	// tool calls runs before each of them, for one delegation and role
 	// (pretool.go). Empty or unset, no hook is installed.
 	ToolHook func(delegationID, role string) string
+	// LoopCancel turns on phase two of loop detection: a round whose loop
+	// signal reaches twice its threshold is ended as failed. Off, signals
+	// are only recorded.
+	LoopCancel bool
 }
 
 // Request is one round asked for. A `start` is an implementer's `send`.
@@ -1075,6 +1082,7 @@ func (m *Manager) resultOf(run Run) Result {
 		VerdictNote:             run.VerdictNote,
 		Escalations:             run.Escalations,
 		TestsTouched:            run.TestsTouched,
+		LoopSignals:             run.LoopSignals,
 		Reason:                  run.Reason,
 		Record:                  m.opt.Store.RunPath(run.DelegationID, run.Number, run.Role),
 		ElapsedMs:               run.ElapsedMs,

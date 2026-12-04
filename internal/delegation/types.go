@@ -454,6 +454,8 @@ type Run struct {
 	// Escalations and TestsTouched: see Result.
 	Escalations  []Escalation `json:"escalations,omitempty"`
 	TestsTouched []TestTouch  `json:"testsTouched,omitempty"`
+	// LoopSignals: see Result.
+	LoopSignals []LoopSignal `json:"loopSignals,omitempty"`
 	// Reason says why the round ended in a status other than completed.
 	Reason string `json:"reason,omitempty"`
 	// Finished is the "over" mark: nothing that arrives later is recorded.
@@ -502,6 +504,9 @@ type Result struct {
 	// TestsTouched lists test files the delegation changed, deleted or
 	// weakened against its base commit (implementer rounds only).
 	TestsTouched []TestTouch `json:"testsTouched,omitempty"`
+	// LoopSignals are the patterns of the round that looked like going in
+	// circles (loopsignals.go); evidence, the round's status stays its own.
+	LoopSignals []LoopSignal `json:"loopSignals,omitempty"`
 	// Gate is set when the rework gate held the round (StatusNeedsHuman).
 	Gate      *Gate  `json:"gate,omitempty"`
 	Reason    string `json:"reason,omitempty"`
