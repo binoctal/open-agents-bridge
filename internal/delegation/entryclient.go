@@ -95,8 +95,11 @@ type Call struct {
 	// input.
 	MessageFile string
 	KeepRunning bool
-	Fresh       bool
-	Explore     bool
+	// Detach makes start and send end as soon as the bridge accepts the
+	// round; the round keeps running and wait follows it.
+	Detach  bool
+	Fresh   bool
+	Explore bool
 	// Readback is start's and send's --readback, and init's.
 	Readback bool
 	// VerifyCommand and NoVerify are init's --verify-cmd and --no-verify-cmd.
@@ -163,7 +166,8 @@ func (c *Client) Run(call Call) error {
 		Fresh:         call.Fresh,
 		Explore:       call.Explore,
 		Readback:      call.Readback,
-		KeepRunning:   call.KeepRunning,
+		KeepRunning:   call.KeepRunning || call.Detach,
+		Detach:        call.Detach,
 		Run:           call.Run,
 		Follow:        call.Follow,
 		Repo:          call.Repo,
@@ -291,6 +295,12 @@ func (c *Client) finish(call Call, blob json.RawMessage, out io.Writer, fail fun
 	}
 	code, what := ExitOK, ""
 	switch {
+	case call.Detach && (head.Command == CmdStart || head.Command == CmdSend):
+		// The acceptance of a round handed over: queued or running is what
+		// was asked for.
+		if head.Status != StatusQueued && head.Status != StatusRunning {
+			code, what = ExitFailed, orEmpty(head.Reason, "状态是 "+head.Status)
+		}
 	case head.Command == CmdStatus && head.Ready != nil:
 		if !*head.Ready {
 			code, what = ExitFailed, "现在还不能开始委托，见 problems"

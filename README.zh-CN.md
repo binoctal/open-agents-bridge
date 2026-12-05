@@ -124,6 +124,8 @@ open-agents-bridge service uninstall # 卸载服务
 | 2 | 命令行写错了 |
 | 3 | bridge 没有在运行，或版本不一致 |
 
+**MCP。** `open-agents-bridge mcp` 在标准输入输出上提供一个 MCP 服务，把同样的命令作为工具交给主会话：`delegate_status`、`delegate_init`、`delegate_start`、`delegate_send`、`delegate_wait`、`delegate_cancel`、`delegate_merge`、`delegate_archive`。每个工具跑同名命令，检查完全相同；答复是命令打印的内容、非 0 时的退出码和最后 40 行进度。`delegate_start` 与 `delegate_send` 交出这一轮就返回 `{"command","delegationId","run","role","status":"queued"|"running"}`；`delegate_wait` 跟到这一轮结束（Claude Code 会把超过两分钟的调用转到后台，结束时通知会话）。和命令一样，这些工具不会代为启动 bridge。接到 Claude Code：`claude mcp add open-agents -- open-agents-bridge mcp`。比这些工具旧的 bridge 收到 `delegate_start` 会一直跟到这一轮结束，而不是立即返回。
+
 **已知取舍。**
 
 - 同一个项目同一时刻只跑一轮，每个项目最多八轮排队等待；不同项目的轮次并行。

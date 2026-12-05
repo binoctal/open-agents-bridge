@@ -916,3 +916,49 @@ func TestEntryCancelStopsTheRound(t *testing.T) {
 		t.Fatalf("cancel of an unknown delegation = %s", blob)
 	}
 }
+
+// A detached start answers with the acceptance as soon as the round is
+// accepted, and the round runs to its end with nobody following it; wait
+// picks up its result (ADR 0010).
+func TestEntryDetachedStartAnswersAtOnceAndTheRoundRunsOn(t *testing.T) {
+	er := newEntryRig(t)
+	r := er.rig
+	r.plan(RoleImplementer, plans(script("task-slow", "sleep 400", "final 做完了"), script("", "text OK")))
+
+	req := startRequest("req-1", r.id, "task-slow 慢慢做")
+	req.Detach = true
+	got := begin(t, er.entry, req).waitAnswer(t, "the detached start")
+	var acc RemoteAcceptance
+	decode(t, got.blob, &acc)
+	if acc.Command != CmdStart || acc.DelegationID != r.id || acc.Run != 1 || acc.Role != RoleImplementer || acc.RequestID != "req-1" {
+		t.Fatalf("acceptance = %+v", acc)
+	}
+	if acc.Status != StatusRunning && acc.Status != StatusQueued {
+		t.Fatalf("acceptance status = %q", acc.Status)
+	}
+
+	run := r.waitRun(1, StatusCompleted)
+	if run.Reason != "" || !strings.Contains(run.FinalMessage, "做完了") {
+		t.Fatalf("the record says %s, %q, %q", run.Status, run.Reason, run.FinalMessage)
+	}
+	waited := begin(t, er.entry, request(CmdWait, "req-2", r.id)).waitAnswer(t, "wait")
+	var res Result
+	decode(t, waited.blob, &res)
+	if res.Run != 1 || res.Status != StatusCompleted {
+		t.Fatalf("wait answered run %d %s", res.Run, res.Status)
+	}
+}
+
+// A detached round the bridge refuses answers the refused result, as an
+// attached one does.
+func TestEntryDetachedStartRefusedAnswersTheRefusal(t *testing.T) {
+	er := newEntryRig(t)
+	req := startRequest("req-1", "dl-000000", "task 做")
+	req.Detach = true
+	got := begin(t, er.entry, req).waitAnswer(t, "the detached start")
+	var res Result
+	decode(t, got.blob, &res)
+	if res.Status != StatusRefused {
+		t.Fatalf("status = %q, want refused: %s", res.Status, got.blob)
+	}
+}

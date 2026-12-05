@@ -1,0 +1,176 @@
+package mcpserver
+
+import (
+	"sort"
+	"strings"
+
+	"github.com/binoctal/open-agents-bridge/internal/delegation"
+)
+
+// instructions is what the server tells the main session about itself.
+const instructions = `open-agents 委托：把一块工作交给便宜模型的执行者去做，再让评审者、验收者看。
+工具与 open-agents-bridge delegate 的子命令一一对应，检查与结果完全相同；拆任务、派给谁、改计划、判定验收都由你决定。
+常见顺序：delegate_status（这台电脑能否开始）→ delegate_init（建委托工作区，得到委托编号）→ delegate_start（任务书交给执行者，立即返回）→ delegate_wait（等这一轮结束，读结果）→ delegate_send 给评审者/验收者 → delegate_wait → delegate_merge → delegate_archive。
+start/send 交出这一轮就返回；delegate_wait 可能要很久，Claude Code 会把它转到后台，结束时通知你。任务书的格式见委托工作区里的 delegate-task 技能，格式不对会被拒（退出码 2）。
+需要 bridge 已在这台电脑上运行；这些工具不会代为启动 bridge。`
+
+// Arguments are every argument a tool takes; each tool reads its own.
+type Arguments struct {
+	Machine       string `json:"machine,omitempty"`
+	ID            string `json:"id,omitempty"`
+	Role          string `json:"role,omitempty"`
+	Message       string `json:"message,omitempty"`
+	Fresh         bool   `json:"fresh,omitempty"`
+	Explore       bool   `json:"explore,omitempty"`
+	Readback      bool   `json:"readback,omitempty"`
+	Repo          string `json:"repo,omitempty"`
+	Name          string `json:"name,omitempty"`
+	Title         string `json:"title,omitempty"`
+	VerifyCommand string `json:"verify_cmd,omitempty"`
+	NoVerify      bool   `json:"no_verify_cmd,omitempty"`
+	Refresh       bool   `json:"refresh,omitempty"`
+	Only          string `json:"only,omitempty"`
+	CommitMessage string `json:"commit_message,omitempty"`
+	Force         bool   `json:"force,omitempty"`
+}
+
+// tool is one delegation command as a tool.
+type tool struct {
+	name        string
+	command     string
+	description string
+	// props are the arguments the tool takes, required first.
+	props    []string
+	required []string
+}
+
+// propSchemas are the JSON schemas of the arguments.
+var propSchemas = map[string]map[string]any{
+	"machine":        {"type": "string", "description": "电脑名（配对时的名字）；只配对了一台或只有一台的 bridge 在跑时不用给"},
+	"id":             {"type": "string", "description": "委托编号，例如 dl-a1b2c3"},
+	"role":           {"type": "string", "enum": []string{delegation.RoleImplementer, delegation.RoleReviewer, delegation.RoleAcceptor}, "description": "交给哪个角色：implementer 执行者、reviewer 评审者、acceptor 验收者"},
+	"message":        {"type": "string", "description": "任务书全文"},
+	"fresh":          {"type": "boolean", "description": "执行者开一个新会话，不接着上一轮"},
+	"explore":        {"type": "boolean", "description": "执行者只读探索，不改文件"},
+	"readback":       {"type": "boolean", "description": "执行者先复述任务、等你确认再动手"},
+	"repo":           {"type": "string", "description": "源仓库路径；不给就用当前目录"},
+	"name":           {"type": "string", "description": "工作区名（英文短名）"},
+	"title":          {"type": "string", "description": "给人看的标题，≤30 字"},
+	"verify_cmd":     {"type": "string", "description": "执行者每轮之后 bridge 在工作区跑的验证命令；不给则按仓库自动识别"},
+	"no_verify_cmd":  {"type": "boolean", "description": "不跑验证命令"},
+	"refresh":        {"type": "boolean", "description": "再拷一次源仓库的本地设置"},
+	"only":           {"type": "string", "description": "只为这些子模块/兄弟仓库建工作树，逗号分隔"},
+	"commit_message": {"type": "string", "description": "提交信息"},
+	"force":          {"type": "boolean", "description": "工作区里还有没提交或没合回的工作也删（会丢掉这些工作）"},
+}
+
+var tools = []tool{
+	{name: "delegate_status", command: delegation.CmdStatus,
+		description: "看一个委托的现状：有没有轮次在跑、各轮怎么结束的。不给 id 时说这台电脑现在能不能开始委托。",
+		props:       []string{"id", "machine"}},
+	{name: "delegate_init", command: delegation.CmdInit,
+		description: "建一个委托的工作区（git worktree，含子模块与兄弟仓库），装依赖、放好技能，返回委托编号。给 id 时不新建，只在那个委托的工作区里重跑安装和技能、换验证命令。",
+		props:       []string{"repo", "name", "title", "readback", "id", "verify_cmd", "no_verify_cmd", "refresh", "only", "machine"}},
+	{name: "delegate_start", command: delegation.CmdStart,
+		description: "开始第一轮：任务书交给执行者。交出去就返回（排队或已在跑），用 delegate_wait 等结果。等同 delegate_send 角色 implementer。",
+		props:       []string{"id", "message", "explore", "readback", "machine"}, required: []string{"id", "message"}},
+	{name: "delegate_send", command: delegation.CmdSend,
+		description: "把一轮任务交给执行者、评审者或验收者。交出去就返回（排队或已在跑），用 delegate_wait 等结果。",
+		props:       []string{"id", "role", "message", "fresh", "explore", "readback", "machine"}, required: []string{"id", "role", "message"}},
+	{name: "delegate_wait", command: delegation.CmdWait,
+		description: "等这个委托当前这一轮结束（或因额度暂停），返回这一轮的结果；没有轮次在跑时返回最近一轮的结果。可能要很久；它从不停止这一轮。",
+		props:       []string{"id", "machine"}, required: []string{"id"}},
+	{name: "delegate_cancel", command: delegation.CmdCancel,
+		description: "取消这个委托正在跑或在排队的那一轮。",
+		props:       []string{"id", "machine"}, required: []string{"id"}},
+	{name: "delegate_merge", command: delegation.CmdMerge,
+		description: "把各轮的改动在委托的每个仓库里提交到委托分支（先子模块、后主仓库）；不动源仓库，结果里写着怎样合回去。",
+		props:       []string{"id", "commit_message", "machine"}, required: []string{"id", "commit_message"}},
+	{name: "delegate_archive", command: delegation.CmdArchive,
+		description: "归档委托：删掉它的工作区，保留委托分支与轮次记录，此后不再接新轮次。有没提交或没合回的工作时默认拒绝。",
+		props:       []string{"id", "force", "machine"}, required: []string{"id"}},
+}
+
+func toolNamed(name string) (tool, bool) {
+	for _, t := range tools {
+		if t.name == name {
+			return t, true
+		}
+	}
+	return tool{}, false
+}
+
+func toolList() []map[string]any {
+	list := make([]map[string]any, 0, len(tools))
+	for _, t := range tools {
+		props := map[string]any{}
+		for _, p := range t.props {
+			props[p] = propSchemas[p]
+		}
+		schema := map[string]any{"type": "object", "properties": props, "additionalProperties": false}
+		if len(t.required) > 0 {
+			schema["required"] = t.required
+		}
+		entry := map[string]any{"name": t.name, "description": t.description, "inputSchema": schema}
+		if t.command == delegation.CmdStatus || t.command == delegation.CmdWait {
+			entry["annotations"] = map[string]any{"readOnlyHint": true}
+		}
+		list = append(list, entry)
+	}
+	return list
+}
+
+// call turns the arguments into the delegation command. An argument the tool
+// does not take is refused, as the command line refuses a flag it does not
+// have; the rest of the checks are the command's own.
+func (t tool) call(a Arguments) (delegation.Call, string, string) {
+	given := map[string]bool{
+		"machine": a.Machine != "", "id": a.ID != "", "role": a.Role != "", "message": a.Message != "",
+		"fresh": a.Fresh, "explore": a.Explore, "readback": a.Readback, "repo": a.Repo != "",
+		"name": a.Name != "", "title": a.Title != "", "verify_cmd": a.VerifyCommand != "",
+		"no_verify_cmd": a.NoVerify, "refresh": a.Refresh, "only": a.Only != "",
+		"commit_message": a.CommitMessage != "", "force": a.Force,
+	}
+	takes := map[string]bool{}
+	for _, p := range t.props {
+		takes[p] = true
+	}
+	var extra []string
+	for name, set := range given {
+		if set && !takes[name] {
+			extra = append(extra, name)
+		}
+	}
+	if len(extra) > 0 {
+		sort.Strings(extra)
+		return delegation.Call{}, "", t.name + " 不接受这些参数：" + strings.Join(extra, ", ")
+	}
+	for _, r := range t.required {
+		if !given[r] {
+			return delegation.Call{}, "", t.name + " 缺少参数：" + r
+		}
+	}
+	call := delegation.Call{
+		Command:       t.command,
+		DelegationID:  a.ID,
+		Role:          a.Role,
+		Fresh:         a.Fresh,
+		Explore:       a.Explore,
+		Readback:      a.Readback,
+		Repo:          a.Repo,
+		Name:          a.Name,
+		Title:         a.Title,
+		VerifyCommand: a.VerifyCommand,
+		NoVerify:      a.NoVerify,
+		Refresh:       a.Refresh,
+		Only:          a.Only,
+		CommitMessage: a.CommitMessage,
+		Force:         a.Force,
+		Machine:       a.Machine,
+	}
+	if t.command == delegation.CmdStart || t.command == delegation.CmdSend {
+		call.MessageFile = "-"
+		call.Detach = true
+	}
+	return call, a.Message, ""
+}

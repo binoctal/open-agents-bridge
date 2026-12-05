@@ -647,3 +647,35 @@ func TestClientEndsWithTwoWhenTheBriefIsRefused(t *testing.T) {
 		t.Error("a refused brief started a model process")
 	}
 }
+
+// A detached start ends with exit 0 on the acceptance, and its request asks
+// the bridge to keep the round running: a bridge older than detach follows
+// the round, and the round must survive a caller that leaves it (ADR 0010).
+func TestClientDetachedStartEndsOnTheAcceptance(t *testing.T) {
+	er := newEntryRig(t)
+	cc := newClient(t, er)
+	er.plan(RoleImplementer, plans(script("first", "sleep 200", "final 做完了"), script("", "text OK")))
+
+	if err := cc.Run(Call{Command: CmdStart, DelegationID: er.id, Detach: true, MessageFile: writeTask(t, "first\n改登录页\n")}); err != nil {
+		t.Fatalf("detached start: %v", err)
+	}
+	var acc RemoteAcceptance
+	decode(t, json.RawMessage(lastOf(t, cc.outLines())), &acc)
+	if acc.Command != CmdStart || acc.Run != 1 {
+		t.Fatalf("the last line is %+v", acc)
+	}
+	er.rig.waitRun(1, StatusCompleted)
+
+	cc2 := newClient(t, er)
+	var sent EntryRequest
+	cc2.pipeTo(t, func(request string) string {
+		_ = json.Unmarshal([]byte(request), &sent)
+		return `{"type":"result","result":{"command":"send","delegationId":"` + er.id + `","run":2,"role":"reviewer","status":"queued","requestId":"x"}}` + "\n"
+	})
+	if err := cc2.Run(Call{Command: CmdSend, DelegationID: er.id, Role: RoleReviewer, Detach: true, MessageFile: writeTask(t, "看一下\n")}); err != nil {
+		t.Fatalf("detached send queued: %v", err)
+	}
+	if !sent.Detach || !sent.KeepRunning {
+		t.Fatalf("the request was detach=%v keepRunning=%v", sent.Detach, sent.KeepRunning)
+	}
+}

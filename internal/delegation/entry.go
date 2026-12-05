@@ -106,16 +106,21 @@ const (
 // CommanderHost is the platform host the command's environment points at,
 // which is the one the main session inherited.
 type EntryRequest struct {
-	V             int    `json:"v"`
-	RequestID     string `json:"requestId"`
-	Command       string `json:"command"`
-	DelegationID  string `json:"delegationId,omitempty"`
-	Role          string `json:"role,omitempty"`
-	Message       string `json:"message,omitempty"`
-	Fresh         bool   `json:"fresh,omitempty"`
-	Explore       bool   `json:"explore,omitempty"`
-	Readback      bool   `json:"readback,omitempty"`
-	KeepRunning   bool   `json:"keepRunning,omitempty"`
+	V            int    `json:"v"`
+	RequestID    string `json:"requestId"`
+	Command      string `json:"command"`
+	DelegationID string `json:"delegationId,omitempty"`
+	Role         string `json:"role,omitempty"`
+	Message      string `json:"message,omitempty"`
+	Fresh        bool   `json:"fresh,omitempty"`
+	Explore      bool   `json:"explore,omitempty"`
+	Readback     bool   `json:"readback,omitempty"`
+	KeepRunning  bool   `json:"keepRunning,omitempty"`
+	// Detach makes start and send answer as soon as the round is accepted,
+	// with an Acceptance, and keeps the round running without its caller:
+	// the MCP tools hand a round over and follow it with wait (ADR 0010).
+	// A bridge older than the field ignores it and follows the round.
+	Detach        bool   `json:"detach,omitempty"`
 	Run           int    `json:"run,omitempty"`
 	Follow        bool   `json:"follow,omitempty"`
 	Repo          string `json:"repo,omitempty"`

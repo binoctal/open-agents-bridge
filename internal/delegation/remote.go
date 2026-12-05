@@ -280,14 +280,7 @@ func (e *Entry) remoteSubmit(cmd RemoteCommand, src *Source, req EntryRequest) R
 		reply.Data = data
 		return reply
 	}
-	status := StatusQueued
-	if e.opt.Rounds.Running(req.DelegationID) == tk.Number() {
-		status = StatusRunning
-	}
-	data, merr := encodeLine(RemoteAcceptance{
-		Command: cmd.Command, DelegationID: req.DelegationID, Run: tk.Number(),
-		Role: tk.Role(), Status: status, RequestID: req.RequestID, Source: src,
-	})
+	data, merr := encodeLine(e.acceptance(cmd.Command, req.DelegationID, req.RequestID, tk, src))
 	if merr != nil {
 		reply.OK, reply.Refusal = false, ErrCodeInternal+": "+merr.Error()
 		return reply

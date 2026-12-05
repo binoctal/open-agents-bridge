@@ -31,7 +31,7 @@ func (e *Entry) round(ctx context.Context, req EntryRequest, out replyWriter, bu
 		Fresh:         req.Fresh,
 		Explore:       req.Explore,
 		Readback:      req.Readback,
-		KeepRunning:   req.KeepRunning,
+		KeepRunning:   req.KeepRunning || req.Detach,
 		RequestID:     req.RequestID,
 		CommanderHost: req.CommanderHost,
 	})
@@ -55,7 +55,27 @@ func (e *Entry) round(ctx context.Context, req EntryRequest, out replyWriter, bu
 		_ = out.result(refusedResult(req.DelegationID, role, err))
 		return
 	}
+	if req.Detach {
+		// Handed over: the answer is the acceptance, the round goes on with
+		// nobody following it, and wait picks it up.
+		buf.close()
+		_ = out.result(e.acceptance(req.Command, req.DelegationID, req.RequestID, tk, nil))
+		return
+	}
 	e.follow(tk, tk.Paused(), out, buf, func() { e.leaving(req, tk) })
+}
+
+// acceptance is the answer to a round handed over without being followed:
+// the run it got and whether it is running or still queued.
+func (e *Entry) acceptance(command, id, requestID string, tk RoundTicket, src *Source) RemoteAcceptance {
+	status := StatusQueued
+	if e.opt.Rounds.Running(id) == tk.Number() {
+		status = StatusRunning
+	}
+	return RemoteAcceptance{
+		Command: command, DelegationID: id, Run: tk.Number(),
+		Role: tk.Role(), Status: status, RequestID: requestID, Source: src,
+	}
 }
 
 // follow streams the lines of a round and ends with its result, or with
