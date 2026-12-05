@@ -33,6 +33,12 @@ const (
 	// it a session whose platform is elsewhere still tries to reach the
 	// engine maker's own API host; with it, it does not.
 	envNonEssential = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
+	// envAutoMemory turns off the engine's own memory: a delegated session
+	// would otherwise try to write notes into its private config directory,
+	// which the local policy refuses, and spend minutes retrying after its
+	// work was already verified (2026-12-05). The delegation's records are the
+	// only memory a round needs.
+	envAutoMemory = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 	// envSessionID is the session id Claude Code gives every process it
 	// starts — its Bash commands and its MCP servers alike — with the same
 	// value its PreToolUse hooks read (ADR 0011: the gate and the spans
@@ -301,6 +307,7 @@ func (e *Engine) LaunchEnv(in engine.LaunchInput) map[string]string {
 	out[envTelemetry] = "1"
 	out[envErrorReport] = "1"
 	out[envNonEssential] = "1"
+	out[envAutoMemory] = "1"
 	if in.ConfigDir != "" {
 		out[envConfigDir] = in.ConfigDir
 	}

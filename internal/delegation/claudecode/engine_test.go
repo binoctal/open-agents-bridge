@@ -59,6 +59,9 @@ func TestLaunchEnvIsTheSameRecipeForEveryRole(t *testing.T) {
 		// switch the engine still tries its maker's own host (measured
 		// 2026-11-28).
 		want["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+		// No role writes memory notes: the policy refuses them and the
+		// session wastes time retrying.
+		want["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
 		want["CLAUDE_CONFIG_DIR"] = configDir
 		want["CLAUDE_AGENT_LOGS"] = logDir
 		for _, k := range modelPins {
@@ -92,6 +95,7 @@ func TestLaunchEnvPutsModelPinsAndSwitchesAfterTheProfile(t *testing.T) {
 		"ANTHROPIC_SMALL_FAST_MODEL":               "someone-elses-model",
 		"CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST":     "0",
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "0",
+		"CLAUDE_CODE_DISABLE_AUTO_MEMORY":          "0",
 		"CLAUDE_CONFIG_DIR":                        "/home/someone/.claude",
 		"CLAUDE_AGENT_LOGS":                        "/shared/logs",
 	})
@@ -111,6 +115,9 @@ func TestLaunchEnvPutsModelPinsAndSwitchesAfterTheProfile(t *testing.T) {
 	}
 	if got["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] != "1" {
 		t.Error("the switch that keeps the engine from talking to anyone else must be on")
+	}
+	if got["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] != "1" {
+		t.Error("the engine's own memory must be off")
 	}
 	if got["CLAUDE_CONFIG_DIR"] != "/records/claude-config/implementer" {
 		t.Errorf("CLAUDE_CONFIG_DIR = %q, want the private dir", got["CLAUDE_CONFIG_DIR"])
@@ -137,6 +144,7 @@ func TestLaunchEnvWithoutModelAndDirsPinsNothing(t *testing.T) {
 		"DISABLE_TELEMETRY":                        "1",
 		"DISABLE_ERROR_REPORTING":                  "1",
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+		"CLAUDE_CODE_DISABLE_AUTO_MEMORY":          "1",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("LaunchEnv = %v, want %v", got, want)
