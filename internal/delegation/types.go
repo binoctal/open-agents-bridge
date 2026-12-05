@@ -517,6 +517,8 @@ type Run struct {
 	ResumeAt    *time.Time   `json:"resumeAt,omitempty"`
 	// Reason says why the round ended in a status other than completed.
 	Reason string `json:"reason,omitempty"`
+	// Problems: see Result.
+	Problems []Problem `json:"problems,omitempty"`
 	// Finished is the "over" mark: nothing that arrives later is recorded.
 	Finished bool `json:"finished"`
 }
@@ -578,8 +580,12 @@ type Result struct {
 	ResetAt     *time.Time `json:"resetAt,omitempty"`
 	ResumeAt    *time.Time `json:"resumeAt,omitempty"`
 	Reason      string     `json:"reason,omitempty"`
-	Record      string     `json:"record"`
-	ElapsedMs   int64      `json:"elapsedMs"`
+	// Problems is everything the round ran into that the user hears about:
+	// waits, refusals, failures of the machine or the engine (problems.go).
+	// Empty, not null, when there was none.
+	Problems  []Problem `json:"problems"`
+	Record    string    `json:"record"`
+	ElapsedMs int64     `json:"elapsedMs"`
 }
 
 // QuotaPause is one wait of a round for the engine's usage budget.

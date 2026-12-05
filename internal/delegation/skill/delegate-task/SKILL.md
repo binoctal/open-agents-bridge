@@ -68,6 +68,7 @@ description: 把编码工作委托出去时使用（open-agents-bridge delegate 
 - 测试一项先写结果里 `verify` 的命令和退出码——那是 bridge 在这一轮之后自己跑的验证命令，比执行者的自述可信；再补执行者答复里报告的验证。两样都没有，就写“没有报告”。`verify` 失败时，下一步是带着它的输出尾部让执行者返工，不要进验收。这一轮不是“完成”的，照实写状态和原因。
 - 执行者结果带 `escalations`（它没有自己猜、交给你定的问题）时，逐条转告用户（编号、问题、选项），等用户定了再发下一轮；这一轮不算返工失败。
 - 执行者结果带 `testsTouched`（委托改过的测试文件）时，把每个文件的 `change`、删掉的测试 `removed` 和新增的跳过数 `skips` 告诉用户；有 `removed` 或 `skips` 的，在验收说明里写上，请验收者核对是不是削弱了测试。
+- 结果的 `problems`（这一轮遇到的问题：额度暂停、排队、等验证锁、机器环境失败、引擎输出读不了或超长被丢、命令被拒、工具调用失败、超时、卡死、bridge 停止）非空时，在报告里单列一行「遇到的问题」，逐条写 `detail`（有 `count` 写次数、有 `waitedMs` 写等了多久），不要省略。等待类（`machine_full`、`quota_wait`、`verify_lock_wait`）只是告知；`quota_paused` 告诉用户预计几点恢复；`env_failure` 是机器的问题、不算执行者的错，先请用户处理环境；`commands_denied` 在下一轮说明里改写成不会被拒的做法；`bridge_stopped` 等用户重启 bridge 后重发这一轮。
 - 结果带 `loopSignals`（疑似绕圈：同一文件改动以来反复读、同一命令反复跑、长时间没有改动）时，逐条告诉用户 `kind`、`target`、`count`；下一轮的消息里点明它在原地打转、换个方向，信号重复出现时改用 `--fresh` 开新会话重发。
 - 评审和验收的轮次以结论收尾：评审写必改几条、建议几条；验收写 MET、NOT_MET、UNVERIFIABLE 各几条和结论（结果里有 `criteria` 就按它数，没有再读答复正文）；结果带 `verdictNote` 时把它原样告诉用户。有 UNVERIFIABLE 的，逐条告诉用户为什么判断不了，由用户决定接不接受；NOT_MET 的编号带给执行者返工。
 
@@ -78,6 +79,7 @@ description: 把编码工作委托出去时使用（open-agents-bridge delegate 
 改了 4 个文件：src/lib/delegation-gate.ts、src/routes/machines.ts、…
 测试：npm run test -- delegation-gate 通过；tsc --noEmit 通过。
 被拒 1 条：git commit（提交由我来做）。
+遇到的问题：引擎额度用完，暂停 1 次，共等 18 分钟；2 次工具调用失败：npm run lint、npm test。
 下一步：请评审者评审。
 ```
 

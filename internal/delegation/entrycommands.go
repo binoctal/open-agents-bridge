@@ -189,6 +189,7 @@ func refusedResult(delegationID, role string, err error) Result {
 		Status:         StatusRefused,
 		FilesChanged:   []string{},
 		CommandsDenied: []DeniedCommand{},
+		Problems:       []Problem{},
 		Reason:         err.Error(),
 	}
 	var held *GateError

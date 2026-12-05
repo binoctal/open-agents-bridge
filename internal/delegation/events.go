@@ -129,6 +129,10 @@ type eventStream struct {
 	tookLine bool
 	calls    map[string]*callLine
 	recent   []string
+	// failed counts the tool calls that ended failed, refusals aside;
+	// failedSamples are the first few of them (problems.go).
+	failed        int
+	failedSamples []string
 }
 
 // pendingText is the first line of a block of answer text, waiting for its
@@ -284,6 +288,12 @@ func (e *eventStream) closeCall(call *callLine, now time.Time, status string) {
 		return
 	}
 	outcome := toolOutcome(status)
+	if status == "failed" {
+		e.failed++
+		if len(e.failedSamples) < maxProblemSamples {
+			e.failedSamples = append(e.failedSamples, Cut(call.subject(), 80))
+		}
+	}
 	switch call.kind {
 	case "execute":
 		at := now

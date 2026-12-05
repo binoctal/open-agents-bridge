@@ -153,6 +153,7 @@ func (r *runner) waitPeers() {
 		// as paused time (ADR 0008).
 		waited := time.Since(began)
 		r.pausedFor += waited
+		r.peerWaited += waited
 		if !r.deadline.IsZero() {
 			r.deadline = r.deadline.Add(waited)
 		}
@@ -212,10 +213,12 @@ func (r *runner) takeVerify() func() {
 	default:
 	}
 	r.stream.Note("等同项目的验证命令")
+	began := time.Now()
 	select {
 	case slot <- struct{}{}:
 	case <-r.ctx.Done():
 		return nil
 	}
+	r.verifyWaited += time.Since(began)
 	return func() { <-slot }
 }

@@ -270,6 +270,19 @@ func (m *Manager) ReportedModel() string {
 	return a.ReportedModel()
 }
 
+// DroppedLines returns how many stdout lines over the cap the engine's
+// adapter dropped so far; 0 for an adapter that drops none.
+func (m *Manager) DroppedLines() int64 {
+	m.mu.RLock()
+	adapter := m.adapter
+	m.mu.RUnlock()
+	a, ok := adapter.(*ACPAdapter)
+	if !ok {
+		return 0
+	}
+	return a.droppedLines.Load()
+}
+
 // ReportedAuthKind returns the kind of identity the engine last reported for
 // its own process, or "" when none was reported.
 func (m *Manager) ReportedAuthKind() string {

@@ -38,7 +38,12 @@ func sessionNewParams(t *testing.T, settings map[string]any) map[string]any {
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
-	waitFor(t, "session/new params", func() bool { _, err := os.Stat(out); return err == nil })
+	// The file exists before the agent has finished writing it: wait for
+	// a whole JSON document, not for the file.
+	waitFor(t, "session/new params", func() bool {
+		data, err := os.ReadFile(out)
+		return err == nil && json.Valid(data)
+	})
 	data, err := os.ReadFile(out)
 	if err != nil {
 		t.Fatal(err)

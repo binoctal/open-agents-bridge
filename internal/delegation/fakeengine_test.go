@@ -513,7 +513,10 @@ func (a *fakeAgent) runScript(id json.RawMessage, script []string, end <-chan st
 			a.chunk("agent_thought_chunk", arg)
 		case "tool":
 			kind, target, _ := strings.Cut(arg, " ")
-			a.toolCall(kind, target)
+			a.toolCall(kind, target, "completed")
+		case "toolfail":
+			kind, target, _ := strings.Cut(arg, " ")
+			a.toolCall(kind, target, "failed")
 		case "perm":
 			if !a.permission(arg, end) {
 				stopReason = "cancelled"
@@ -630,15 +633,16 @@ func (a *fakeAgent) reportAuth(kind string) {
 	})
 }
 
-// toolCall emits a tool call that completes at once.
-func (a *fakeAgent) toolCall(kind, target string) {
+// toolCall emits a tool call that ends at once with status: completed or
+// failed.
+func (a *fakeAgent) toolCall(kind, target, status string) {
 	id := a.nextID("tc")
 	a.update("tool_call", map[string]any{
 		"toolCallId": id, "title": target, "kind": kind, "status": "pending",
 		"rawInput": fakeToolInput(kind, target),
 	})
 	a.update("tool_call_update", map[string]any{
-		"toolCallId": id, "status": "completed", "rawOutput": "ok",
+		"toolCallId": id, "status": status, "rawOutput": "ok",
 	})
 }
 

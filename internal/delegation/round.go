@@ -232,6 +232,14 @@ type runner struct {
 	pausedFor  time.Duration
 	// stopNoted: the round already said that the bridge is stopping.
 	stopNoted bool
+	// peerWaited is how long the round waited for another round's budget
+	// pause, verifyWaited for the project's verify slot; readError is why
+	// reading the engine's output failed; droppedBase is how many over-cap
+	// lines the task session had dropped before this round (problems.go).
+	peerWaited   time.Duration
+	verifyWaited time.Duration
+	readError    string
+	droppedBase  int64
 }
 
 func newRunner(m *Manager, j *job) *runner {
@@ -564,6 +572,7 @@ func (r *runner) take() {
 			r.m.own(sid, r.j)
 			r.opened = append(r.opened, ls)
 			r.task, r.base, r.reused = ls, base, true
+			r.droppedBase = sess.Protocol.DroppedLines()
 			r.modelNow = SessionModel(r.eng, r.row.Model, sess.Protocol.ReportedModel())
 			return
 		}
@@ -573,6 +582,7 @@ func (r *runner) take() {
 	}
 	r.task = r.open(false)
 	r.base, r.reused = Usage{}, false
+	r.droppedBase = 0
 	r.modelNow = r.readBack(r.task)
 }
 
@@ -1183,6 +1193,16 @@ func (r *runner) error(ls *liveSession, msg protocol.Message) {
 	if r.aborting || ls.over {
 		return
 	}
+	if msg.Meta["source"] == "stdout" {
+		// The adapter could not read the engine any more and is closing it:
+		// the round ends with the read error as its reason, not with a
+		// made-up exit code or a time limit later.
+		if ls == r.task && r.readError == "" {
+			r.readError = Cut(oneLine(detail), 200)
+		}
+		ls.failWith(StatusFailed, detail)
+		return
+	}
 	if hit, ok := quota.Classify(detail, time.Now(), time.Local); ok {
 		if ls.failWith(StatusQuotaPaused, "引擎额度用完："+detail) {
 			ls.quota = &hit
@@ -1616,7 +1636,41 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		PausedMs:              r.pausedFor.Milliseconds(),
 	}
 	res.QuotaPauses = len(r.pauses)
+	res.Problems = problemsOf(r.facts(status, reason, res))
+	run.Problems = res.Problems
 	return res, run
+}
+
+// facts gathers what the round's problems are made of.
+func (r *runner) facts(status, reason string, res Result) roundFacts {
+	r.m.mu.Lock()
+	full := r.j.fullWait
+	r.m.mu.Unlock()
+	f := roundFacts{
+		status:        status,
+		reason:        reason,
+		pauses:        r.pauses,
+		pausedFor:     r.pausedFor,
+		peerWaited:    r.peerWaited,
+		machineFull:   full,
+		verifyWaited:  r.verifyWaited,
+		verify:        r.verify,
+		readError:     r.readError,
+		denied:        res.CommandsDenied,
+		deniedCount:   res.CommandsDeniedCount,
+		bridgeStopped: r.stopNoted,
+	}
+	if !r.started.IsZero() {
+		f.queueWaited = r.started.Sub(r.j.created)
+	}
+	if r.task != nil && r.task.sess != nil && r.task.sess.Protocol != nil {
+		f.droppedLines = int(r.task.sess.Protocol.DroppedLines() - r.droppedBase)
+	}
+	if r.stream != nil {
+		f.failedCount = r.stream.failed
+		f.failedTools = r.stream.failedSamples
+	}
+	return f
 }
 
 // take removes and returns the messages waiting for one session. What waits

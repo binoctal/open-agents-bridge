@@ -70,7 +70,7 @@ var propSchemas = map[string]map[string]any{
 
 var tools = []tool{
 	{name: "delegate_status", command: delegation.CmdStatus,
-		description: "看一个委托的现状：有没有轮次在跑、各轮怎么结束的。不给 id 时说这台电脑现在能不能开始委托。",
+		description: "看一个委托的现状：有没有轮次在跑、各轮怎么结束的、遇到了什么问题（problems）。不给 id 时说这台电脑现在能不能开始委托。",
 		props:       []string{"id", "machine"}},
 	{name: "delegate_init", command: delegation.CmdInit,
 		description: "建一个委托的工作区（git worktree，含子模块与兄弟仓库），装依赖、放好技能，返回委托编号。给 id 时不新建，只在那个委托的工作区里重跑安装和技能、换验证命令。",
@@ -82,7 +82,7 @@ var tools = []tool{
 		description: "把一轮任务交给执行者、评审者或验收者。交出去就返回（排队或已在跑），用 delegate_wait 等结果。",
 		props:       []string{"id", "role", "message", "fresh", "explore", "readback", "machine"}, required: []string{"id", "role", "message"}},
 	{name: "delegate_wait", command: delegation.CmdWait,
-		description: "等这个委托当前这一轮结束（或因额度暂停），返回这一轮的结果；没有轮次在跑时返回最近一轮的结果。可能要很久；它从不停止这一轮。",
+		description: "等这个委托当前这一轮结束（或因额度暂停），返回这一轮的结果；没有轮次在跑时返回最近一轮的结果。可能要很久；它从不停止这一轮。结果里的 problems 是这一轮遇到的问题（额度、排队、被拒、失败、超时等），每条都要告诉用户。",
 		props:       []string{"id", "machine"}, required: []string{"id"}},
 	{name: "delegate_cancel", command: delegation.CmdCancel,
 		description: "取消这个委托正在跑或在排队的那一轮。",

@@ -141,6 +141,8 @@ type ACPAdapter struct {
 	stdout    io.ReadCloser
 	stderr    io.ReadCloser
 	connected atomic.Bool
+	// droppedLines counts the stdout lines dropped over maxLine.
+	droppedLines atomic.Int64
 	// callback holds the subscriber (a func(Message)). It is stored
 	// atomically: the read loop and the goroutines it starts emit while
 	// Connect's caller is still subscribing — an agent that answers
@@ -910,6 +912,7 @@ func parseFrame(line []byte) (map[string]interface{}, bool) {
 // past the cap: how many bytes it held and, when its head says it, the
 // JSON-RPC method it was carrying.
 func (a *ACPAdapter) logDroppedLine(head []byte, total int64) {
+	a.droppedLines.Add(1)
 	note := ""
 	if method := frameMethodOf(head); method != "" {
 		note = "（method " + method + "）"

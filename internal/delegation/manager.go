@@ -270,6 +270,8 @@ type RoundRow struct {
 	Verdict           *string `json:"verdict"`
 	FilesChangedCount int     `json:"filesChangedCount"`
 	DeniedCount       int     `json:"deniedCount"`
+	// Problems are what the round ran into (problems.go).
+	Problems []Problem `json:"problems,omitempty"`
 }
 
 // Snapshot is what `delegate status --id` prints: the delegation, the round
@@ -741,6 +743,7 @@ func (m *Manager) Snapshot(delegationID string) (Snapshot, error) {
 			Verdict:           run.Verdict,
 			FilesChangedCount: atLeast(run.FilesChangedCount, len(run.FilesChanged)),
 			DeniedCount:       atLeast(run.CommandsDeniedCount, len(run.CommandsDenied)),
+			Problems:          run.Problems,
 		})
 	}
 	if j != nil {
@@ -793,6 +796,13 @@ func orEmptyList(items []string) []string {
 	return append(out, items...)
 }
 
+func orEmptyProblems(items []Problem) []Problem {
+	if items == nil {
+		return []Problem{}
+	}
+	return items
+}
+
 func orEmptyDenied(items []DeniedCommand) []DeniedCommand {
 	out := make([]DeniedCommand, 0, len(items))
 	return append(out, items...)
@@ -840,6 +850,9 @@ func (m *Manager) work() {
 // their order. A full machine hands out nothing. Called with m.mu held.
 func (m *Manager) next() *job {
 	if m.active() >= m.maxConcurrent() {
+		for _, j := range m.queue {
+			j.fullWait = true
+		}
 		return nil
 	}
 	busy := map[string]bool{}
@@ -1229,6 +1242,7 @@ func (m *Manager) resultOf(run Run) Result {
 		ElapsedMs:               run.ElapsedMs,
 		QuotaPauses:             len(run.QuotaPauses),
 		ResumeAt:                run.ResumeAt,
+		Problems:                orEmptyProblems(run.Problems),
 	}
 	if n := len(run.QuotaPauses); n > 0 && run.Status == StatusQuotaPaused {
 		reset := run.QuotaPauses[n-1].ResetAt
@@ -1346,6 +1360,10 @@ type job struct {
 	// pause of another round on that identity (ADR 0012).
 	identity string
 	peerWait bool
+	// created is when the round was queued; fullWait is set, under m.mu,
+	// when the machine's cap of rounds held it in the queue (problems.go).
+	created  time.Time
+	fullWait bool
 }
 
 type inboxItem struct {
@@ -1368,15 +1386,16 @@ type liveView struct {
 
 func newJob(m *Manager, req Request, number int) *job {
 	return &job{
-		m:      m,
-		req:    req,
-		number: number,
-		hub:    newHub(),
-		done:   make(chan struct{}),
-		cancel: make(chan struct{}),
-		wake:   make(chan struct{}, 1),
-		next:   make(chan struct{}),
-		queued: true,
+		m:       m,
+		req:     req,
+		number:  number,
+		created: time.Now(),
+		hub:     newHub(),
+		done:    make(chan struct{}),
+		cancel:  make(chan struct{}),
+		wake:    make(chan struct{}, 1),
+		next:    make(chan struct{}),
+		queued:  true,
 		seen: liveView{
 			status: StatusQueued,
 			recent: []string{},
