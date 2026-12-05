@@ -9,8 +9,10 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/binoctal/open-agents-bridge/internal/config"
@@ -262,6 +264,16 @@ this directory is inside its workspace. Archived ones are left out unless
 status bar (nothing when the project has no delegation). It reads only the
 records of this machine: no model, no cloud.`,
 			"machine", "all", "json", "line"),
+		delegateCommand("criteria --id <id> [--json]",
+			"Print the frozen completion criteria of a delegation",
+			`Prints the completion criteria frozen at the first implementation round,
+withdrawn ones included, word for word, as the 【完成标准】 section of a
+message: paste it as it is into the next message that carries criteria and
+only add a withdrawal after an original text, or new ids after the last.
+Before the first implementation round nothing is frozen: the standard
+output stays empty and the standard error says so. --json prints the
+result as JSON instead. It reads only the record: nothing changes.`,
+			"machine", "id", "json"),
 		delegateCommand("log --id <id> [--run <n>]",
 			"Show what was recorded of a round",
 			`Shows what was recorded of a round: its events, the answer of the
@@ -856,7 +868,7 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 		case strings.TrimSpace(f.commitMessage) == "":
 			return f.usage(cmd, "--commit-message is required")
 		}
-	case delegation.CmdLog, delegation.CmdCancel, delegation.CmdArchive, delegation.CmdWait:
+	case delegation.CmdLog, delegation.CmdCancel, delegation.CmdArchive, delegation.CmdWait, delegation.CmdCriteria:
 		if f.id == "" {
 			return f.usage(cmd, "--id is required: the id printed by delegate init")
 		}
@@ -870,7 +882,12 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 			return f.usage(cmd, "--reason is required: one line saying why")
 		}
 	}
-	err := newDelegateClient().Run(call)
+	client := newDelegateClient()
+	if (call.Command == delegation.CmdStart || call.Command == delegation.CmdSend) && !call.Detach {
+		stop := followSignals(client)
+		defer stop()
+	}
+	err := client.Run(call)
 	// The readiness check and the stage view say once more, on the standard
 	// error, that the status bar can show delegations. The result and the
 	// exit code stay as they were.
@@ -881,6 +898,23 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 		}
 	}
 	return err
+}
+
+// followSignals readies a start or send that follows its round for the two
+// ways it can be cut short. A closed output (`| head`) no longer kills the
+// process with SIGPIPE: the write fails, the command says so and follows the
+// round to its end. SIGINT, SIGTERM and SIGHUP end it, after it told the
+// bridge which one, so that the round cancelled for it says why.
+func followSignals(client *delegation.Client) (stop func()) {
+	pipe := make(chan os.Signal, 1)
+	signal.Notify(pipe, syscall.SIGPIPE)
+	ends := make(chan os.Signal, 1)
+	signal.Notify(ends, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	client.Signals = ends
+	return func() {
+		signal.Stop(ends)
+		signal.Stop(pipe)
+	}
 }
 
 // usage is a command line that is wrong. The reason and the usage of the

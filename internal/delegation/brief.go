@@ -173,17 +173,32 @@ func (b Brief) Live() []BriefCriterion {
 type BriefError struct {
 	Kind     string
 	Problems []string
+	// DelegationID names the delegation, so a refusal over frozen criteria
+	// can name the command that prints them.
+	DelegationID string
 }
 
 func (e *BriefError) Error() string {
 	var s strings.Builder
 	s.WriteString("这条说明没过 bridge 的格式检查（" + briefKindName(e.Kind) + "），这一轮没有开始：")
+	frozen := false
 	for i, p := range e.Problems {
 		fmt.Fprintf(&s, "\n%d. %s", i+1, p)
+		frozen = frozen || strings.HasPrefix(p, frozenMark)
+	}
+	if frozen {
+		id := e.DelegationID
+		if id == "" {
+			id = "<编号>"
+		}
+		s.WriteString("\n冻结后的标准不要凭记忆重写：open-agents-bridge delegate criteria --id " + id + " 打印全部冻结原文（作废的也在），整段贴进【完成标准】，只在原文后标「作废」或接着新增编号。")
 	}
 	s.WriteString("\n段落一律写成单独一行开头的【段落名】，标准写成「C1 …——怎么验：…」；改好后重发同一条命令。")
 	return s.String()
 }
+
+// frozenMark begins every problem about frozen criteria.
+const frozenMark = "【冻结标准】"
 
 func briefKindName(kind string) string {
 	switch kind {
@@ -290,10 +305,18 @@ func frozenProblems(frozen, now []BriefCriterion) []string {
 		}
 	}
 	if len(missing) > 0 {
-		problems = append(problems, fmt.Sprintf("标准在第一轮实现后已冻结，这条说明少了 %s：每次都要列出全部已有编号，不要的在原文后标「作废」并写原因", strings.Join(missing, "、")))
+		var p strings.Builder
+		fmt.Fprintf(&p, "%s标准在第一轮实现后已冻结，这条说明少了 %s：每次都要列出全部已有编号，不要的在原文后标「作废」并写原因。冻结时的原文：", frozenMark, strings.Join(missing, "、"))
+		for _, id := range missing {
+			i, _ := frozenIndex(frozen, id)
+			p.WriteString("\n   " + id + " " + frozen[i].Text)
+		}
+		problems = append(problems, p.String())
 	}
-	if len(changed) > 0 {
-		problems = append(problems, fmt.Sprintf("%s 的原文和冻结时不一样：冻结后原文不能改，要变只能在原文后标「作废」并写原因，再新增一条", strings.Join(changed, "、")))
+	for _, id := range changed {
+		i, _ := frozenIndex(frozen, id)
+		problems = append(problems, fmt.Sprintf("%s%s 的原文和冻结时不一样：冻结后原文不能改，要变只能在原文后标「作废」并写原因，再新增一条\n   冻结时原文：%s %s\n   差别：%s",
+			frozenMark, id, id, frozen[i].Text, criterionDiff(frozen[i].Text, byID[id].Text)))
 	}
 	var added []int
 	for _, c := range now {
@@ -329,6 +352,57 @@ func sameOrWithdrawn(frozen, now string) bool {
 	return strings.HasPrefix(n, f) && strings.Contains(n[len(f):], "作废")
 }
 
+// criterionDiff says in a line where now departs from the frozen text: the
+// stretch each has that the other has not, with a little context around it.
+func criterionDiff(frozen, now string) string {
+	f, n := []rune(normalizeCriterion(frozen)), []rune(normalizeCriterion(now))
+	pre := 0
+	for pre < len(f) && pre < len(n) && f[pre] == n[pre] {
+		pre++
+	}
+	suf := 0
+	for suf < len(f)-pre && suf < len(n)-pre && f[len(f)-1-suf] == n[len(n)-1-suf] {
+		suf++
+	}
+	gone, added := string(f[pre:len(f)-suf]), string(n[pre:len(n)-suf])
+	where := "（在开头）"
+	if pre > 0 {
+		where = "（在「" + tailRunes(string(f[:pre]), diffContext) + "」之后）"
+	}
+	switch {
+	case gone == "" && suf == 0:
+		return "原文后面多了「" + clipRunes(added, diffClip) + "」，但没写「作废」：冻结后追加的只能是作废说明，补充要求请新增一条"
+	case gone == "":
+		return "这次多出「" + clipRunes(added, diffClip) + "」" + where
+	case added == "" && suf == 0:
+		return "这次少了原文结尾的「" + clipRunes(gone, diffClip) + "」"
+	case added == "":
+		return "这次少了「" + clipRunes(gone, diffClip) + "」" + where
+	}
+	return "冻结时是「" + clipRunes(gone, diffClip) + "」，这次写成「" + clipRunes(added, diffClip) + "」" + where
+}
+
+const (
+	diffClip    = 80
+	diffContext = 20
+)
+
+func clipRunes(s string, n int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= n {
+		return string(r)
+	}
+	return string(r[:n]) + "…"
+}
+
+func tailRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return "…" + string(r[len(r)-n:])
+}
+
 func normalizeCriterion(s string) string {
 	return strings.Join(strings.Fields(strings.ReplaceAll(s, "**", "")), " ")
 }
@@ -352,9 +426,12 @@ func VerifyEvidence(v *VerifyResult) string {
 	var s strings.Builder
 	s.WriteString("\n\n【" + SectionVerifyEvidence + "】\n")
 	s.WriteString("命令：" + v.Command + "\n")
-	if v.Problem != "" {
+	switch {
+	case VerifyOutcomeOf(*v) == VerifyRefused:
+		s.WriteString("结果：没有运行（被命令规则拦下）。这不是测试结果，不能当作通过，也不能当作测试失败：" + v.Problem + "\n")
+	case v.Problem != "":
 		s.WriteString("没有跑完：" + v.Problem + "\n")
-	} else {
+	default:
 		fmt.Fprintf(&s, "退出码：%d\n", v.ExitCode)
 	}
 	if out := strings.TrimSpace(v.Output); out != "" {

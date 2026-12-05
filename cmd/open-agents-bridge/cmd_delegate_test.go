@@ -202,7 +202,7 @@ func TestDelegateHelpListsItsCommands(t *testing.T) {
 			listed = append(listed, fields[0])
 		}
 	}
-	want := []string{"archive", "cancel", "decide", "init", "list", "log", "merge", "open", "prune", "send", "setup", "start", "status", "statusline", "wait"}
+	want := []string{"archive", "cancel", "criteria", "decide", "init", "list", "log", "merge", "open", "prune", "send", "setup", "start", "status", "statusline", "wait"}
 	if strings.Join(listed, " ") != strings.Join(want, " ") {
 		t.Fatalf("the help lists %q, not %q:\n%s", listed, want, c.out.String())
 	}
@@ -230,6 +230,7 @@ func TestDelegateCommandsTakeOnlyTheirOwnFlags(t *testing.T) {
 		"cancel":     {"help", "id", "machine"},
 		"decide":     {"help", "machine", "reason", "reason-kind", "repo", "self"},
 		"init":       {"help", "id", "machine", "name", "no-verify-cmd", "only", "readback", "refresh", "repo", "title", "verify-cmd"},
+		"criteria":   {"help", "id", "json", "machine"},
 		"list":       {"all", "help", "json", "line", "machine"},
 		"log":        {"follow", "help", "id", "machine", "run"},
 		"merge":      {"commit-message", "help", "id", "machine"},

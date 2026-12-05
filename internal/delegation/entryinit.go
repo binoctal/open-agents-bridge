@@ -136,7 +136,11 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 		// was made before verify commands, or the command changed.
 		if req.VerifyCommand != "" || req.NoVerify {
 			command := strings.TrimSpace(req.VerifyCommand)
-			if reason := verifyRefusal(command, d.Workspace); reason != "" {
+			if mapped, changes := MapVerifyPaths(command, verifySwaps(d.SourceRepo, d.Repos)); len(changes) > 0 {
+				command = mapped
+				res.Notices = append(res.Notices, verifyPathNotice(changes))
+			}
+			if reason := verifyRefusalIn(command, d.Scope()); reason != "" {
 				fail(reason)
 				return
 			}
@@ -212,6 +216,13 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 			root = made.Root
 		}
 		res.Notices = append(res.Notices, made.Skipped...)
+		// The command was judged against the source repository, where its
+		// absolute paths are inside; it runs in the workspace, where they are
+		// not. They are written the way they are found from the workspace.
+		if mapped, changes := MapVerifyPaths(command, verifySwaps(tree.SourceRepo, repos)); len(changes) > 0 {
+			command = mapped
+			res.Notices = append(res.Notices, verifyPathNotice(changes))
+		}
 		res.Name = nameOfBranch(tree.Branch)
 		res.Title = NormalizeTitle(req.Title)
 		newRecord := Delegation{
@@ -379,6 +390,17 @@ func verifyRefusal(command, dir string) string {
 	}
 	if reason := policy.CommandProblem(command, dir); reason != "" {
 		return "验证命令不能用（委托终端的命令规则不允许）：" + reason
+	}
+	return ""
+}
+
+// verifyRefusalIn is verifyRefusal against a delegation's whole scope.
+func verifyRefusalIn(command string, scope policy.Scope) string {
+	if command == "" {
+		return ""
+	}
+	if reason := policy.CommandProblemIn(command, scope); reason != "" {
+		return "验证命令不能用（委托终端的命令规则不允许）：" + reason + "。验证命令在工作区里跑，路径按相对工作区写"
 	}
 	return ""
 }

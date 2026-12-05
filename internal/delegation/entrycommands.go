@@ -65,7 +65,7 @@ func (e *Entry) round(ctx context.Context, req EntryRequest, out replyWriter, bu
 		_ = out.result(e.acceptance(req.Command, req.DelegationID, req.RequestID, tk, nil))
 		return
 	}
-	e.follow(tk, tk.Paused(), out, buf, func() { e.leaving(req, tk) })
+	e.follow(tk, tk.Paused(), out, buf, func() { e.leaving(req, tk, callerWordsOf(ctx)) })
 }
 
 // acceptance is the answer to a round handed over without being followed:

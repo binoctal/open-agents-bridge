@@ -3,6 +3,7 @@ package delegation
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -65,7 +66,7 @@ func TestQuotaPauseGoesOnInTheSameSession(t *testing.T) {
 			run.Status, run.Finished, run.ResumeAt, run.EndedAt)
 	}
 	// A caller that leaves does not end a paused round.
-	tk.Release(false)
+	tk.Release(false, LeaveCause{})
 
 	res := r.wait(tk)
 	assertStatus(t, res, StatusCompleted)
@@ -277,7 +278,7 @@ func TestClientEndsWithFourOnAPause(t *testing.T) {
 	blob, _ := json.Marshal(map[string]any{"status": StatusQuotaPaused, "resumeAt": at})
 	cc := &clientOf{}
 	cc.Client = &Client{Out: &cc.out, Err: &cc.errs}
-	err := cc.finish(Call{Command: CmdStart}, blob, &cc.out, func(code int, format string, args ...any) error {
+	err := cc.finish(Call{Command: CmdStart}, blob, &cc.out, io.Discard, func(code int, format string, args ...any) error {
 		return &ExitError{Code: code, Message: format}
 	})
 	e := exitOf(t, err)

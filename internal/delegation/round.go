@@ -1369,8 +1369,16 @@ func (r *runner) runVerify(status string) {
 		return
 	}
 	v := &VerifyResult{Command: command, ExitCode: -1}
+	// A command saved before init wrote its source-repository paths the way
+	// they are found from the workspace runs with them so written.
+	if mapped, changes := MapVerifyPaths(command, verifySwaps(r.d.SourceRepo, r.d.Repos)); len(changes) > 0 {
+		v.Command, command = mapped, mapped
+		v.PathNote = "源仓库路径换成了工作区里的同一处：" + strings.Join(changes, "；")
+		r.stream.Note("验证命令里的" + Cut(v.PathNote, MaxEventTextChars))
+	}
 	if reason := policy.CommandProblemIn(command, r.d.Scope()); reason != "" {
-		v.Problem = "委托终端的命令规则不允许：" + reason
+		v.Outcome = VerifyRefused
+		v.Problem = verifyRefusedProblem(reason, r.d.ID)
 	} else {
 		release := r.takeVerify()
 		if release == nil {
@@ -1384,15 +1392,20 @@ func (r *runner) runVerify(status string) {
 		}
 	}
 	switch {
+	case v.Outcome == VerifyRefused:
+		r.stream.Note(Cut(oneLine(v.Problem), MaxEventTextChars))
 	case v.Problem != "":
+		v.Outcome = VerifyUnfinished
 		r.stream.Note("验证命令没有跑完：" + Cut(oneLine(v.Problem), MaxEventTextChars))
 	case v.ExitCode == 0:
+		v.Outcome = VerifyPassed
 		r.stream.Note("验证命令通过（退出码 0）")
 	default:
 		if env := environmentFailureOf(v.ExitCode, v.Output); env != "" {
-			v.Environment = env
+			v.Outcome, v.Environment = VerifyEnvironment, env
 			r.stream.Note("环境失败，不计入闸门，请先查环境（命中：" + Cut(oneLine(env), MaxEventTextChars) + "）")
 		} else {
+			v.Outcome = VerifyFailed
 			r.stream.Note(fmt.Sprintf("验证命令失败（退出码 %d）", v.ExitCode))
 		}
 	}

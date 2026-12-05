@@ -49,15 +49,15 @@ description: 和用户谈定了一项要改代码的需求、准备动手之前�
 ## 开始
 
 1. 运行 `open-agents-bridge delegate status`（写提案前就可以跑，成员用的模型以它为准）。退出码 3 表示 bridge 没在跑：请用户在另一个终端运行 `open-agents-bridge start`，好了再继续；不要自己启动它。就绪为假或有告知项，原样转告用户。
-2. 在当前仓库运行 `open-agents-bridge delegate init`，带上 `--title "<提案里的标题>"`，按需加 `--name <英文短名>`、`--verify-cmd "<提案里的验证命令>"`（不带时 bridge 按仓库自动识别）；提案写了先复述的加 `--readback`。标准输出最后一行 JSON 里记下 `delegationId`、`title`、`workspace`、`branch`。告诉用户委托「标题」（编号）已开工。未提交的改动不会带进委托，有的话先告诉用户。
-3. 读 `<workspace>/.claude/skills/delegate-task/SKILL.md` 全文，照它指挥：实现、评审、返工、验收的节奏，每轮向用户汇报，返工到上限停下来问用户。你可以留在当前目录：每条命令都带 `--id <delegationId>`，读改动用工作区下的绝对路径。
+2. 在当前仓库运行 `open-agents-bridge delegate init`，带上 `--title "<提案里的标题>"`，按需加 `--name <英文短名>`、`--verify-cmd "<提案里的验证命令>"`（不带时 bridge 按仓库自动识别；命令在委托工作区里跑，路径按相对工作区写，如 `python3 ./scripts/test.py`，不写源仓库的绝对路径）；提案写了先复述的加 `--readback`。标准输出最后一行 JSON 里记下 `delegationId`、`title`、`workspace`、`branch`。告诉用户委托「标题」（编号）已开工。未提交的改动不会带进委托，有的话先告诉用户。
+3. 读 `<workspace>/.claude/skills/delegate-task/SKILL.md` 全文，照它指挥（发一轮的 `start`/`send` 在后台跑，输出不要接管道，要留就重定向到文件）：实现、评审、返工、验收的节奏，每轮向用户汇报，返工到上限停下来问用户。你可以留在当前目录：每条命令都带 `--id <delegationId>`，读改动用工作区下的绝对路径。
 4. 告诉用户：改动在委托分支 `<branch>` 的独立工作区里，不动当前检出；验收通过、用户同意后用 `merge` 提交。
 
 ## 中途停下来问用户的时候
 
 - 需求有歧义，或执行者交回 `escalations`；
 - 返工到上限、或 bridge 报 `needs_human`；
-- 要加、改完成标准。
+- 要加、改完成标准。第一轮实现之后标准就冻结了，之后写【完成标准】一律先跑 `open-agents-bridge delegate criteria --id <编号>`，整段原样贴进去再标作废或新增，不凭记忆重写。
 
 其余时候不用等用户：按节奏发下一轮，每轮结束照 `delegate-task` 的格式向用户汇报。
 

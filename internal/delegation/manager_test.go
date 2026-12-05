@@ -704,7 +704,7 @@ func TestCallerReleaseCancelsUnlessAskedToKeepRunning(t *testing.T) {
 		path := filepath.Join(r.tree.Path, "here/one.txt")
 		r.waitFor("the first change of the round", func() bool { return fileExists(path) })
 
-		tk.Release(false)
+		tk.Release(false, LeaveCause{})
 
 		res := r.wait(tk)
 		assertStatus(t, res, StatusCancelled)
@@ -730,7 +730,7 @@ func TestCallerReleaseCancelsUnlessAskedToKeepRunning(t *testing.T) {
 		r.plan(RoleImplementer, script("留着跑", "edit here/one.txt x", "sleep 800", "text 留着跑完了"))
 		tk := r.submit(RoleImplementer, "干留着跑", keepRunning, asRequest("mt-kept"))
 
-		tk.Release(true)
+		tk.Release(true, LeaveCause{})
 
 		res := r.wait(tk)
 		assertStatus(t, res, StatusCompleted)
@@ -767,7 +767,7 @@ func TestCallerReleaseCancelsUnlessAskedToKeepRunning(t *testing.T) {
 		r.waitPrompt(RoleImplementer, 1)
 		second := r.submit(RoleImplementer, "干后排")
 
-		second.Release(false)
+		second.Release(false, LeaveCause{})
 
 		if !second.Finished() {
 			t.Fatal("the waiting round is not closed at once")
@@ -800,8 +800,8 @@ func TestCallerReleaseCancelsUnlessAskedToKeepRunning(t *testing.T) {
 		tk := r.submit(RoleImplementer, "干早完了")
 		res := r.wait(tk)
 
-		tk.Release(false)
-		tk.Release(true)
+		tk.Release(false, LeaveCause{})
+		tk.Release(true, LeaveCause{})
 
 		if got := tk.Result(); res.Status != StatusCompleted || !reflect.DeepEqual(got, res) {
 			t.Errorf("after Release the round is %s, want the finished round untouched", got.Status)
@@ -1019,7 +1019,7 @@ func TestSnapshotDescribesTheRunningRound(t *testing.T) {
 	}
 
 	// The caller goes away: nothing runs, and the round is told as it ended.
-	tk.Release(false)
+	tk.Release(false, LeaveCause{})
 	assertStatus(t, r.wait(tk), StatusCancelled)
 	snap = snapshot("after the round")
 	if snap.Current != nil || len(snap.Rounds) != 1 {

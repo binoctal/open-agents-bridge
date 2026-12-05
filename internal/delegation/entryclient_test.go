@@ -389,7 +389,7 @@ func TestClientEndsByTheResult(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			cc := &clientOf{}
 			cc.Client = &Client{Out: &cc.out, Err: &cc.errs}
-			err := cc.finish(c.call, json.RawMessage(c.result), &cc.out, func(code int, format string, args ...any) error {
+			err := cc.finish(c.call, json.RawMessage(c.result), &cc.out, io.Discard, func(code int, format string, args ...any) error {
 				return &ExitError{Code: code, Message: fmt.Sprintf(format, args...)}
 			})
 			if c.code == ExitOK {

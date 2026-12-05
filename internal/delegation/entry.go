@@ -61,10 +61,13 @@ const (
 	CmdDecide = "decide"
 	// CmdList shows the delegations of the command's project as stages.
 	CmdList = "list"
+	// CmdCriteria prints the criteria frozen at the first implementation
+	// round, withdrawn ones included, ready to paste into a message.
+	CmdCriteria = "criteria"
 )
 
 // EntryCommands lists the commands in the order the help shows them.
-var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdWait, CmdStatus, CmdList, CmdLog, CmdCancel, CmdDecide, CmdOpen, CmdMerge, CmdArchive, CmdPrune}
+var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdWait, CmdStatus, CmdList, CmdCriteria, CmdLog, CmdCancel, CmdDecide, CmdOpen, CmdMerge, CmdArchive, CmdPrune}
 
 // Codes of an error reply. UNSUPPORTED means the command and the bridge do
 // not speak the same protocol.
@@ -205,7 +208,7 @@ func (r EntryRequest) problem() (code, message string) {
 		if r.DelegationID != "" && !ValidID(r.DelegationID) {
 			return badID()
 		}
-	case CmdCancel, CmdWait:
+	case CmdCancel, CmdWait, CmdCriteria:
 		if !ValidID(r.DelegationID) {
 			return badID()
 		}
@@ -298,7 +301,7 @@ type RoundTicket interface {
 	Done() <-chan struct{}
 	Watch() (<-chan Event, func())
 	Result() Result
-	Release(keepRunning bool)
+	Release(keepRunning bool, why LeaveCause)
 	// Paused is closed when the round waits for the usage budget — at once
 	// when it already does; NextPause only at a pause that starts later.
 	// PausedResult is what the round came to at its latest pause.
@@ -667,7 +670,9 @@ func (e *Entry) serve(conn net.Conn) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	buf := newLineBuffer()
-	e.spawn(func() { e.watchClient(conn, reader, cancel, buf) })
+	words := &callerWords{}
+	ctx = withCallerWords(ctx, words)
+	e.spawn(func() { e.watchClient(conn, reader, words, cancel, buf) })
 	e.dispatch(ctx, req, out, buf)
 }
 
@@ -699,15 +704,14 @@ func readRequest(conn net.Conn, reader *bufio.Reader) (req EntryRequest, code, m
 }
 
 // watchClient ends the command's context once nobody is left to read its
-// answer. A command sends one line and then only reads: an end of file, an
-// error, or the bridge closing the connection all mean it is gone. The
-// reader may still hold bytes the request did not use; they are drained
-// first so that nothing sent is left unread.
-func (e *Entry) watchClient(conn net.Conn, reader *bufio.Reader, cancel context.CancelFunc, buf *lineBuffer) {
-	if reader.Buffered() > 0 {
-		_, _ = io.CopyN(io.Discard, reader, int64(reader.Buffered()))
-	}
-	_, _ = io.Copy(io.Discard, conn)
+// answer. A command sends one line and then only reads, but for the words it
+// may say on its way out (CallerWord), which are kept for the reason of a
+// round it leaves: an end of file, an error, or the bridge closing the
+// connection all mean it is gone. The reader may still hold bytes after the
+// request; they are read first, as the start of what follows it.
+func (e *Entry) watchClient(conn net.Conn, reader *bufio.Reader, words *callerWords, cancel context.CancelFunc, buf *lineBuffer) {
+	rest, _ := reader.Peek(reader.Buffered())
+	words.listen(io.MultiReader(bytes.NewReader(append([]byte(nil), rest...)), conn))
 	cancel()
 	buf.abort()
 }
@@ -738,6 +742,8 @@ func (e *Entry) dispatch(ctx context.Context, req EntryRequest, out replyWriter,
 		e.decide(req, out)
 	case CmdList:
 		e.list(ctx, req, out)
+	case CmdCriteria:
+		e.criteria(req, out)
 	case CmdPreTool:
 		e.preTool(ctx, req, out)
 	}
@@ -797,11 +803,11 @@ func (e *Entry) decide(req EntryRequest, out replyWriter) {
 // the round ended: the round is cancelled unless it was told to keep running.
 // When the bridge itself is stopping nothing is released — its own stop ends
 // the round and records it.
-func (e *Entry) leaving(req EntryRequest, tk RoundTicket) {
+func (e *Entry) leaving(req EntryRequest, tk RoundTicket, words *callerWords) {
 	if e.stopping.Load() {
 		return
 	}
-	tk.Release(req.KeepRunning)
+	tk.Release(req.KeepRunning, words.Cause())
 }
 
 // encodeLine returns v as one JSON line. HTML characters stay as they are: a

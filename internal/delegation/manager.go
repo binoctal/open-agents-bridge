@@ -41,10 +41,8 @@ const (
 
 // Why a round ended without running to its end, in the words the user reads.
 const (
-	reasonCallerLeft   = "调用方断开了，这一轮被取消"
-	reasonNeverStarted = "调用方断开了，这一轮没有启动"
-	reasonInterrupted  = "bridge 停止了，这一轮没有跑完；已经改动的文件留在工作区，bridge 不会自动重跑。先把进度告诉用户，等用户重启 bridge 后重发这一轮（默认续同一会话）"
-	reasonNeverRan     = "bridge 停止了，这一轮没有启动；bridge 不会自动重跑，等用户重启 bridge 后原样重发"
+	reasonInterrupted = "bridge 停止了，这一轮没有跑完；已经改动的文件留在工作区，bridge 不会自动重跑。先把进度告诉用户，等用户重启 bridge 后重发这一轮（默认续同一会话）"
+	reasonNeverRan    = "bridge 停止了，这一轮没有启动；bridge 不会自动重跑，等用户重启 bridge 后原样重发"
 	// reasonLooping heads the reason of a round phase two of loop detection
 	// ended; the skill resends it with --fresh and the signal in hand.
 	reasonLooping = "绕圈被停下（looping）"
@@ -232,10 +230,11 @@ func (t *Ticket) Result() Result {
 	return t.j.result
 }
 
-// Release tells the round that its caller went away before the end. Unless
-// the caller asked to keep it running, a queued round is cancelled and a
-// running one is asked to stop.
-func (t *Ticket) Release(keepRunning bool) {
+// Release tells the round that its caller went away before the end, and
+// what it said on its way out. Unless the caller asked to keep it running, a
+// queued round is cancelled and a running one is asked to stop, with a reason
+// that says which way the caller went.
+func (t *Ticket) Release(keepRunning bool, why LeaveCause) {
 	j := t.j
 	j.mu.Lock()
 	kept := j.kept
@@ -244,10 +243,10 @@ func (t *Ticket) Release(keepRunning bool) {
 		return
 	}
 	if j.m.dequeue(j) {
-		j.m.interrupt(j, StatusCancelled, reasonNeverStarted)
+		j.m.interrupt(j, StatusCancelled, why.reason(false))
 		return
 	}
-	j.askCancel(reasonCallerLeft)
+	j.askCancel(why.reason(true))
 }
 
 // CurrentRound is the round that is running at the moment of a snapshot.
@@ -584,7 +583,7 @@ func (m *Manager) checkBrief(d *Delegation, req Request, runs []Run) ([]BriefCri
 		if err := m.opt.Store.Save(*d); err != nil {
 			return nil, fmt.Errorf("委托记录写不了：%w", err)
 		}
-		return nil, &BriefError{Kind: kind, Problems: problems}
+		return nil, &BriefError{Kind: kind, Problems: problems, DelegationID: d.ID}
 	}
 	switch {
 	case frozen != nil:

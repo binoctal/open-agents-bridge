@@ -63,8 +63,10 @@ func TestTheFirstImplementerRoundFreezesTheCriteria(t *testing.T) {
 		t.Fatalf("frozen criteria %+v", d.Criteria)
 	}
 	be := r.refuse(RoleImplementer, "【用户原话】work\n【完成标准】\nC1 排序和过滤——怎么验：npm test")
-	if !strings.Contains(be.Error(), "C1 的原文") {
-		t.Errorf("refusal %q", be.Error())
+	for _, w := range []string{"C1 的原文", "冻结时原文：C1 排序——怎么验：npm test", "delegate criteria --id " + r.id} {
+		if !strings.Contains(be.Error(), w) {
+			t.Errorf("refusal %q lacks %q", be.Error(), w)
+		}
 	}
 }
 

@@ -615,6 +615,48 @@ type VerifyResult struct {
 	// side of the rework gate. Records written before the field read as code
 	// failures, the way they always did.
 	Environment string `json:"environment,omitempty"`
+	// Outcome says which of these it was, so that a reader never takes a
+	// command the rules refused, which never ran, for a failing test, or
+	// for a pass: one of the Verify* outcomes. Empty in records made before
+	// the field; VerifyOutcomeOf reads those.
+	Outcome string `json:"outcome,omitempty"`
+	// PathNote says which source-repository paths of the command were written
+	// the way they are found from the workspace before it ran.
+	PathNote string `json:"pathNote,omitempty"`
+}
+
+// The outcomes of a verify run.
+const (
+	// VerifyPassed: it ran and exited 0.
+	VerifyPassed = "passed"
+	// VerifyFailed: it ran and exited non-zero; the code's failure.
+	VerifyFailed = "failed"
+	// VerifyEnvironment: it ran and failed for the machine, not the code.
+	VerifyEnvironment = "environment"
+	// VerifyRefused: the rules of a delegated terminal refused it; it never
+	// ran. Not a test result, and not a pass.
+	VerifyRefused = "refused"
+	// VerifyUnfinished: it started, or was to start, and did not run to an
+	// exit: timed out, or the round was stopped.
+	VerifyUnfinished = "unfinished"
+)
+
+// VerifyOutcomeOf is the outcome of a verify run, records from before the
+// field included.
+func VerifyOutcomeOf(v VerifyResult) string {
+	switch {
+	case v.Outcome != "":
+		return v.Outcome
+	case v.Problem != "" && strings.Contains(v.Problem, "命令规则"):
+		return VerifyRefused
+	case v.Problem != "":
+		return VerifyUnfinished
+	case v.ExitCode == 0:
+		return VerifyPassed
+	case v.Environment != "":
+		return VerifyEnvironment
+	}
+	return VerifyFailed
 }
 
 var idPattern = regexp.MustCompile(`^dl-[a-z0-9]{6}$`)

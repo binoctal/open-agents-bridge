@@ -198,7 +198,7 @@ func TestRoundAcceptorVerdictComesFromTheConclusionLine(t *testing.T) {
 	// A round that did not run to its end has no verdict to give.
 	stopped := r.submit(RoleAcceptor, "验收丁")
 	r.waitPrompt(RoleAcceptor, 4)
-	stopped.Release(false)
+	stopped.Release(false, LeaveCause{})
 	cancelled := r.wait(stopped)
 	assertStatus(t, cancelled, StatusCancelled)
 	if cancelled.Verdict != nil {

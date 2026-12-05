@@ -84,6 +84,10 @@ type Client struct {
 	Dial         func(path string) (net.Conn, error)
 	Exec         func(program string, args, env []string) error
 	NewRequestID func() string
+	// Signals are the signals that end a start or send command while it
+	// follows its round; nil ends it the way the runtime does. The command
+	// tells the bridge which one, so the round cancelled for it says so.
+	Signals <-chan os.Signal
 }
 
 // Call is one delegation command as the command line parsed it.
@@ -255,14 +259,34 @@ func (c *Client) Run(call Call) error {
 	if _, err := conn.Write(append(line, '\n')); err != nil {
 		return fail(ExitNoBridge, "请求发不出去（%s）：%v", path, err)
 	}
-	return c.readAnswers(call, conn, out, errw, fail)
+	if (call.Command != CmdStart && call.Command != CmdSend) || call.Detach {
+		return c.readAnswers(call, conn, out, errw, fail, nil)
+	}
+	f := newFollower(call, conn, out, errw)
+	out, errw = f.out, f.errw
+	stop := f.watch(c.Signals)
+	defer stop()
+	err = c.readAnswers(call, conn, out, errw, fail, f.leftFor)
+	if errors.Is(err, errLeft) {
+		return f.leaving(f.leftFor(), fail)
+	}
+	return err
 }
 
+// errLeft is what readAnswers answers when the connection ended because the
+// command itself is leaving for a signal: nothing was said yet.
+var errLeft = errors.New("the command left for a signal")
+
 // readAnswers prints what the bridge answers until the result.
-func (c *Client) readAnswers(call Call, conn net.Conn, out, errw io.Writer, fail func(int, string, ...any) error) error {
+// left, when set, tells a connection the command closed itself for a
+// signal from one the bridge broke.
+func (c *Client) readAnswers(call Call, conn net.Conn, out, errw io.Writer, fail func(int, string, ...any) error, left func() os.Signal) error {
 	reader := bufio.NewReader(conn)
 	for {
 		raw, err := reader.ReadBytes('\n')
+		if err != nil && left != nil && left() != nil {
+			return errLeft
+		}
 		if len(raw) == 0 {
 			return fail(ExitNoBridge, "bridge 在这条命令给出结果之前就断了连接（%s）。正在跑的这一轮会记为中断，bridge 不会自己重跑", call.Command)
 		}
@@ -276,7 +300,7 @@ func (c *Client) readAnswers(call Call, conn net.Conn, out, errw io.Writer, fail
 		case ReplyDelegation:
 			fmt.Fprintln(out, "delegation_id="+reply.DelegationID)
 		case ReplyResult:
-			return c.finish(call, reply.Result, out, fail)
+			return c.finish(call, reply.Result, out, errw, fail)
 		case ReplyError:
 			switch reply.Error {
 			case ErrCodeUnsupported:
@@ -306,12 +330,15 @@ type answerHead struct {
 }
 
 // finish prints the result as the last line and says how the command ended.
-func (c *Client) finish(call Call, blob json.RawMessage, out io.Writer, fail func(int, string, ...any) error) error {
+func (c *Client) finish(call Call, blob json.RawMessage, out, errw io.Writer, fail func(int, string, ...any) error) error {
 	if call.Command == CmdOpen {
 		return c.openMainSession(call, blob, out, fail)
 	}
 	if call.Command == CmdList {
 		return printList(call, blob, out, fail)
+	}
+	if call.Command == CmdCriteria {
+		return printCriteria(call, blob, out, errw, fail)
 	}
 	fmt.Fprintln(out, string(blob))
 	var head answerHead
