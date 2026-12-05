@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -164,6 +165,9 @@ type Request struct {
 	// CommanderHost is the interface host the main session inherited from
 	// its environment, "" when it inherited none.
 	CommanderHost string
+	// CommanderSession is the Claude Code session the command ran in, ""
+	// outside one: the spans report reads its transcript (ADR 0011).
+	CommanderSession string
 
 	// resume is the record of a round an earlier bridge left waiting for
 	// the usage budget; the round goes on from it (ADR 0008).
@@ -502,6 +506,11 @@ func (m *Manager) Submit(req Request) (*Ticket, error) {
 	}
 	d.MaxRun++
 	d.Criteria = criteria
+	// The session of the commander that asked for the round joins the
+	// delegation's sessions, oldest first, once (ADR 0011).
+	if req.CommanderSession != "" && !slices.Contains(d.CommanderSessions, req.CommanderSession) {
+		d.CommanderSessions = append(d.CommanderSessions, req.CommanderSession)
+	}
 	if err := m.opt.Store.Save(d); err != nil {
 		return nil, fmt.Errorf("委托记录写不了：%w", err)
 	}

@@ -91,7 +91,13 @@ func (b *Bridge) wireDelegation() {
 				Message: "bridge 还没有确认云端的身份，暂时拿不到委托配置：" + err.Error(),
 			}
 		}
-		return delegation.PullConfig(ctx, b.apiClient, project)
+		cfg, err := delegation.PullConfig(ctx, b.apiClient, project)
+		if err == nil && cfg != nil {
+			// The gate-check hook reads the cloud's word on the gate from
+			// the local cache: it must never wait on a network.
+			_ = delegation.WriteGateEnabled(configDir, cfg.Settings.GateOn())
+		}
+		return cfg, err
 	}
 
 	store := delegation.NewStore(configDir)
@@ -100,6 +106,16 @@ func (b *Bridge) wireDelegation() {
 			Store: store,
 			Post:  b.apiClient,
 			Ready: func() error { return serverproof.Ensure(b.config.ServerURL, nil) },
+		}
+		// The commander spans (ADR 0011) read the Claude Code session
+		// records; without a place to read them from, spans say missing.
+		claudeDir, _ := skill.ClaudeConfigDir()
+		b.delegationSpans = &delegation.SpansReporter{
+			Store:           store,
+			ConfigDir:       configDir,
+			ClaudeConfigDir: claudeDir,
+			Post:            b.apiClient,
+			Ready:           func() error { return serverproof.Ensure(b.config.ServerURL, nil) },
 		}
 	}
 	mgr, err := delegation.NewManager(delegation.Options{
@@ -212,6 +228,11 @@ func (b *Bridge) startDelegation() {
 				logger.Debug("[%s] Round stats were not uploaded: %v", modDelegation, err)
 			}
 		}()
+	}
+	// The commander spans of every closed delegation and self-decision go
+	// the same way (ADR 0011): upserted, so a start heals a lost upload.
+	if b.delegationSpans != nil {
+		go b.reportDelegationSpans()
 	}
 	if b.delegationAttention != nil {
 		go b.attentionLoop()
@@ -517,9 +538,12 @@ func shellQuote(s string) string {
 var attentionInterval = 60 * time.Second
 
 // attentionLoop reports the delegations that wait for a person (ADR 0009)
-// at start and then every attentionInterval, until the bridge stops.
+// at start and then every attentionInterval, until the bridge stops. The
+// commander spans (ADR 0011) ride the same tick: a merge or an archive closes
+// a span between rounds, and a closed span reports here.
 func (b *Bridge) attentionLoop() {
 	b.reportDelegationAttention()
+	b.reportDelegationSpans()
 	t := time.NewTicker(attentionInterval)
 	defer t.Stop()
 	for {
@@ -528,7 +552,19 @@ func (b *Bridge) attentionLoop() {
 			return
 		case <-t.C:
 			b.reportDelegationAttention()
+			b.reportDelegationSpans()
 		}
+	}
+}
+
+// reportDelegationSpans sends the closed commander spans and the gate events.
+// A failure is left to the next tick.
+func (b *Bridge) reportDelegationSpans() {
+	if b.delegationSpans == nil {
+		return
+	}
+	if err := b.delegationSpans.Report(); err != nil {
+		logger.Debug("[%s] Commander spans were not uploaded: %v", modDelegation, err)
 	}
 }
 

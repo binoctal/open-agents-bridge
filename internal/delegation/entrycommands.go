@@ -34,6 +34,9 @@ func (e *Entry) round(ctx context.Context, req EntryRequest, out replyWriter, bu
 		KeepRunning:   req.KeepRunning || req.Detach,
 		RequestID:     req.RequestID,
 		CommanderHost: req.CommanderHost,
+		// The session of the commander that asked for the round: the spans
+		// report reads its transcript (ADR 0011).
+		CommanderSession: req.SessionID,
 	})
 	if err != nil {
 		// A brief the check refused is the caller's mistake, like a missing

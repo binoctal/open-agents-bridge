@@ -203,6 +203,15 @@ func (f *fakeEngine) CommanderHost(env []string) string {
 	return ""
 }
 
+func (f *fakeEngine) SessionID(env []string) string {
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "FAKE_SESSION_ID=") {
+			return strings.TrimPrefix(kv, "FAKE_SESSION_ID=")
+		}
+	}
+	return ""
+}
+
 func (f *fakeEngine) ExecutorHost(p engine.Profile) string {
 	return hostOfFake(p.Vars[fakeBaseURL])
 }

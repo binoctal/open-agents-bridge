@@ -178,7 +178,7 @@ func TestInitializeAnswersTheClientsVersionAndTools(t *testing.T) {
 			}
 		}
 	}
-	want := "delegate_status delegate_init delegate_start delegate_send delegate_wait delegate_cancel delegate_merge delegate_archive"
+	want := "delegate_status delegate_init delegate_start delegate_send delegate_wait delegate_cancel delegate_merge delegate_archive delegate_decide"
 	if strings.Join(names, " ") != want {
 		t.Fatalf("tools = %v", names)
 	}
@@ -239,6 +239,33 @@ func TestToolsRefuseArgumentsTheyDoNotTake(t *testing.T) {
 	defer s.mu.Unlock()
 	if len(s.calls) != 0 {
 		t.Fatalf("a refused call ran: %+v", s.calls)
+	}
+}
+
+// delegate_decide records a self-decision the way the command line does: the
+// same command, the kind and the reason as its arguments (ADR 0011).
+func TestDecideTool(t *testing.T) {
+	s := newSession(t, ok)
+	tr := s.tool(1, "delegate_decide", map[string]any{"reason_kind": "small", "reason": "改一行注释"})
+	if tr.IsError {
+		t.Fatalf("decide = %+v", tr)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.calls) != 1 {
+		t.Fatalf("calls = %+v", s.calls)
+	}
+	call := s.calls[0]
+	if call.Command != delegation.CmdDecide || call.ReasonKind != "small" || call.Reason != "改一行注释" {
+		t.Fatalf("call = %+v", call)
+	}
+	// The required arguments are required.
+	if tr := s.tool(2, "delegate_decide", map[string]any{"reason_kind": "small"}); !tr.IsError || !strings.Contains(tr.Content[0].Text, "缺少参数：reason") {
+		t.Fatalf("decide without a reason = %+v", tr)
+	}
+	// An argument no tool of these takes is refused.
+	if tr := s.tool(3, "delegate_decide", map[string]any{"reason_kind": "small", "reason": "x", "force": true}); !tr.IsError || !strings.Contains(tr.Content[0].Text, "不接受这些参数：force") {
+		t.Fatalf("decide with force = %+v", tr)
 	}
 }
 

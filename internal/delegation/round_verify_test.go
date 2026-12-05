@@ -53,6 +53,59 @@ func TestAFailingVerifyLeavesTheRoundCompleted(t *testing.T) {
 	}
 }
 
+// A verify failure that hit an environment signature (envfail.go, dl-ey3kkv):
+// the round's report, result and record all say it was the environment, and
+// the rework gate does not count it, however many pile up.
+func TestAnEnvironmentVerifyFailureDoesNotCountTowardTheGate(t *testing.T) {
+	r := newRig(t)
+	// The command prints an environment signature and then fails, the way a
+	// tool does when the machine gives out; both halves stay inside the rules
+	// a verify command is held to.
+	withVerify(t, r, `printf 'node:internal/fs/sync: ENOSPC: no space left on device, write\n' && test -f no-such-file`)
+	for i := 0; i < 3; i++ {
+		r.plan(RoleImplementer, script("work", "text 做完了"))
+		res := r.wait(r.submit(RoleImplementer, "work"))
+		assertStatus(t, res, StatusCompleted)
+		if res.Verify == nil || res.Verify.ExitCode != 1 || res.Verify.Environment == "" {
+			t.Fatalf("round %d Verify = %+v, want the environment failure recorded", i+1, res.Verify)
+		}
+		if !strings.Contains(res.Verify.Environment, "ENOSPC") {
+			t.Errorf("Environment = %q, want the hit line", res.Verify.Environment)
+		}
+		if run := r.run(res.Run); run.Verify == nil || run.Verify.Environment != res.Verify.Environment {
+			t.Errorf("run record Verify = %+v, want the same classification", run.Verify)
+		}
+	}
+	// The round-end report said what every report must say.
+	events, err := r.store.ReadEvents(r.id, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var said string
+	for _, ev := range events {
+		if strings.Contains(ev.Line, "环境失败") {
+			said = ev.Line
+			break
+		}
+	}
+	for _, want := range []string{"环境失败，不计入闸门，请先查环境", "ENOSPC"} {
+		if !strings.Contains(said, want) {
+			t.Fatalf("the round report never said %q: %q", want, said)
+		}
+	}
+	// The gate did not count any of them, and the delegation is not held.
+	if _, err := r.m.Submit(Request{DelegationID: r.id, Role: RoleImplementer, Message: asked(RoleImplementer, "again"), RequestID: "env-1"}); err != nil {
+		t.Fatalf("Submit after three environment failures = %v, want it taken", err)
+	}
+	snap, err := r.m.Snapshot(r.id)
+	if err != nil || snap.Gate == nil {
+		t.Fatalf("snapshot (%v): %+v", err, snap.Gate)
+	}
+	if snap.Gate.FailStreak != 0 || snap.Gate.Blocked || len(snap.Gate.Environments) != 2 {
+		t.Fatalf("gate = %+v, want no streak, the last two hits carried", snap.Gate)
+	}
+}
+
 // The verify command is held to the rules of a delegated terminal.
 func TestAVerifyCommandTheRulesRefuseDoesNotRun(t *testing.T) {
 	r := newRig(t)

@@ -322,6 +322,9 @@ type Bridge struct {
 	delegationEntry *delegation.Entry
 	// delegationStats uploads the numbers of ended rounds (ADR 0003).
 	delegationStats *delegation.StatsReporter
+	// delegationSpans uploads the commander spans and the gate events
+	// (ADR 0011).
+	delegationSpans *delegation.SpansReporter
 	// delegationAttention reports the delegations that wait for a person
 	// (ADR 0009).
 	delegationAttention *delegation.AttentionReporter

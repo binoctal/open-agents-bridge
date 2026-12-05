@@ -56,10 +56,13 @@ const (
 	// CmdWait follows the delegation's current round to its end or its next
 	// pause, and never stops it (ADR 0008).
 	CmdWait = "wait"
+	// CmdDecide records a self-decision (ADR 0011): the session sending it
+	// says it will do this piece of work itself.
+	CmdDecide = "decide"
 )
 
 // EntryCommands lists the commands in the order the help shows them.
-var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdWait, CmdStatus, CmdLog, CmdCancel, CmdOpen, CmdMerge, CmdArchive, CmdPrune}
+var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdWait, CmdStatus, CmdLog, CmdCancel, CmdDecide, CmdOpen, CmdMerge, CmdArchive, CmdPrune}
 
 // Codes of an error reply. UNSUPPORTED means the command and the bridge do
 // not speak the same protocol.
@@ -148,6 +151,13 @@ type EntryRequest struct {
 	// Tool and ToolInput are the hooked tool call of pretool (pretool.go).
 	Tool      string         `json:"tool,omitempty"`
 	ToolInput map[string]any `json:"toolInput,omitempty"`
+	// SessionID is the commander session the command runs in (the engine's
+	// SessionID of its environment), filled by the client: the gate and the
+	// spans report speak of the commander session (ADR 0011).
+	SessionID string `json:"sessionId,omitempty"`
+	// ReasonKind and Reason are the --reason-kind and --reason of decide.
+	ReasonKind string `json:"reasonKind,omitempty"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 // problem says why a request cannot be served, with the code of the error
@@ -236,6 +246,14 @@ func (r EntryRequest) problem() (code, message string) {
 	case CmdArchive:
 		if !ValidID(r.DelegationID) {
 			return badID()
+		}
+	case CmdDecide:
+		// The rest — a missing session, the reason, the reason-kind — is
+		// judged where the one source of the rules is, selfdecision.go.
+		for _, where := range []struct{ flag, value string }{{"--repo", r.Repo}, {"cwd", r.Cwd}} {
+			if where.value != "" && !filepath.IsAbs(where.value) {
+				return ErrCodeBadRequest, where.flag + " 必须是绝对路径：" + where.value
+			}
 		}
 	case CmdPrune:
 	case CmdPreTool:
@@ -708,6 +726,8 @@ func (e *Entry) dispatch(ctx context.Context, req EntryRequest, out replyWriter,
 		e.archive(ctx, req, out)
 	case CmdPrune:
 		e.prune(ctx, req, out)
+	case CmdDecide:
+		e.decide(req, out)
 	case CmdPreTool:
 		e.preTool(ctx, req, out)
 	}
@@ -722,6 +742,45 @@ func (e *Entry) preTool(ctx context.Context, req EntryRequest, out replyWriter) 
 		answer = gate.PreTool(ctx, req.DelegationID, req.Role, req.Tool, req.ToolInput)
 	}
 	_ = out.result(answer)
+}
+
+// DecideResult is the answer of `delegate decide`: the self-decision that
+// was recorded.
+type DecideResult struct {
+	Command string `json:"command"`
+	Status  string `json:"status"`
+	// ID is the record's own id, sd-xxxxxx.
+	ID string `json:"id,omitempty"`
+	// Repo and Kind echo what was recorded; Session is the session the
+	// decision holds for.
+	Repo    string `json:"repo,omitempty"`
+	Kind    string `json:"kind,omitempty"`
+	Session string `json:"session,omitempty"`
+	Next    string `json:"next"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// decide records a self-decision (ADR 0011): the session that sends it says
+// this piece of work it will do itself, and the gate lets its edits of that
+// repository through. The reason text never leaves this machine.
+func (e *Entry) decide(req EntryRequest, out replyWriter) {
+	repo := req.Repo
+	if repo == "" {
+		repo = req.Cwd
+	}
+	sd, err := RecordSelfDecision(e.opt.ConfigDir, req.SessionID, repo, req.ReasonKind, req.Reason)
+	if err != nil {
+		var refusal *ErrSelfDecisionProblem
+		if errors.As(err, &refusal) {
+			_ = out.errorReply(ErrCodeBadRequest, refusal.Reason)
+			return
+		}
+		_ = out.errorReply(ErrCodeInternal, "自决记录写不下来："+err.Error())
+		return
+	}
+	_ = out.result(DecideResult{Command: CmdDecide, Status: "ok",
+		ID: sd.ID, Repo: sd.Repo, Kind: sd.Kind, Session: sd.SessionID,
+		Next: "自决已登记：这个会话在 " + sd.Repo + " 里改代码不再拦。理由只留在这台机器上，上传只带 kind"})
 }
 
 // leaving is called when the command that asked for a round went away before

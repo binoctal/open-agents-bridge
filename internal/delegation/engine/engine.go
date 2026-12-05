@@ -107,6 +107,10 @@ type Engine interface {
 	// CommanderHost is the interface host a main session inherited from its
 	// environment ("" when it inherited none).
 	CommanderHost(env []string) string
+	// SessionID is the id of the engine's session a process belongs to (the
+	// variable the engine sets for the processes it starts, "" outside one):
+	// the session a delegation command or an MCP tool call runs in.
+	SessionID(env []string) string
 	// ExecutorHost is the interface host of an executor profile ("" when the
 	// profile names none).
 	ExecutorHost(p Profile) string

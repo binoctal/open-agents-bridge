@@ -136,7 +136,14 @@ type Settings struct {
 	ImplementerPermission string                `json:"implementerPermission"`
 	InstallCommand        string                `json:"installCommand"`
 	Templates             Templates             `json:"templates"`
+	// GateEnabled is the cloud's word on the delegate-or-self gate (ADR
+	// 0011); nil — the cloud said nothing — means on. The bridge caches it
+	// for the gate-check hook, which never waits on a network.
+	GateEnabled *bool `json:"gateEnabled,omitempty"`
 }
+
+// GateOn tells whether the settings leave the gate on (the default).
+func (s Settings) GateOn() bool { return s.GateEnabled == nil || *s.GateEnabled }
 
 // Role returns one role's row; ok is false when the row is missing.
 func (s Settings) Role(role string) (RoleConfig, bool) {
@@ -339,6 +346,14 @@ type Delegation struct {
 	Criteria []BriefCriterion `json:"criteria,omitempty"`
 	// BriefRefusals counts the messages the brief check refused.
 	BriefRefusals int `json:"briefRefusals,omitempty"`
+	// CommanderSessions are the commander sessions that commanded this
+	// delegation, deduplicated, oldest first (ADR 0011): the entry takes them
+	// from the request's session id at init/send/start/merge/archive. The
+	// spans report reads the commanders' transcripts by them, and the
+	// gate-check hook lets a session that made a delegation edit its
+	// repository. Records made before the field have none and read as they
+	// always did.
+	CommanderSessions []string `json:"commanderSessions,omitempty"`
 }
 
 // PinnedCard is the settings part of the config a delegation keeps from init.
@@ -588,6 +603,12 @@ type VerifyResult struct {
 	Output    string `json:"output"`
 	ElapsedMs int64  `json:"elapsedMs"`
 	Problem   string `json:"problem,omitempty"`
+	// Environment is set when the failure looks like the machine's, not the
+	// code's (envfail.go): the line of output that carries the sign, or the
+	// note of an exit code that says one. Such a round counts toward neither
+	// side of the rework gate. Records written before the field read as code
+	// failures, the way they always did.
+	Environment string `json:"environment,omitempty"`
 }
 
 var idPattern = regexp.MustCompile(`^dl-[a-z0-9]{6}$`)

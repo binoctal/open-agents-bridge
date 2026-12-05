@@ -61,15 +61,24 @@ func mustGit(t *testing.T, r *rig, dir string, args ...string) string {
 	return strings.TrimSpace(out)
 }
 
-// workspaces is how many delegation worktrees lie under the configuration
-// directory for the repository of the rig.
+// workspaces is how many delegation workspaces lie under the configuration
+// directory for the repository of the rig: the rig's own, made in the legacy
+// worktrees/<key>/delegate-* layout, plus one short wt/<key>/<id> directory
+// per delegation made since.
 func workspaces(t *testing.T, er *entryRig) int {
 	t.Helper()
-	entries, err := filepath.Glob(filepath.Join(er.cfgDir, "worktrees", er.tree.RepoKey, "delegate-*"))
-	if err != nil {
-		t.Fatal(err)
+	n := 0
+	for _, pattern := range []string{
+		filepath.Join(er.cfgDir, "wt", er.tree.RepoKey[:8], "*"),
+		filepath.Join(er.cfgDir, "worktrees", er.tree.RepoKey, "delegate-*"),
+	} {
+		entries, err := filepath.Glob(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n += len(entries)
 	}
-	return len(entries)
+	return n
 }
 
 // Task 7.1–7.3. Spec delegation-workspace scenario "一条命令建好委托工作区":
@@ -99,9 +108,10 @@ func TestEntryInitMakesAWorkspace(t *testing.T) {
 	}
 
 	// A linked worktree of the repository, under the configuration directory,
-	// at the commit the repository was at.
-	if filepath.Dir(res.Workspace) != filepath.Join(er.cfgDir, "worktrees", r.tree.RepoKey) {
-		t.Fatalf("the workspace is %s; want it under worktrees/%s", res.Workspace, r.tree.RepoKey)
+	// at the commit the repository was at, in the short directory named after
+	// the delegation id.
+	if want := filepath.Join(er.cfgDir, "wt", r.tree.RepoKey[:8], strings.TrimPrefix(res.DelegationID, "dl-")); res.Workspace != want {
+		t.Fatalf("the workspace is %s; want the short path %s", res.Workspace, want)
 	}
 	if !fileExists(filepath.Join(res.Workspace, "README.md")) {
 		t.Fatalf("%s is not a checkout of the repository", res.Workspace)

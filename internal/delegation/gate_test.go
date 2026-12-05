@@ -21,6 +21,85 @@ func verifyExit(code int) func(*Run) {
 	return func(r *Run) { r.Verify = &VerifyResult{Command: "go test ./...", ExitCode: code, Output: "ok\nFAIL x"} }
 }
 
+// A verify failure that looks like the environment's, not the code's, counts
+// toward neither side of the gate (envfail.go, dl-ey3kkv): it neither adds to
+// the streak nor clears what came before, and the gate carries what was hit.
+func TestGateSkipsEnvironmentFailures(t *testing.T) {
+	t0 := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	at := func(i int) time.Time { return t0.Add(time.Duration(i) * time.Minute) }
+	envRun := func(n int) Run {
+		return gateRun(n, RoleImplementer, StatusCompleted, at(n), func(r *Run) {
+			r.Verify = &VerifyResult{Command: "npm test", ExitCode: 1,
+				Output: "Error: ENOSPC: no space left on device, write"}
+			r.Verify.Environment = environmentFailureOf(r.Verify.ExitCode, r.Verify.Output)
+		})
+	}
+
+	// A signature-hit failure on its own: nothing counted, the hit carried.
+	g := gateOf(Delegation{}, []Run{envRun(1)}, 2)
+	if g.FailStreak != 0 || g.Blocked || len(g.Environments) != 1 || !strings.Contains(g.Environments[0], "ENOSPC") {
+		t.Fatalf("gate = %+v, want an empty streak with the hit", g)
+	}
+
+	// A normal failure still counts.
+	runs := []Run{gateRun(1, RoleImplementer, StatusCompleted, at(1), verifyExit(1))}
+	if g := gateOf(Delegation{}, runs, 2); g.FailStreak != 1 {
+		t.Fatalf("streak = %d, want 1", g.FailStreak)
+	}
+
+	// Alternating code and environment failures: only the code ones count, and
+	// the environment one does not clear them.
+	runs = append(runs, envRun(2), gateRun(3, RoleImplementer, StatusCompleted, at(3), verifyExit(1)))
+	g = gateOf(Delegation{}, runs, 2)
+	if g.FailStreak != 2 || g.Blocked || len(g.Environments) != 1 {
+		t.Fatalf("gate = %+v, want streak 2 with the environment hit skipped", g)
+	}
+
+	// Environment failures alone never hold the delegation, however many.
+	all := []Run{envRun(1), envRun(2), envRun(3), envRun(4)}
+	g = gateOf(Delegation{}, all, 2)
+	if g.FailStreak != 0 || g.Blocked || len(g.Environments) != maxGateFailures {
+		t.Fatalf("gate = %+v, want no streak, the last two hits kept", g)
+	}
+
+	// Records from before the field existed read as code failures, the way
+	// they always did.
+	legacy := gateRun(1, RoleImplementer, StatusCompleted, at(1), func(r *Run) {
+		r.Verify = &VerifyResult{Command: "npm test", ExitCode: 1, Output: "Error: ENOSPC: no space left on device, write"}
+	})
+	if g := gateOf(Delegation{}, []Run{legacy}, 2); g.FailStreak != 1 {
+		t.Fatalf("legacy record streak = %d, want 1", g.FailStreak)
+	}
+}
+
+// The signatures of an environment failure, and only those: a line of output
+// carrying one, or the exit code of a killed process.
+func TestEnvironmentFailureOf(t *testing.T) {
+	cases := []struct {
+		code   int
+		output string
+		want   string
+	}{
+		{1, "mkdir: cannot create directory 'x': File name too long", "File name too long"},
+		{1, "error: ENAMETOOLONG: name too long, open 'y'", "ENAMETOOLONG"},
+		{1, "FAIL test/ci > shard\nError: Worker process exited with code 1\nERR_RUNTIME_FAILURE", "ERR_RUNTIME_FAILURE"},
+		{2, "node:internal/fs/sync: ENOSPC: no space left on device", "ENOSPC"},
+		{1, "node:events: EMFILE: too many open files", "EMFILE"},
+		{3, "fork: retry: Cannot allocate memory", "Cannot allocate memory"},
+		{1, "assertion failed: expected 1 to be 2", ""},
+		{0, "ENOSPC: mentioned but passed", ""},
+	}
+	for _, c := range cases {
+		got := environmentFailureOf(c.code, c.output)
+		if (c.want == "") != (got == "") || (c.want != "" && !strings.Contains(got, c.want)) {
+			t.Errorf("environmentFailureOf(%d, %q) = %q, want it to carry %q", c.code, c.output, got, c.want)
+		}
+	}
+	if got := environmentFailureOf(137, ""); !strings.Contains(got, "137") {
+		t.Errorf("exit 137 alone = %q, want the killed-process note", got)
+	}
+}
+
 func verdict(v string, criteria ...Criterion) func(*Run) {
 	return func(r *Run) { r.Verdict = &v; r.Criteria = criteria }
 }
