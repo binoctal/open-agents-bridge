@@ -1107,6 +1107,7 @@ func (a *ACPAdapter) processSessionUpdate(update map[string]interface{}) {
 				Status: status,
 				Error:  toolCallError(update),
 				Kind:   toolCallKind(update),
+				Diffs:  toolCallDiffs(update),
 			},
 			Meta: map[string]interface{}{
 				"protocol": "acp",
@@ -1135,6 +1136,7 @@ func (a *ACPAdapter) processSessionUpdate(update map[string]interface{}) {
 				Status: status,
 				Result: toolCallRawOutput(update),
 				Error:  errText,
+				Diffs:  toolCallDiffs(update),
 			},
 			Meta: map[string]interface{}{
 				"protocol": "acp",
@@ -1162,11 +1164,9 @@ func (a *ACPAdapter) processSessionUpdate(update map[string]interface{}) {
 		})
 
 	case "plan":
-		entries, _ := update["entries"].([]interface{})
-		entriesJSON, _ := json.Marshal(entries)
 		a.emitMessage(Message{
 			Type:    MessageTypePlan,
-			Content: string(entriesJSON),
+			Content: planEntries(update["entries"]),
 			Meta: map[string]interface{}{
 				"protocol": "acp",
 			},
@@ -1347,6 +1347,7 @@ func (a *ACPAdapter) handlePermissionRequest(msg map[string]interface{}) {
 			Engine:        engine,
 			OptionDetails: optionDetails,
 			Locations:     locations,
+			Diffs:         toolCallDiffs(toolCall),
 		},
 		Meta: map[string]interface{}{
 			"protocol": "acp",

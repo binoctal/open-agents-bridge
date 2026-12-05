@@ -49,6 +49,8 @@ type statusTracker struct {
 	reported    protocol.AgentStatus // last value sent to the web
 	hasReported bool
 	lastReport  time.Time // when the current reported value was sent
+	// turnStart is when the current turn left idle; zero while idle.
+	turnStart time.Time
 }
 
 // observe maps one protocol message to a status transition. It returns the
@@ -105,10 +107,24 @@ func (t *statusTracker) transition(next protocol.AgentStatus, force bool) (proto
 			return t.reported, false
 		}
 	}
+	if next == protocol.StatusIdle {
+		t.turnStart = time.Time{}
+	} else if t.turnStart.IsZero() || force {
+		// A forced transition is a new prompt: its turn starts now even if
+		// the last one never reported idle.
+		t.turnStart = now
+	}
 	t.reported = next
 	t.hasReported = true
 	t.lastReport = now
 	return next, true
+}
+
+// turnStarted reports when the current turn began; zero while idle.
+func (t *statusTracker) turnStarted() time.Time {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.turnStart
 }
 
 // statusFromMessage maps a protocol message to the status it implies. Only
@@ -245,6 +261,14 @@ func credentialHealthDetail(h session.CredentialHealth) (string, bool) {
 // the status for auth_required renderings.
 func (b *Bridge) sendStatus(sessionID, protocolName string, status protocol.AgentStatus, detail, code string) {
 	payload := statusPayload(b.config.MachineID, sessionID, protocolName, status, detail, code)
+	if status != protocol.StatusIdle {
+		if start := b.statusTrackerFor(sessionID).turnStarted(); !start.IsZero() {
+			// The web counts the turn's elapsed time from here, so a page
+			// opened mid-turn shows the right figure.
+			payload["turnStartedAt"] = start.UnixMilli()
+			b.watchTurnProgress(sessionID, start)
+		}
+	}
 	b.sendMessage(Message{
 		Type:      "agent:status",
 		Payload:   payload,

@@ -67,6 +67,9 @@ type PermissionRequest struct {
 	OptionDetails []PermissionOption `json:"option_details,omitempty"`
 	// Locations are the paths the engine attributes to the call.
 	Locations []string `json:"locations,omitempty"`
+	// Diffs are the file changes the call would make, so an approval can
+	// show them.
+	Diffs []ToolDiff `json:"diffs,omitempty"`
 }
 
 // AllowOnceOption returns the id of the single-use approval the engine
@@ -116,6 +119,8 @@ type ToolCall struct {
 	Error string `json:"error,omitempty"`
 	// Kind is the engine's classification of the call (see PermissionRequest).
 	Kind string `json:"kind,omitempty"`
+	// Diffs are the file changes the engine attached to the call.
+	Diffs []ToolDiff `json:"diffs,omitempty"`
 }
 
 // UsageStats represents token usage statistics
@@ -128,6 +133,10 @@ type UsageStats struct {
 	// ContextUsed is the occupied part of the context window (ACP
 	// usage_update.used); it is not a token count of work done.
 	ContextUsed int `json:"contextUsed,omitempty"`
+	// ContextWindow is the context window's size as the engine reported it
+	// (ACP usage_update.size); zero when it never said. Unlike ContextSize
+	// it has no fallback, so the web never guesses a window.
+	ContextWindow int `json:"contextWindow,omitempty"`
 	// CostUSD is the agent's session-cumulative cost, when it reports one.
 	CostUSD *float64 `json:"costUsd,omitempty"`
 	// Source is "reported" or "estimated" (see UsageSource*); empty for

@@ -223,6 +223,11 @@ type Bridge struct {
 	promptBusy func(sessionID string) bool
 	queueEmit  func(sessionID string, items []queueItem, sent *promptJob)
 	promptPoll time.Duration
+	// Turn progress (turn_progress.go); the func fields are test hooks.
+	turnWatch        turnWatch
+	turnProgressPoll time.Duration
+	turnTokens       func(string) (int64, bool)
+	progressEmit     func(string, time.Time, int64)
 
 	// ADR 0008 §5: ordinary sessions' "continue after the quota resets".
 	quotaResume *quotaResumer
@@ -1315,6 +1320,9 @@ func (b *Bridge) forwardSessionOutput(sessionID string, msg protocol.Message) {
 			},
 			Timestamp: time.Now().UnixMilli(),
 		}
+		if len(permReq.Diffs) > 0 {
+			reqMsg.Payload.(map[string]interface{})["diffs"] = permReq.Diffs
+		}
 		if b.permPending == nil {
 			b.permPending = make(map[string]Message)
 		}
@@ -1412,6 +1420,8 @@ func (b *Bridge) forwardSessionOutput(sessionID string, msg protocol.Message) {
 					"cacheCreation": usage.CacheCreation,
 					"cacheRead":     usage.CacheRead,
 					"contextSize":   usage.ContextSize,
+					"contextUsed":   usage.ContextUsed,
+					"contextWindow": usage.ContextWindow,
 				},
 				"protocol": protocolName,
 			},
@@ -1424,7 +1434,7 @@ func (b *Bridge) forwardSessionOutput(sessionID string, msg protocol.Message) {
 			Payload: map[string]interface{}{
 				"sessionId": sessionID,
 				"machineId": b.config.MachineID,
-				"plan":      msg.Content,
+				"entries":   msg.Content,
 				"protocol":  protocolName,
 			},
 			Timestamp: time.Now().UnixMilli(),
@@ -3394,10 +3404,11 @@ func batchTotalSize(batch *contentBatch) int {
 // Message types that should NOT be buffered for offline replay.
 // These are transient state that becomes stale when the connection is restored.
 var noBufferTypes = map[string]bool{
-	"permission:request": true, // Session may be dead, approval has nowhere to go
-	"agent:status":       true, // Stale status (thinking/streaming) misleads UI
-	"session:stopped":    true, // notifyStaleSessionsStopped handles this after flush
-	"tool:call":          true, // Stale tool call updates are meaningless
+	"permission:request":    true, // Session may be dead, approval has nowhere to go
+	"agent:status":          true, // Stale status (thinking/streaming) misleads UI
+	"session:stopped":       true, // notifyStaleSessionsStopped handles this after flush
+	"tool:call":             true, // Stale tool call updates are meaningless
+	"session:turn_progress": true, // A live count; the next one supersedes it
 }
 
 // bufferOffline stores a message for later delivery when the WebSocket is disconnected.

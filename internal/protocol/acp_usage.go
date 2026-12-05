@@ -63,7 +63,7 @@ func (a *ACPAdapter) usageSnapshot() UsageStats {
 	r := a.reported
 	a.reportedMu.Unlock()
 
-	s := UsageStats{ContextUsed: r.contextUsed, ContextSize: r.contextSize}
+	s := UsageStats{ContextUsed: r.contextUsed, ContextSize: r.contextSize, ContextWindow: r.contextSize}
 	if r.hasCost {
 		cost := r.costUSD
 		s.CostUSD = &cost
@@ -84,4 +84,10 @@ func (a *ACPAdapter) usageSnapshot() UsageStats {
 		s.ContextSize = s.InputTokens + s.OutputTokens
 	}
 	return s
+}
+
+// EstimatedOutputTokens is the session's running output estimate (text
+// length / 4 of content and thought chunks), readable mid-turn.
+func (a *ACPAdapter) EstimatedOutputTokens() int64 {
+	return a.outputTokens.Load()
 }
