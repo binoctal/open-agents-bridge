@@ -17,7 +17,10 @@ func glmQuota(reset time.Time) string {
 
 // soon is a reset time a second or less away, as the report names it: to
 // the second.
-func soon() time.Time { return time.Now().Add(time.Second) }
+// soon is a reset time a little ahead. The engine message carries it to the
+// second, so one second ahead could already be past once cut (a start at
+// .9s plus the probe): two seconds keeps it ahead.
+func soon() time.Time { return time.Now().Add(2 * time.Second) }
 
 // shortQuota makes the waits of a pause those of a test.
 func shortQuota(r *rig) {
