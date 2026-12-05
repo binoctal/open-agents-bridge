@@ -66,7 +66,9 @@ func (delegationPolicy) Decide(req protocol.PermissionRequest, scope policy.Scop
 func (delegationPolicy) Env(hooksDir string) []string { return policy.HookEnv(hooksDir) }
 
 // Install writes the hooks of the policy into a hooks directory.
-func (delegationPolicy) Install(hooksDir string) error { return policy.InstallHooks(hooksDir) }
+func (delegationPolicy) Install(hooksDir string, gitDirs []string) error {
+	return policy.InstallHooks(hooksDir, gitDirs...)
+}
 
 // wireDelegation builds the delegation manager and the local entry. Nothing
 // starts here and nothing is written to disk: the manager sweeps its records
@@ -112,6 +114,8 @@ func (b *Bridge) wireDelegation() {
 		Decide:     delegationPolicy{},
 		Hooks:      delegationPolicy{},
 		ToolHook:   toolHookCommand(configDir, b.config.MachineID),
+
+		MaxConcurrentRounds: b.config.MaxConcurrentRounds(),
 	})
 	if err != nil {
 		b.logError("[%s] Delegation is off for this bridge run: %v", modDelegation, err)

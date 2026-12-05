@@ -942,6 +942,12 @@ func judgeGit(rc *ruleContext, args []string) string {
 		if shown := splitOperands(args[i+1:], nil); len(shown) > 0 && shown[0] != "show" {
 			return reasonNotListed
 		}
+	case "stash":
+		// `git stash list` and `git stash show` only read; a bare `git stash`
+		// and every other form move the work away.
+		if shown := splitOperands(args[i+1:], nil); len(shown) == 0 || (shown[0] != "list" && shown[0] != "show") {
+			return reasonGitState
+		}
 	case "branch":
 		// Listing branches changes nothing; the engine runs it without asking
 		// and the tool hook sees it. A name or any other option creates,

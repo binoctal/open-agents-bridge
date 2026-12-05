@@ -111,6 +111,10 @@ func (r *runner) sleepUntil(resumeAt time.Time, reason string) {
 		// The bridge's stop is looked at first: a stopping bridge also asks
 		// every running round to cancel.
 		if r.bridgeStopping() {
+			if !r.stopNoted {
+				r.stopNoted = true
+				r.stream.Note("bridge 正在停止，这一轮保持额度暂停；bridge 重启后到 " + clockOf(resumeAt) + " 自动续跑")
+			}
 			r.raise(StatusQuotaPaused, reason)
 		}
 		select {
@@ -209,6 +213,8 @@ func (j *job) pause(res Result, resumeAt time.Time) {
 	j.next = make(chan struct{})
 	j.mu.Unlock()
 	close(next)
+	// A paused round gives its place under the machine cap away.
+	j.m.signal()
 }
 
 // resume shows the round as running again.

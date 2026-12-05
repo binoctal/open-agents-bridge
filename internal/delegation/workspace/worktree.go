@@ -225,6 +225,12 @@ func samePath(p string) string {
 	return filepath.Clean(p)
 }
 
+// GitCommonDir is the absolute git directory a worktree shares with its
+// repository and every other worktree of it.
+func GitCommonDir(worktree string) (string, error) {
+	return gitOutput(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")
+}
+
 // repoKey identifies a repository the way mission worktrees do — sha256 of
 // the absolute git common dir, first 12 hex chars — so both kinds of
 // worktree are placed under the same worktrees/<key> directory.

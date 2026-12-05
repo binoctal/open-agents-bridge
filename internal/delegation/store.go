@@ -482,7 +482,7 @@ func (s *Store) SweepInterrupted(now time.Time) ([]Run, error) {
 				continue
 			}
 			run.Status = StatusInterrupted
-			run.Reason = "bridge 停止了，这一轮没有跑完；bridge 不会自动重跑"
+			run.Reason = reasonInterrupted
 			run.EndedAt = &now
 			run.Finished = true
 			if run.StartedAt != nil {

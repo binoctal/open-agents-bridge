@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/binoctal/open-agents-bridge/internal/delegation/policy"
+	"github.com/binoctal/open-agents-bridge/internal/delegation/workspace"
 )
 
 // The permission boundary of a delegated session with the product's own policy
@@ -590,6 +591,22 @@ func TestPolicyBoundaryGitHooksDefendTheDelegatedWorkspace(t *testing.T) {
 		t.Errorf("hooks installed in %q, want %q alone", r.hooks.installed(), hooks)
 	}
 	pbHookScripts(t, hooks)
+	// The hooks guard the repository of the workspace, named by its git
+	// common directory.
+	d, err := r.store.Load(r.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	common, err := workspace.GitCommonDir(d.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if real, err := filepath.EvalSymlinks(common); err == nil {
+		common = real
+	}
+	if list, err := os.ReadFile(filepath.Join(hooks, "repos")); err != nil || strings.TrimSpace(string(list)) != filepath.Clean(common) {
+		t.Errorf("the hooks guard %q (%v), want the git common directory of the workspace %q", list, err, common)
+	}
 	if ev := pbRan(t, r, RoleImplementer, "echo $GIT_CONFIG_COUNT:$GIT_CONFIG_KEY_0:$GIT_CONFIG_VALUE_0"); rpExit(t, ev) != 0 ||
 		strings.TrimSpace(ev.Output) != "1:core.hooksPath:"+hooks {
 		t.Errorf("the terminal read %q, want the hook directory of the round:\n%s", ev.Output, ev.Output)
@@ -815,8 +832,8 @@ func pbHookScripts(t *testing.T, dir string) {
 			t.Errorf("hook %s has mode %v; want 0700", path, fi.Mode().Perm())
 		}
 	}
-	if !sameList(pbNames(entries), "pre-commit", "pre-push", "reference-transaction") {
-		t.Errorf("the hooks directory holds %q, want the three scripts of the policy", pbNames(entries))
+	if !sameList(pbNames(entries), "pre-commit", "pre-push", "reference-transaction", "repos") {
+		t.Errorf("the hooks directory holds %q, want the three scripts of the policy and the list of the repositories they guard", pbNames(entries))
 	}
 }
 

@@ -871,13 +871,13 @@ func (h *fakeHooks) Env(hooksDir string) []string {
 	}
 }
 
-func (h *fakeHooks) Install(hooksDir string) error {
+func (h *fakeHooks) Install(hooksDir string, gitDirs []string) error {
 	h.mu.Lock()
 	h.dirs = append(h.dirs, hooksDir)
 	real := h.real
 	h.mu.Unlock()
 	if real {
-		return policy.InstallHooks(hooksDir)
+		return policy.InstallHooks(hooksDir, gitDirs...)
 	}
 	if err := os.MkdirAll(hooksDir, 0o700); err != nil {
 		return err

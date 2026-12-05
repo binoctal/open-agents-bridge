@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // The git hook defence of a delegated session (design D11). The bridge pins
@@ -43,6 +44,24 @@ func HookEnv(hooksDir string) []string {
 	}
 }
 
+// reposFile names the file in the hooks directory that lists the git common
+// directories the hooks guard, one absolute path per line.
+const reposFile = "repos"
+
+// repoGuard lets the hooks pass in a repository the delegation does not own:
+// the hook environment reaches every git a terminal or a verify command runs,
+// and a test suite that commits in a repository of its own under the
+// temporary directory must not be refused. Without the list every repository
+// is guarded, as before the list existed.
+const repoGuard = `dir=$(dirname "$0")
+if [ -f "$dir/` + reposFile + `" ]; then
+	common=$(cd "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P) || common=""
+	if [ -n "$common" ] && ! grep -qxF "$common" "$dir/` + reposFile + `"; then
+		cat >/dev/null 2>&1
+		exit 0
+	fi
+fi`
+
 // hook is one script InstallHooks writes.
 type hook struct {
 	name   string
@@ -55,6 +74,7 @@ var hookScripts = []hook{
 		name: "pre-commit",
 		script: `#!/bin/sh
 # Installed by open-agents bridge for a delegated session.
+` + repoGuard + `
 echo "open-agents: commits are made by the main session, not by a delegated session" >&2
 exit 1
 `,
@@ -63,6 +83,7 @@ exit 1
 		name: "pre-push",
 		script: `#!/bin/sh
 # Installed by open-agents bridge for a delegated session.
+` + repoGuard + `
 echo "open-agents: pushes are made by the main session, not by a delegated session" >&2
 exit 1
 `,
@@ -71,6 +92,7 @@ exit 1
 		name: "reference-transaction",
 		script: `#!/bin/sh
 # Installed by open-agents bridge for a delegated session.
+` + repoGuard + `
 # git writes one "<old-value> <new-value> <ref-name>" line per updated ref.
 # The hook runs for the "prepared" step of every ref transaction and again
 # for its "committed" or "aborted" step; a non-zero exit aborts the whole
@@ -89,13 +111,16 @@ exit 0
 }
 
 // InstallHooks writes the hook scripts into hooksDir (created 0700, scripts 0700).
+// gitDirs are the git common directories of the delegation's repositories:
+// given, the hooks refuse only there and let every other repository be;
+// none, they refuse everywhere.
 //
 // Each script is written to a temporary file in hooksDir first and renamed
 // over its final name, so git never sees a half-written hook: an empty or
 // truncated pre-commit would exit 0 and let the commit through. An existing
 // hooks directory is narrowed to 0700 as well; a directory others can write
 // to lets them plant hooks. Installing twice is harmless.
-func InstallHooks(hooksDir string) error {
+func InstallHooks(hooksDir string, gitDirs ...string) error {
 	if hooksDir == "" {
 		return errors.New("没有给 git 钩子目录")
 	}
@@ -104,6 +129,20 @@ func InstallHooks(hooksDir string) error {
 	}
 	if err := os.Chmod(hooksDir, 0o700); err != nil {
 		return fmt.Errorf("git 钩子目录「%s」的权限收不窄：%w", hooksDir, err)
+	}
+	// The list goes in before the hooks: a hook that reads half a list
+	// would let a guarded repository through.
+	if len(gitDirs) > 0 {
+		lines := make([]string, 0, len(gitDirs))
+		for _, d := range gitDirs {
+			if real, err := filepath.EvalSymlinks(d); err == nil {
+				d = real
+			}
+			lines = append(lines, filepath.Clean(d))
+		}
+		if err := writeHook(filepath.Join(hooksDir, reposFile), strings.Join(lines, "\n")+"\n"); err != nil {
+			return err
+		}
 	}
 	for _, h := range hookScripts {
 		if err := writeHook(filepath.Join(hooksDir, h.name), h.script); err != nil {

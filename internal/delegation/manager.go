@@ -42,8 +42,8 @@ const (
 const (
 	reasonCallerLeft   = "调用方断开了，这一轮被取消"
 	reasonNeverStarted = "调用方断开了，这一轮没有启动"
-	reasonInterrupted  = "bridge 停止了，这一轮没有跑完；bridge 不会自动重跑"
-	reasonNeverRan     = "bridge 停止了，这一轮没有启动；bridge 不会自动重跑"
+	reasonInterrupted  = "bridge 停止了，这一轮没有跑完；已经改动的文件留在工作区，bridge 不会自动重跑。先把进度告诉用户，等用户重启 bridge 后重发这一轮（默认续同一会话）"
+	reasonNeverRan     = "bridge 停止了，这一轮没有启动；bridge 不会自动重跑，等用户重启 bridge 后原样重发"
 	// reasonLooping heads the reason of a round phase two of loop detection
 	// ended; the skill resends it with --fresh and the signal in hand.
 	reasonLooping = "绕圈被停下（looping）"
@@ -55,7 +55,7 @@ const unknownModel = "（未知）"
 // Errors of Submit. None of them starts a round.
 var (
 	// ErrQueueFull: eight rounds are already waiting.
-	ErrQueueFull = errors.New("这个项目排队的轮次已经到 8 个，这一条没有排进去；等前面的轮次结束再发")
+	ErrQueueFull = errors.New("这个委托排队的轮次已经到 8 个，这一条没有排进去；等前面的轮次结束再发")
 	// ErrStopped: the bridge is stopping.
 	ErrStopped = errors.New("bridge 正在停止，这一轮没有启动")
 	// ErrNoRequestID: every request carries the caller's requestId.
@@ -102,8 +102,9 @@ type Decider interface {
 type HookDefence interface {
 	// Env are the variables that point git at hooksDir.
 	Env(hooksDir string) []string
-	// Install writes the hooks into hooksDir.
-	Install(hooksDir string) error
+	// Install writes the hooks into hooksDir. gitDirs are the git common
+	// directories the hooks guard; none guards every repository.
+	Install(hooksDir string, gitDirs []string) error
 }
 
 // Options wires a Manager. Everything in it is required.
@@ -134,6 +135,9 @@ type Options struct {
 	// signal reaches twice its threshold is ended as failed. Off, signals
 	// are only recorded.
 	LoopCancel bool
+	// MaxConcurrentRounds caps the rounds under way on the machine; zero
+	// means DefaultMaxConcurrentRounds (ADR 0012).
+	MaxConcurrentRounds int
 }
 
 // Request is one round asked for. A `start` is an implementer's `send`.
@@ -248,6 +252,8 @@ type CurrentRound struct {
 	LimitMs   int64   `json:"limitMs"`
 	// ResumeAt is set while the round waits for the usage budget.
 	ResumeAt *time.Time `json:"resumeAt,omitempty"`
+	// Note says what the round waits for, when it waits for another one.
+	Note string `json:"note,omitempty"`
 }
 
 // RoundRow is one round of the history a snapshot carries.
@@ -284,11 +290,13 @@ type Snapshot struct {
 	// Gate is the rework gate: failed checks in a row, and whether
 	// implementer rounds are held until a person unlocks on the web.
 	Gate *Gate `json:"gate,omitempty"`
+	// Queued says why a queued round of the delegation has not started.
+	Queued string `json:"queued,omitempty"`
 }
 
-// Manager runs the delegated rounds of one bridge. Rounds of one project run
-// one at a time, in the order they came; rounds of different projects run side
-// by side (ADR 0005). Each runs on a session of its own, with its record on this
+// Manager runs the delegated rounds of one bridge. Rounds of one delegation
+// run one at a time, in the order they came; rounds of different delegations
+// run side by side, up to the machine cap (ADR 0012). Each runs on a session of its own, with its record on this
 // machine and its result handed to whoever asked. Every session it starts is
 // local-only; nothing a delegated session says leaves this machine.
 type Manager struct {
@@ -305,6 +313,8 @@ type Manager struct {
 	running map[*job]bool
 	// retained holds the implementer session each lane may continue.
 	retained map[string]*retainedSession
+	// verifying holds the verify slot of each project (verifyKey).
+	verifying map[string]chan struct{}
 	// probes holds the role configurations that passed the first-use check.
 	probes map[string]bool
 	// index maps "<delegation id>/<requestId>" to the round it produced.
@@ -327,6 +337,9 @@ type retainedSession struct {
 	// key is the role configuration the session runs under.
 	key   string
 	usage Usage
+	// at is when the session was kept; the oldest goes first when the
+	// machine keeps too many.
+	at time.Time
 }
 
 // NewManager wires a Manager. It does not start anything.
@@ -693,6 +706,7 @@ func (m *Manager) Snapshot(delegationID string) (Snapshot, error) {
 	if j != nil {
 		view = j.view()
 	}
+	queued := m.queueNote(delegationID)
 	m.mu.Unlock()
 
 	snap := Snapshot{
@@ -704,6 +718,7 @@ func (m *Manager) Snapshot(delegationID string) (Snapshot, error) {
 		FilesChanged:   []string{},
 		CommandsDenied: []DeniedCommand{},
 		Rounds:         make([]RoundRow, 0, len(runs)),
+		Queued:         queued,
 	}
 	gate := gateOf(d, runs, m.reworkLimit())
 	snap.Gate = &gate
@@ -723,7 +738,7 @@ func (m *Manager) Snapshot(delegationID string) (Snapshot, error) {
 		snap.Current = &CurrentRound{
 			Run: j.number, Role: j.req.Role, Status: view.status, Source: j.req.Source,
 			ElapsedMs: time.Since(view.started).Milliseconds(), LimitMs: view.limitMs,
-			ResumeAt: view.resumeAt,
+			ResumeAt: view.resumeAt, Note: view.note,
 		}
 		snap.RecentEvents = orEmptyList(view.recent)
 		snap.CommandsDenied = orEmptyDenied(view.denied)
@@ -787,7 +802,8 @@ func processEnded(msg protocol.Message) bool {
 }
 
 // work hands the queued rounds out: each lane runs its rounds one at a time,
-// in the order they came, and different lanes run side by side.
+// in the order they came, and different lanes run side by side as long as
+// the machine cap leaves room.
 func (m *Manager) work() {
 	defer m.wg.Done()
 	for {
@@ -812,8 +828,11 @@ func (m *Manager) work() {
 // next takes the first queued round whose locks are all free out of the
 // queue. A round never passes an earlier one that wants one of its locks, so
 // a project's rounds and the rounds touching a shared sibling repository keep
-// their order. Called with m.mu held.
+// their order. A full machine hands out nothing. Called with m.mu held.
 func (m *Manager) next() *job {
+	if m.active() >= m.maxConcurrent() {
+		return nil
+	}
 	busy := map[string]bool{}
 	for j := range m.running {
 		for _, k := range j.lockKeys() {
@@ -910,16 +929,12 @@ func (m *Manager) waiting(lane string) int {
 	return n
 }
 
-// laneOf names the lane a delegation's rounds run in: its project, so that two
-// delegations of one project never change it at the same time, or — on a
-// record made before projects — its source repository, then the delegation.
+// laneOf names the lane a delegation's rounds run in: the delegation itself.
+// Each delegation has a workspace and branch of its own, so two delegations
+// of one project do not get in each other's way (ADR 0012); what they do
+// share is held apart elsewhere — sibling repositories by their locks, the
+// budget by the identity wait, verify commands by the project's slot.
 func laneOf(d Delegation) string {
-	switch {
-	case d.Project != "":
-		return "project:" + d.Project
-	case d.SourceRepo != "":
-		return "repo:" + d.SourceRepo
-	}
 	return "delegation:" + d.ID
 }
 
@@ -1059,14 +1074,32 @@ func (m *Manager) claim(lane, delegationID, key string, reuse bool) (sid, staleI
 }
 
 // retain keeps an implementer session for the lane's round after this one. It
-// is the only retained session of the lane.
+// is the only retained session of the lane. The machine keeps at most as many
+// as it runs rounds at once (ADR 0012): past that, the session kept longest
+// ago is closed, and its delegation opens a new one next time.
 func (m *Manager) retain(lane, delegationID, sessionID, key string, usage Usage) {
 	m.mu.Lock()
-	earlier := m.retained[lane]
-	m.retained[lane] = &retainedSession{delegationID: delegationID, sessionID: sessionID, key: key, usage: usage}
+	var closing []string
+	if earlier := m.retained[lane]; earlier != nil && earlier.sessionID != sessionID {
+		closing = append(closing, earlier.sessionID)
+	}
+	m.retained[lane] = &retainedSession{delegationID: delegationID, sessionID: sessionID, key: key, usage: usage, at: time.Now()}
+	for len(m.retained) > m.maxConcurrent() {
+		oldest := ""
+		for l, kept := range m.retained {
+			if l != lane && (oldest == "" || kept.at.Before(m.retained[oldest].at)) {
+				oldest = l
+			}
+		}
+		if oldest == "" {
+			break
+		}
+		closing = append(closing, m.retained[oldest].sessionID)
+		delete(m.retained, oldest)
+	}
 	m.mu.Unlock()
-	if earlier != nil && earlier.sessionID != sessionID {
-		m.closeSession(earlier.sessionID)
+	for _, id := range closing {
+		m.closeSession(id)
 	}
 }
 
@@ -1299,6 +1332,11 @@ type job struct {
 	pausedRes Result
 	next      chan struct{}
 	kept      bool
+	// identity is who the round spends the budget of (identityOf), known
+	// once its config is read; peerWait is true while it waits for the
+	// pause of another round on that identity (ADR 0012).
+	identity string
+	peerWait bool
 }
 
 type inboxItem struct {
@@ -1316,6 +1354,7 @@ type liveView struct {
 	lastText string
 	denied   []DeniedCommand
 	resumeAt *time.Time
+	note     string
 }
 
 func newJob(m *Manager, req Request, number int) *job {

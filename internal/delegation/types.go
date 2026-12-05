@@ -81,7 +81,7 @@ const (
 	MaxModelLength    = 120
 	MaxInstallCommand = 500
 	MaxTemplateLength = 20000
-	// QueueLimit is how many rounds of one lane (project) may wait for its running round.
+	// QueueLimit is how many rounds of one lane (delegation) may wait for its running round.
 	QueueLimit = 8
 )
 

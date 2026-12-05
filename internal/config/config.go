@@ -73,6 +73,25 @@ type Config struct {
 	// false keeps the zero-side-effects contract; read it ONLY through
 	// PreviewBuildEffective, never the raw pointer.
 	PreviewBuildEnabled *bool `json:"previewBuildEnabled,omitempty"`
+
+	// Delegation holds this machine's own settings for delegated rounds.
+	Delegation *DelegationConfig `json:"delegation,omitempty"`
+}
+
+// DelegationConfig is the machine-side part of delegation: what only this
+// machine knows, such as how much it can run at once.
+type DelegationConfig struct {
+	// MaxConcurrentRounds caps the delegated rounds running side by side;
+	// zero or absent means the default of 4 (ADR 0012).
+	MaxConcurrentRounds int `json:"maxConcurrentRounds,omitempty"`
+}
+
+// MaxConcurrentRounds is the configured cap on delegated rounds, 0 when unset.
+func (c *Config) MaxConcurrentRounds() int {
+	if c == nil || c.Delegation == nil || c.Delegation.MaxConcurrentRounds < 0 {
+		return 0
+	}
+	return c.Delegation.MaxConcurrentRounds
 }
 
 // PreviewBuildEffective resolves the three-state preview toggle: unset = ON

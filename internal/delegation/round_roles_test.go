@@ -209,10 +209,11 @@ func TestRoundImplementerOpensANewSessionWhenTheOldOneIsGone(t *testing.T) {
 	}
 }
 
-// Spec: one implementer's session is kept on the machine. A round of another
-// delegation takes its place, and the delegation that lost it opens a new one.
+// Spec: a machine keeps as many implementer sessions as it runs rounds at
+// once (ADR 0012). With room for one, a round of another delegation takes its
+// place, and the delegation that lost it opens a new one.
 func TestRoundOfAnotherDelegationClosesTheRetainedSession(t *testing.T) {
-	r := newRig(t)
+	r := newRig(t, func(_ *rig, o *Options) { o.MaxConcurrentRounds = 1 })
 	r.plan(RoleImplementer, plans(
 		script("one", "edit here/one.txt x", "text 一"),
 		script("two", "edit here/two.txt x", "text 二")))
@@ -262,13 +263,12 @@ func TestRoundOfAnotherDelegationClosesTheRetainedSession(t *testing.T) {
 	if got := r.count(RoleImplementer); got != 4 {
 		t.Fatalf("the implementer started %d processes, want 4", got)
 	}
-	// The session of round 1 closed before the session of the other
-	// delegation started, and that one closed before the third round's did.
+	// The session of round 1 and that of the other delegation were each
+	// closed once another delegation kept its own.
 	procs := r.processes(RoleImplementer, turns[1].process, turns[2].process, turns[3].process)
-	for _, pair := range [][2]int{{0, 1}, {1, 2}} {
-		closed, started := find(procs[pair[0]].events, "close"), find(procs[pair[1]].events, "start")
-		if closed == nil || started == nil || closed.At > started.At {
-			t.Errorf("process %d was closed at %v; process %d started at %v", procs[pair[0]].n, closed, procs[pair[1]].n, started)
+	for _, p := range procs[:2] {
+		if find(p.events, "close") == nil {
+			t.Errorf("process %d was never closed", p.n)
 		}
 	}
 	if got := localSessions(r); len(got) != 1 {
@@ -543,4 +543,32 @@ func same(a, b *string) bool {
 		return a == b
 	}
 	return *a == *b
+}
+
+// Spec (ADR 0012): with room for more than one, each delegation keeps its own
+// implementer session, so a round of another delegation in between does not
+// cost the first one its session.
+func TestRoundOfAnotherDelegationKeepsTheRetainedSession(t *testing.T) {
+	r := newRig(t)
+	r.plan(RoleImplementer, plans(
+		script("one", "edit here/one.txt x", "text 一"),
+		script("two", "edit here/two.txt x", "text 二")))
+	one := r.wait(r.submit(RoleImplementer, "one"))
+	other := r.delegation("other")
+	two := r.wait(r.submit(RoleImplementer, "two", to(other)))
+	three := r.wait(r.submit(RoleImplementer, "one"))
+	for _, res := range []Result{one, two, three} {
+		assertStatus(t, res, StatusCompleted)
+	}
+	if one.Session != "fresh" || two.Session != "fresh" || three.Session != "continued" {
+		t.Errorf("sessions = %q, %q, %q; want fresh, fresh, continued", one.Session, two.Session, three.Session)
+	}
+	// Round 1's, the check's and the other delegation's: the third round
+	// started none.
+	if got := r.count(RoleImplementer); got != 3 {
+		t.Fatalf("the implementer started %d processes, want 3", got)
+	}
+	if got := localSessions(r); len(got) != 2 {
+		t.Errorf("sessions open: %q, want one kept per delegation", got)
+	}
 }

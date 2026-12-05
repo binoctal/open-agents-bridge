@@ -197,8 +197,9 @@ func TestRoundsRunOneAtATimeInOrder(t *testing.T) {
 	}
 }
 
-// Eight rounds may wait behind the one that runs; a ninth has no place,
-// whoever asks, until a place frees up.
+// Eight rounds of a delegation may wait behind the one that runs; a ninth has
+// no place until a place frees up. Another delegation has a queue of its own
+// (ADR 0012).
 func TestQueueHoldsEightRounds(t *testing.T) {
 	r := newRig(t)
 	r.plan(RoleImplementer, script("占着", "sleep 1500", "text 占完了"))
@@ -221,9 +222,12 @@ func TestQueueHoldsEightRounds(t *testing.T) {
 	if _, err := r.m.Submit(r.request(RoleImplementer, "干占着")); !errors.Is(err, ErrQueueFull) {
 		t.Errorf("the tenth round got %v, want ErrQueueFull", err)
 	}
-	if _, err := r.m.Submit(r.request(RoleReviewer, "别处的", to(other))); !errors.Is(err, ErrQueueFull) {
-		t.Errorf("a round of another delegation got %v, want ErrQueueFull: the queue is one for the machine", err)
+	elsewhere, err := r.m.Submit(r.request(RoleReviewer, "别处的", to(other)))
+	if err != nil {
+		t.Fatalf("a round of another delegation got %v, want a place in its own queue", err)
 	}
+	r.m.Cancel(other)
+	r.wait(elsewhere)
 	d, err := r.store.Load(r.id)
 	if err != nil || d.MaxRun != QueueLimit+1 {
 		t.Errorf("the delegation counts %d rounds (%v), want %d: a refused one is not numbered", d.MaxRun, err, QueueLimit+1)
@@ -250,10 +254,10 @@ func TestQueueHoldsEightRounds(t *testing.T) {
 	}
 }
 
-// The queue belongs to the machine, not to a delegation: rounds of two
-// delegations still take turns in the order they came.
-func TestQueueIsOneForTheWholeMachine(t *testing.T) {
-	r := newRig(t)
+// With room for one round on the machine (ADR 0012), rounds of two
+// delegations take turns in the order they came.
+func TestMachineCapOfOneTakesTurns(t *testing.T) {
+	r := newRig(t, func(_ *rig, o *Options) { o.MaxConcurrentRounds = 1 })
 	r.plan(RoleImplementer, script("甲活", "sleep 1500", "text 甲活做完了"))
 	r.plan(RoleReviewer, script("乙活", "sleep 1500", "text 乙活看完了"))
 	other := r.delegation("two")
@@ -1226,5 +1230,24 @@ func TestRoundPromptFileHoldsWhatTheModelWasAsked(t *testing.T) {
 				t.Errorf("%s was asked %q, want %q", role, prompts, want[role])
 			}
 		})
+	}
+}
+
+// ADR 0012: rounds of two delegations run side by side under the default cap.
+func TestRoundsOfTwoDelegationsRunSideBySide(t *testing.T) {
+	r := newRig(t)
+	r.plan(RoleImplementer, script("甲活", "sleep 1500", "text 甲活做完了"))
+	r.plan(RoleReviewer, script("乙活", "sleep 1500", "text 乙活看完了"))
+	other := r.delegation("two")
+
+	here := mtSubmit(t, r.m, r.request(RoleImplementer, "干甲活"))
+	there := mtSubmit(t, r.m, r.request(RoleReviewer, "看乙活", to(other)))
+	for _, tk := range []*Ticket{here, there} {
+		assertStatus(t, r.wait(tk), StatusCompleted)
+	}
+	a, b := r.runOf(r.id, 1), r.runOf(other, 1)
+	if a.StartedAt == nil || b.StartedAt == nil || a.EndedAt == nil || b.EndedAt == nil ||
+		!a.StartedAt.Before(*b.EndedAt) || !b.StartedAt.Before(*a.EndedAt) {
+		t.Errorf("the rounds did not overlap: %v–%v and %v–%v", a.StartedAt, a.EndedAt, b.StartedAt, b.EndedAt)
 	}
 }

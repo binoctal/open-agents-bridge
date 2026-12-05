@@ -230,6 +230,8 @@ type runner struct {
 	progressed bool
 	pauses     []QuotaPause
 	pausedFor  time.Duration
+	// stopNoted: the round already said that the bridge is stopping.
+	stopNoted bool
 }
 
 func newRunner(m *Manager, j *job) *runner {
@@ -285,6 +287,7 @@ func (r *runner) raise(status, reason string) { panic(abort{status, reason}) }
 func (r *runner) stopping() {
 	select {
 	case <-r.m.stopped:
+		r.noteStop()
 		r.raise(StatusInterrupted, reasonInterrupted)
 	default:
 	}
@@ -318,6 +321,7 @@ func (r *runner) halt() {
 	case <-r.m.stopped:
 		// A stopping bridge closes its sessions; the round is not kept
 		// waiting for one to end nicely.
+		r.noteStop()
 		r.raise(StatusInterrupted, reasonInterrupted)
 	default:
 	}
@@ -372,6 +376,10 @@ func (r *runner) prepare() {
 	// 1. The config of this very moment, never a cached one.
 	r.loadConfig()
 
+	// 1b. A budget another round on the same identity ran into is waited
+	// out before anything starts (ADR 0012).
+	r.waitPeers()
+
 	// 2. The main session must not sit on the executor's platform.
 	if refusal := CheckCommander(r.eng, r.req.CommanderHost, engineProfile(r.prof)); refusal != "" {
 		r.raise(StatusRefused, refusal)
@@ -391,7 +399,7 @@ func (r *runner) prepare() {
 
 	// 5. The git hooks of this round must be in place before any terminal
 	// opens: a hook that cannot be installed stops the round.
-	if err := r.m.opt.Hooks.Install(r.hooks); err != nil {
+	if err := r.m.opt.Hooks.Install(r.hooks, r.gitDirs()); err != nil {
 		r.raise(StatusRefused, "装不上 git 钩子，这一轮不开始："+err.Error())
 	}
 
@@ -1280,7 +1288,8 @@ func (r *runner) end(status, reason string) {
 		}
 	}
 	r.settleSessions(status)
-	// The verify command's time counts toward the round (ADR 0005).
+	// The verify command's time counts toward the round (ADR 0005); its
+	// wait for the project's verify slot is after the time limit (ADR 0012).
 	r.runVerify(status)
 	now := time.Now()
 	if !r.headed {
@@ -1339,10 +1348,16 @@ func (r *runner) runVerify(status string) {
 	if reason := policy.CommandProblemIn(command, r.d.Scope()); reason != "" {
 		v.Problem = "委托终端的命令规则不允许：" + reason
 	} else {
-		r.stream.Note("跑验证命令：" + Cut(oneLine(command), MaxEventTextChars))
-		env := append(os.Environ(), r.m.opt.Hooks.Env(r.hooks)...)
-		got := workspace.RunVerify(r.ctx, r.d.Workspace, command, env)
-		v.ExitCode, v.Output, v.ElapsedMs, v.Problem = got.ExitCode, got.Output, got.ElapsedMs, got.Problem
+		release := r.takeVerify()
+		if release == nil {
+			v.Problem = "等同项目的验证命令时这一轮被停下"
+		} else {
+			r.stream.Note("跑验证命令：" + Cut(oneLine(command), MaxEventTextChars))
+			env := append(os.Environ(), r.m.opt.Hooks.Env(r.hooks)...)
+			got := workspace.RunVerify(r.ctx, r.d.Workspace, command, env)
+			release()
+			v.ExitCode, v.Output, v.ElapsedMs, v.Problem = got.ExitCode, got.Output, got.ElapsedMs, got.Problem
+		}
 	}
 	switch {
 	case v.Problem != "":
@@ -1433,6 +1448,21 @@ func (r *runner) settleSessions(status string) {
 			r.m.closeSession(ls.id)
 		}
 	}
+}
+
+// noteStop tells whoever follows the round that the bridge is stopping,
+// before the round ends: what is kept and how to go on, so the commander
+// keeps its progress. Said once per round.
+func (r *runner) noteStop() {
+	if r.stopNoted || r.stream == nil {
+		return
+	}
+	r.stopNoted = true
+	where := ""
+	if r.d.Workspace != "" {
+		where = "，已经改动的文件留在工作区 " + r.d.Workspace
+	}
+	r.stream.Note("bridge 正在停止，这一轮中断" + where + "；指挥者先记下进度告诉用户，bridge 重启后重发这一轮")
 }
 
 func (r *runner) bridgeStopping() bool {
@@ -1687,4 +1717,23 @@ func templateKind(role string) string {
 		return "acceptance"
 	}
 	return "task"
+}
+
+// gitDirs are the git common directories of the delegation's worktrees, the
+// repositories the hooks guard. A worktree git cannot place leaves the list
+// empty, and the hooks then guard every repository.
+func (r *runner) gitDirs() []string {
+	repos := r.d.Scope().Repos
+	if len(repos) == 0 {
+		repos = []string{r.d.Workspace}
+	}
+	dirs := make([]string, 0, len(repos))
+	for _, repo := range repos {
+		dir, err := workspace.GitCommonDir(repo)
+		if err != nil || dir == "" {
+			return nil
+		}
+		dirs = append(dirs, dir)
+	}
+	return dirs
 }

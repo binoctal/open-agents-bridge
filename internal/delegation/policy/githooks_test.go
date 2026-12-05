@@ -392,3 +392,35 @@ func (r *gitRepo) gitFailsOnRepo(t *testing.T, env []string, label string, args 
 	t.Helper()
 	gitFails(t, r.repo, env, label, args...)
 }
+
+// With the delegation's repositories listed, the hooks refuse there — in a
+// linked worktree of it as well — and let a repository of its own that a
+// test suite makes under the temporary directory commit and push.
+func TestHooksGuardOnlyTheListedRepositories(t *testing.T) {
+	r := newGitRepo(t)
+	common := strings.TrimSpace(r.run(r.repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+	if err := InstallHooks(r.hooks, common); err != nil {
+		t.Fatalf("install hooks: %v", err)
+	}
+	pinned := gitEnv(r.home, HookEnv(r.hooks)...)
+
+	gitFails(t, r.repo, pinned, "guarded repository", "commit", "-q", "--allow-empty", "-m", "x")
+	linked := filepath.Join(r.root, "linked")
+	r.run(r.repo, "worktree", "add", "-q", "-b", "side", linked)
+	gitFails(t, linked, pinned, "linked worktree of the guarded repository", "commit", "-q", "--allow-empty", "-m", "x")
+
+	other := filepath.Join(r.root, "other")
+	if out, code := gitRun(t, r.root, pinned, "init", "-q", "-b", "master", other); code != 0 {
+		t.Fatalf("init other: %s", out)
+	}
+	if out, code := gitRun(t, other, pinned, "commit", "-q", "--allow-empty", "-m", "x"); code != 0 {
+		t.Fatalf("a commit in a repository the delegation does not own was refused (exit %d):\n%s", code, out)
+	}
+	bare := r.remote()
+	if out, code := gitRun(t, other, pinned, "push", "-q", bare, "master:refs/heads/other"); code != 0 {
+		t.Fatalf("a push from a repository the delegation does not own was refused (exit %d):\n%s", code, out)
+	}
+	if out, code := gitRun(t, other, pinned, "branch", "delegate/x"); code != 0 {
+		t.Fatalf("a delegate/* branch in a repository the delegation does not own was refused (exit %d):\n%s", code, out)
+	}
+}

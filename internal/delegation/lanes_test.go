@@ -17,9 +17,9 @@ func inProject(t *testing.T, r *rig, id, project string) {
 	}
 }
 
-// ADR 0005「每个项目一把锁」: rounds of different projects run side by side,
-// rounds of one project wait for each other in the order they came.
-func TestRoundsOfDifferentProjectsRunSideBySide(t *testing.T) {
+// ADR 0012: rounds of different delegations run side by side, of one
+// project or of two.
+func TestRoundsOfDifferentDelegationsRunSideBySide(t *testing.T) {
 	r := newRig(t)
 	other := r.delegation("other")
 	same := r.delegation("same")
@@ -36,19 +36,12 @@ func TestRoundsOfDifferentProjectsRunSideBySide(t *testing.T) {
 	later := r.submit(RoleReviewer, "看后批", to(same))
 	fast := r.submit(RoleReviewer, "看快批", to(other))
 
-	res := r.wait(fast)
-	assertStatus(t, res, StatusCompleted)
+	assertStatus(t, r.wait(fast), StatusCompleted)
+	assertStatus(t, r.wait(later), StatusCompleted)
 	if slow.Finished() {
-		t.Fatal("the round of acme/web ended before the one of acme/api; want them side by side")
-	}
-	if got := r.m.Running(same); got != 0 || later.Finished() {
-		t.Errorf("the second round of acme/web runs (%d) or ended while the first runs; want it waiting", got)
+		t.Fatal("the slow round ended before the two others; want all three side by side")
 	}
 	assertStatus(t, r.wait(slow), StatusCompleted)
-	assertStatus(t, r.wait(later), StatusCompleted)
-	if a, b := r.run(1), runOf(t, r, same, 1); b.StartedAt == nil || a.EndedAt == nil || b.StartedAt.Before(*a.EndedAt) {
-		t.Errorf("the second round of acme/web started at %v, before the first ended at %v", b.StartedAt, a.EndedAt)
-	}
 }
 
 // Each project keeps its own implementer session: a round of another project
@@ -70,13 +63,15 @@ func TestEachProjectKeepsItsOwnImplementerSession(t *testing.T) {
 }
 
 // A delegation made before projects runs in the lane of its source repository.
-func TestLaneFallsBackToTheSourceRepository(t *testing.T) {
+// ADR 0012: the lane is the delegation, whatever project or repository it
+// belongs to.
+func TestLaneIsTheDelegation(t *testing.T) {
 	cases := []struct {
 		d    Delegation
 		want string
 	}{
-		{Delegation{ID: "dl-a", Project: "acme/web", SourceRepo: "/src/web"}, "project:acme/web"},
-		{Delegation{ID: "dl-a", SourceRepo: "/src/web"}, "repo:/src/web"},
+		{Delegation{ID: "dl-a", Project: "acme/web", SourceRepo: "/src/web"}, "delegation:dl-a"},
+		{Delegation{ID: "dl-a", SourceRepo: "/src/web"}, "delegation:dl-a"},
 		{Delegation{ID: "dl-a"}, "delegation:dl-a"},
 	}
 	for _, c := range cases {
