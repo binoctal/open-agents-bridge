@@ -33,9 +33,10 @@ type terminalState struct {
 }
 
 // Line caps for the engine's stdio (2026-12-05, GLM webReader): a single
-// JSON-RPC frame can carry a whole web page. Package vars so tests can
-// shorten them.
-var (
+// JSON-RPC frame can carry a whole web page. Each adapter copies the stdout
+// cap into its own field, so a test shortens one adapter's cap without a
+// write racing the readers of adapters started by other tests.
+const (
 	// maxStdoutLine is the most one stdout line may hold. A longer one is
 	// dropped with a local log line and reading goes on: the connection, and
 	// the round, survive a frame the adapter cannot use anyway.
@@ -131,6 +132,10 @@ const defaultPermissionPromptTimeout = 4 * time.Minute
 
 // ACPAdapter implements the Agent Client Protocol (ACP)
 type ACPAdapter struct {
+	// maxLine is this adapter's stdout line cap (maxStdoutLine unless a test
+	// shortens it before Connect).
+	maxLine int
+
 	cmd       *exec.Cmd
 	stdin     io.WriteCloser
 	stdout    io.ReadCloser
@@ -261,6 +266,7 @@ type ACPAdapter struct {
 // NewACPAdapter creates a new ACP adapter
 func NewACPAdapter() *ACPAdapter {
 	a := &ACPAdapter{
+		maxLine:           maxStdoutLine,
 		terminals:         make(map[string]*terminalState),
 		pendingPerms:      make(map[string]*pendingTerminal),
 		awaitingPerms:     make(map[string]struct{}),
@@ -810,7 +816,7 @@ func (a *ACPAdapter) readMessages() {
 	reader := bufio.NewReaderSize(a.stdout, 64*1024)
 
 	for a.connected.Load() {
-		line, over, total, err := readLine(reader, maxStdoutLine)
+		line, over, total, err := readLine(reader, a.maxLine)
 		if total > 0 {
 			if over {
 				a.logDroppedLine(line, total)
@@ -909,7 +915,7 @@ func (a *ACPAdapter) logDroppedLine(head []byte, total int64) {
 		note = "（method " + method + "）"
 	}
 	logger.Warn("[%s] Dropped a %d-byte stdout line over the %d-byte cap%s; reading goes on",
-		logger.ModACP, total, maxStdoutLine, note)
+		logger.ModACP, total, a.maxLine, note)
 }
 
 // frameMethodOf pulls the JSON-RPC method name out of the head of a frame

@@ -94,15 +94,12 @@ func TestACPReadMessagesHandlesMegabyteLines(t *testing.T) {
 // A line over the cap is dropped with a local log line, and reading goes on:
 // the next messages are delivered and the connection stays up.
 func TestACPReadMessagesDropsLinesOverTheCapAndReadsOn(t *testing.T) {
-	old := maxStdoutLine
-	maxStdoutLine = 1024
-	t.Cleanup(func() { maxStdoutLine = old })
-
 	over := chunkFrame(strings.Repeat("y", 64<<10)) // way past the shortened cap
 	agent := agentReading("printf '%s\\n' '" + over + "'\n" +
 		`echo '` + chunkFrame("after the dropped line") + `'` + "\nsleep 2")
 
 	a := NewACPAdapter()
+	a.maxLine = 1024
 	defer a.Disconnect()
 	msgs := collectMessages(a)
 	if err := a.Connect(AdapterConfig{Command: "sh", Args: []string{"-c", agent}, WorkDir: t.TempDir()}); err != nil {
