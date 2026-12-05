@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -291,18 +293,89 @@ uncommitted, every delegation branch merged or never moved. Nothing
 changes unless --yes is given; then the safe ones are archived, each
 checked again first.`,
 			"machine", "yes"),
+		delegateCommand("decide --self --reason-kind <kind> --reason \"<text>\"",
+			"Record that this session will do the work itself",
+			`Records a self-decision (ADR 0011): the Claude Code session that
+runs this says it will do this piece of work itself — because it is small,
+it is a discussion, the user asked for it directly, or it is the delegation
+infrastructure itself. From then on the gate-check hook lets this session
+edit that repository's code.
+
+--reason-kind is one of small, discussion, user_asked, delegation_infra,
+other; --reason is one line of at most 500 characters. The reason text
+stays on this machine: only the kind is ever uploaded.
+
+The session is read from CLAUDE_CODE_SESSION_ID (set for every process
+Claude Code starts, MCP servers included); without one the decision is
+refused. --repo names the repository (default: the repository of this
+directory). The decision holds for this session in that repository alone.`,
+			"machine", "self", "reason-kind", "reason", "repo"),
 	)
 	delegate.AddCommand(newDelegateHookCmd())
+	delegate.AddCommand(newDelegateGateCheckCmd())
 	delegate.AddCommand(newDelegateSetupCmd())
 	return delegate
 }
 
+// newDelegateGateCheckCmd is `delegate gate-check`: the PreToolUse hook that
+// asks, before an edit lands in a repository, how the work is to be done —
+// delegated, or declared a self-decision (ADR 0011). `delegate setup` writes
+// it into the Claude Code user settings; no person types it. Exit code 2
+// refuses the edit (the reason on the standard error); anything else allows
+// it. It runs on this machine alone and never waits on the bridge or the
+// cloud: a check that itself fails allows the edit and says so in the log.
+func newDelegateGateCheckCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:           "gate-check",
+		Short:         "Ask whether this session may edit the code of a repository",
+		Hidden:        true,
+		Args:          cobra.NoArgs,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			data, err := io.ReadAll(cmd.InOrStdin())
+			if err != nil {
+				fmt.Fprintln(cmd.ErrOrStderr(), "gate-check 读不到 hook 输入，放行："+err.Error())
+				return nil
+			}
+			var in delegation.GateCheckInput
+			if err := json.Unmarshal(data, &in); err != nil {
+				// Not a hook's input: there is nothing to judge.
+				fmt.Fprintln(cmd.ErrOrStderr(), "gate-check 读不懂 hook 输入，放行："+err.Error())
+				return nil
+			}
+			claudeDir, err := skill.ClaudeConfigDir()
+			if err != nil {
+				claudeDir = ""
+			}
+			v := delegation.GateCheck(in, delegation.GateCheckOptions{
+				ConfigDir:       config.ConfigDir(),
+				ClaudeConfigDir: claudeDir,
+			})
+			if v.Problem != "" {
+				delegation.LogGateCheck(config.ConfigDir(), "放行（"+v.Problem+"）")
+			}
+			if v.Counted {
+				delegation.LogGateCheck(config.ConfigDir(), "闸门关着，一次未表态改动记了数")
+			}
+			if v.Allow {
+				return nil
+			}
+			delegation.LogGateCheck(config.ConfigDir(), "拦下一次未表态改动")
+			fmt.Fprintln(cmd.ErrOrStderr(), v.Deny)
+			return &delegation.ExitError{Code: 2, Message: v.Deny}
+		},
+	}
+	return cmd
+}
+
 // newDelegateSetupCmd is `delegate setup`: it installs the entry skill into
 // the person's own Claude Code skills, so that a main session opened in any
-// repository knows a delegation can be started there. A running bridge does
-// the same by itself once a delegation config is saved (skill.SyncEntry);
-// this is the way to do it without one, into a single repository, or to turn
-// that off.
+// repository knows a delegation can be started there, and the gate hook
+// (ADR 0011) into the person's Claude Code user settings. A running bridge
+// does the skill by itself once a delegation config is saved
+// (skill.SyncEntry); this is the way to do it without one, into a single
+// repository, or to turn that off.
 func newDelegateSetupCmd() *cobra.Command {
 	var repo string
 	var off bool
@@ -314,18 +387,30 @@ func newDelegateSetupCmd() *cobra.Command {
 session in any repository knows that work can be delegated: say "delegate
 this" and it makes the delegation and directs it.
 
-A running bridge installs it by itself once a delegation config is saved on
-the Delegation page, and keeps it up to date, so this command is only needed
-without a running bridge.
+It also writes the gate hook into your Claude Code user settings
+($CLAUDE_CONFIG_DIR/settings.json, or ~/.claude/settings.json): before a
+session edits the code of a repository that can delegate, it must have said
+how — delegated the work (delegate init) or recorded a self-decision
+(delegate decide --self). Markdown, the Claude configuration, delegation
+workspaces and a repository without the skill always pass; the gate can be
+turned off on the Delegation page of the web app. Running setup again never
+duplicates the hook.
+
+A running bridge installs the skill by itself once a delegation config is
+saved on the Delegation page, and keeps it up to date, so this command is
+only needed without a running bridge.
 
 With --repo, the skill goes into that repository only
 (<repo>/.claude/skills/delegate-entry), kept out of git through the
-repository's info/exclude.
+repository's info/exclude. The gate hook always goes in the user-level
+settings, whatever --repo names.
 
-With --off, the skill is taken out of your Claude Code skills and the bridge
-stops installing it; running setup without --off turns it back on.
+With --off, the skill is taken out of your Claude Code skills, the bridge
+stops installing it, and the gate hook is taken out of the user-level
+settings; running setup without --off turns both back on.
 
-A file of your own at that place is never touched.`,
+A file of your own at those places is never touched, and nothing else in
+the settings file is changed.`,
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -339,6 +424,15 @@ A file of your own at that place is never touched.`,
 				if err != nil {
 					return err
 				}
+				// The gate hook of the user settings goes with the skill.
+				// Only the entry this program wrote is taken out.
+				if path, outcome, err := skill.RemoveGateHook(dir); err != nil {
+					return err
+				} else if outcome == skill.GateHookRemoved {
+					fmt.Fprintf(out, "Removed the delegation gate hook: %s\n", path)
+				} else {
+					fmt.Fprintf(out, "The delegation gate hook is not installed (%s).\n", path)
+				}
 				if err := skill.SetEntryOff(config.ConfigDir(), true); err != nil {
 					return err
 				}
@@ -351,10 +445,35 @@ A file of your own at that place is never touched.`,
 				} else {
 					fmt.Fprintf(out, "Removed the delegate-entry skill: %s\n", path)
 				}
-				fmt.Fprintln(out, "The bridge will not install it again; run 'open-agents-bridge delegate setup' to turn it back on.")
+				fmt.Fprintln(out, "The bridge will not install them again; run 'open-agents-bridge delegate setup' to turn them back on.")
 				return nil
 			}
-			dir, err := skill.ClaudeConfigDir()
+			// The gate hook goes in the user-level settings whatever --repo
+			// names: the gate is about the person's habit of editing
+			// directly, not about one repository.
+			claudeDir, err := skill.ClaudeConfigDir()
+			if err != nil {
+				return err
+			}
+			exe, err := os.Executable()
+			if err == nil && exe != "" {
+				if real, linkErr := filepath.EvalSymlinks(exe); linkErr == nil {
+					exe = real
+				}
+				path, outcome, err := skill.InstallGateHook(claudeDir, skill.GateHookCommand(exe))
+				if err != nil {
+					return err
+				}
+				switch outcome {
+				case skill.GateHookUnchanged:
+					fmt.Fprintf(out, "The delegation gate hook is up to date: %s\n", path)
+				case skill.GateHookUpdated:
+					fmt.Fprintf(out, "Updated the delegation gate hook: %s\n", path)
+				default:
+					fmt.Fprintf(out, "Installed the delegation gate hook: %s\n", path)
+				}
+			}
+			dir := claudeDir
 			if repo != "" {
 				dir, err = repoClaudeDir(repo)
 			}
@@ -389,7 +508,7 @@ A file of your own at that place is never touched.`,
 		},
 	}
 	cmd.Flags().StringVar(&repo, "repo", "", "install into this repository only instead of your Claude Code skills")
-	cmd.Flags().BoolVar(&off, "off", false, "remove the skill from your Claude Code skills and stop the bridge installing it")
+	cmd.Flags().BoolVar(&off, "off", false, "remove the skill and the delegation gate hook from your Claude Code settings")
 	return cmd
 }
 
@@ -462,8 +581,9 @@ type delegateFlags struct {
 	verifyCmd                                     string
 	keepRunning, fresh, explore, follow, readback bool
 	noVerifyCmd, refresh                          bool
-	force, yes                                    bool
+	force, yes, self                              bool
 	only, commitMessage                           string
+	reasonKind, reason                            string
 	run                                           int
 }
 
@@ -511,6 +631,12 @@ func (f *delegateFlags) define(cmd *cobra.Command, name string) {
 		flags.BoolVar(&f.yes, "yes", false, "Archive the safe delegations instead of only listing them")
 	case "follow":
 		flags.BoolVar(&f.follow, "follow", false, "Keep showing the lines of the round until it ends")
+	case "self":
+		flags.BoolVar(&f.self, "self", false, "Decide that this session does the work itself")
+	case "reason-kind":
+		flags.StringVar(&f.reasonKind, "reason-kind", "", "Kind of the reason: small, discussion, user_asked, delegation_infra or other")
+	case "reason":
+		flags.StringVar(&f.reason, "reason", "", "One line saying why this session does the work itself (kept on this machine)")
 	}
 }
 
@@ -535,6 +661,7 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 	call.Repo, call.Name, call.Title = f.repo, f.name, f.title
 	call.Only, call.CommitMessage = f.only, f.commitMessage
 	call.Force, call.Confirm = f.force, f.yes
+	call.ReasonKind, call.Reason = f.reasonKind, f.reason
 	switch call.Command {
 	case delegation.CmdStart, delegation.CmdSend:
 		switch {
@@ -560,6 +687,15 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 	case delegation.CmdLog, delegation.CmdCancel, delegation.CmdArchive, delegation.CmdWait:
 		if f.id == "" {
 			return f.usage(cmd, "--id is required: the id printed by delegate init")
+		}
+	case delegation.CmdDecide:
+		switch {
+		case !f.self:
+			return f.usage(cmd, "--self is required: decide records that this session does the work itself")
+		case f.reasonKind == "":
+			return f.usage(cmd, "--reason-kind is required: small, discussion, user_asked, delegation_infra or other")
+		case f.reason == "":
+			return f.usage(cmd, "--reason is required: one line saying why")
 		}
 	}
 	return newDelegateClient().Run(call)

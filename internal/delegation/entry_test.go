@@ -525,7 +525,7 @@ func TestEntryRequestIsWellFormedAsTheCommandLineSendsIt(t *testing.T) {
 			t.Errorf("%s: a well-formed request was refused: %s %s", c.name, code, message)
 		}
 	}
-	if got := strings.Join(EntryCommands, " "); got != "init start send wait status log cancel open merge archive prune" {
+	if got := strings.Join(EntryCommands, " "); got != "init start send wait status log cancel decide open merge archive prune" {
 		t.Fatalf("the commands are %q", got)
 	}
 	for _, command := range EntryCommands {

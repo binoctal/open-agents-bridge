@@ -3,6 +3,7 @@ package delegation
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -150,6 +151,12 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 			d.Pinned, changed = PinCard(cfg, time.Now()), true
 			res.Repinned = true
 		}
+		// The session that finished the workspace joins the delegation's
+		// sessions, once (ADR 0011).
+		if req.SessionID != "" && !slices.Contains(d.CommanderSessions, req.SessionID) {
+			d.CommanderSessions = append(d.CommanderSessions, req.SessionID)
+			changed = true
+		}
 		if changed {
 			if err := e.opt.Records.Save(d); err != nil {
 				fail("委托记录写不下来：" + err.Error())
@@ -184,9 +191,17 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 				res.Notices = append(res.Notices, "没给验证命令，按仓库认出："+detected+"（要换用 init --id <编号> --verify-cmd）")
 			}
 		}
+		// The id is minted before anything is made: the workspace's short
+		// directory is named after it, and a mint that cannot find a free id
+		// must leave no worktree behind.
+		id, err := e.opt.Records.MintID()
+		if err != nil {
+			fail("委托编号发不出来：" + err.Error())
+			return
+		}
 		// The project is the repository, its submodules and the siblings
 		// added on the delegation page; --only keeps some of them.
-		made, err := workspace.CreateProject(workspace.ProjectSpec{ConfigDir: e.opt.ConfigDir, Repo: repo, Name: req.Name,
+		made, err := workspace.CreateProject(workspace.ProjectSpec{ConfigDir: e.opt.ConfigDir, Repo: repo, ID: id, Name: req.Name,
 			Siblings: cfg.Repos, Only: onlyList(req.Only)})
 		if err != nil {
 			fail("建不了委托工作区：" + err.Error())
@@ -197,19 +212,20 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 			root = made.Root
 		}
 		res.Notices = append(res.Notices, made.Skipped...)
-		id, err := e.opt.Records.MintID()
-		if err != nil {
-			fail("委托编号发不出来：" + err.Error())
-			return
-		}
 		res.Name = nameOfBranch(tree.Branch)
 		res.Title = NormalizeTitle(req.Title)
-		if err := e.opt.Records.Create(Delegation{
+		newRecord := Delegation{
 			ID: id, Name: res.Name, Title: res.Title, RepoKey: tree.RepoKey, SourceRepo: tree.SourceRepo, Project: tree.Project,
 			Workspace: tree.Path, Branch: tree.Branch, BaseCommit: tree.BaseCommit, CreatedAt: time.Now(),
 			VerifyCommand: command, NoVerify: req.NoVerify, Root: root, Repos: repos,
 			Pinned: PinCard(cfg, time.Now()), Readback: req.Readback,
-		}); err != nil {
+		}
+		// The session the init ran in is the delegation's first commander
+		// session (ADR 0011).
+		if req.SessionID != "" {
+			newRecord.CommanderSessions = []string{req.SessionID}
+		}
+		if err := e.opt.Records.Create(newRecord); err != nil {
 			fail("委托记录写不下来：" + err.Error())
 			return
 		}

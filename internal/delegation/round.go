@@ -1365,7 +1365,12 @@ func (r *runner) runVerify(status string) {
 	case v.ExitCode == 0:
 		r.stream.Note("验证命令通过（退出码 0）")
 	default:
-		r.stream.Note(fmt.Sprintf("验证命令失败（退出码 %d）", v.ExitCode))
+		if env := environmentFailureOf(v.ExitCode, v.Output); env != "" {
+			v.Environment = env
+			r.stream.Note("环境失败，不计入闸门，请先查环境（命中：" + Cut(oneLine(env), MaxEventTextChars) + "）")
+		} else {
+			r.stream.Note(fmt.Sprintf("验证命令失败（退出码 %d）", v.ExitCode))
+		}
 	}
 	r.verify = v
 }

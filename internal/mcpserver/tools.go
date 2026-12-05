@@ -10,7 +10,7 @@ import (
 // instructions is what the server tells the main session about itself.
 const instructions = `open-agents 委托：把一块工作交给便宜模型的执行者去做，再让评审者、验收者看。
 工具与 open-agents-bridge delegate 的子命令一一对应，检查与结果完全相同；拆任务、派给谁、改计划、判定验收都由你决定。
-常见顺序：delegate_status（这台电脑能否开始）→ delegate_init（建委托工作区，得到委托编号）→ delegate_start（任务书交给执行者，立即返回）→ delegate_wait（等这一轮结束，读结果）→ delegate_send 给评审者/验收者 → delegate_wait → delegate_merge → delegate_archive。
+常见顺序：delegate_status（这台电脑能否开始）→ delegate_init（建委托工作区，得到委托编号）→ delegate_start（任务书交给执行者，立即返回）→ delegate_wait（等这一轮结束，读结果）→ delegate_send 给评审者/验收者 → delegate_wait → delegate_merge → delegate_archive。适合自己做的工作先记一条 delegate_decide，改代码才不被闸门拦。
 start/send 交出这一轮就返回；delegate_wait 可能要很久，Claude Code 会把它转到后台，结束时通知你。任务书的格式见委托工作区里的 delegate-task 技能，格式不对会被拒（退出码 2）。
 需要 bridge 已在这台电脑上运行；这些工具不会代为启动 bridge。`
 
@@ -32,6 +32,8 @@ type Arguments struct {
 	Only          string `json:"only,omitempty"`
 	CommitMessage string `json:"commit_message,omitempty"`
 	Force         bool   `json:"force,omitempty"`
+	ReasonKind    string `json:"reason_kind,omitempty"`
+	Reason        string `json:"reason,omitempty"`
 }
 
 // tool is one delegation command as a tool.
@@ -62,6 +64,8 @@ var propSchemas = map[string]map[string]any{
 	"only":           {"type": "string", "description": "只为这些子模块/兄弟仓库建工作树，逗号分隔"},
 	"commit_message": {"type": "string", "description": "提交信息"},
 	"force":          {"type": "boolean", "description": "工作区里还有没提交或没合回的工作也删（会丢掉这些工作）"},
+	"reason_kind":    {"type": "string", "enum": delegation.SelfDecisionKinds, "description": "为什么自己做：small 事小、discussion 只是讨论、user_asked 用户点名要你做、delegation_infra 委托基础设施本身、other 其他"},
+	"reason":         {"type": "string", "description": "一句话说明为什么自己做（只留在这台机器上，上传只带类别）"},
 }
 
 var tools = []tool{
@@ -89,6 +93,9 @@ var tools = []tool{
 	{name: "delegate_archive", command: delegation.CmdArchive,
 		description: "归档委托：删掉它的工作区，保留委托分支与轮次记录，此后不再接新轮次。有没提交或没合回的工作时默认拒绝。",
 		props:       []string{"id", "force", "machine"}, required: []string{"id"}},
+	{name: "delegate_decide", command: delegation.CmdDecide,
+		description: "记一条自做：这个会话自己做了这块工作（事小、只是讨论、用户点名、或委托基础设施本身），此后这个会话在这个仓库改代码不再被闸门拦。说明文字只留在这台机器上。",
+		props:       []string{"reason_kind", "reason", "repo", "machine"}, required: []string{"reason_kind", "reason"}},
 }
 
 func toolNamed(name string) (tool, bool) {
@@ -130,6 +137,7 @@ func (t tool) call(a Arguments) (delegation.Call, string, string) {
 		"name": a.Name != "", "title": a.Title != "", "verify_cmd": a.VerifyCommand != "",
 		"no_verify_cmd": a.NoVerify, "refresh": a.Refresh, "only": a.Only != "",
 		"commit_message": a.CommitMessage != "", "force": a.Force,
+		"reason_kind": a.ReasonKind != "", "reason": a.Reason != "",
 	}
 	takes := map[string]bool{}
 	for _, p := range t.props {
@@ -166,6 +174,8 @@ func (t tool) call(a Arguments) (delegation.Call, string, string) {
 		Only:          a.Only,
 		CommitMessage: a.CommitMessage,
 		Force:         a.Force,
+		ReasonKind:    a.ReasonKind,
+		Reason:        a.Reason,
 		Machine:       a.Machine,
 	}
 	if t.command == delegation.CmdStart || t.command == delegation.CmdSend {

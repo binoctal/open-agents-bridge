@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -57,6 +58,10 @@ type ProjectSpec struct {
 	// Repo is the main repository, or a directory inside it; "" is the
 	// current directory.
 	Repo string
+	// ID is the delegation's id (dl-xxxxxx). The worktrees go in a short
+	// directory named after it, so the path below the workspace stays well
+	// inside a file system's name limits (2026-12-05, dl-ey3kkv).
+	ID   string
 	Name string
 	// Siblings are the absolute paths of the sibling repositories. One that
 	// is not on this machine is skipped with a notice: the list is the
@@ -186,7 +191,10 @@ func CreateProject(spec ProjectSpec) (*Project, error) {
 	// goes; with siblings, every repository sits below one root at its place
 	// relative to the directory the source checkouts share.
 	key := repoKey(mainRoot)
-	worktreesDir := filepath.Join(configDir, "worktrees", key)
+	if spec.ID == "" {
+		return nil, errors.New("没有给出委托编号，定不了委托工作区的短目录")
+	}
+	worktreesDir := shortProjectDir(configDir, key, spec.ID)
 	var mainRel string
 	if len(siblings) > 0 {
 		roots := []string{mainRoot}
@@ -342,28 +350,69 @@ func addWorktree(repo, path, branch, base string) error {
 	return nil
 }
 
-// freeProjectName is freeName over every repository of the project: the
-// directory must be free, and the branch free in each repository.
+// shortProjectDir is where a new delegation's worktrees go: wt/<the first
+// eight of the repo key>/<the delegation id without its dl- prefix>. The old
+// layout — worktrees/<repoKey>/delegate-<name>-<timestamp> — put a name and a
+// timestamp in every path below the workspace, and a nested build directory
+// of a workspace with a long name ran past a file system's name limit
+// (dl-ey3kkv: 2026-12-05). Delegations recorded before the change keep
+// working: their records hold absolute paths.
+func shortProjectDir(configDir, key, id string) string {
+	if len(key) > 8 {
+		key = key[:8]
+	}
+	return filepath.Join(configDir, "wt", key, strings.TrimPrefix(id, "dl-"))
+}
+
+// freeProjectName picks the directory and the branch of a new project
+// delegation: the branch keeps its timestamp name and must be free in every
+// repository, the directory is the short one and gets a numbered suffix when
+// something already sits there (an init that died before its record was
+// written leaves one behind).
 func freeProjectName(repos []string, dir, name string) (path, branch string, err error) {
+	branch, err = freeBranchName(repos, name)
+	if err != nil {
+		return "", "", err
+	}
+	path, err = freeDir(dir)
+	return path, branch, err
+}
+
+// freeBranchName advances the timestamp until the branch is free in every
+// repository of the project.
+func freeBranchName(repos []string, name string) (string, error) {
 	start := now()
-outer:
 	for attempt := 0; attempt < maxNameAttempts; attempt++ {
-		stamp := start.Add(time.Duration(attempt) * time.Second).Format(timestampLayout)
-		path = filepath.Join(dir, dirPrefix+name+"-"+stamp)
-		branch = branchPrefix + name + "-" + stamp
+		branch := branchPrefix + name + "-" + start.Add(time.Duration(attempt)*time.Second).Format(timestampLayout)
+		taken := false
+		for _, repo := range repos {
+			if refExists(repo, "refs/heads/"+branch) {
+				taken = true
+				break
+			}
+		}
+		if !taken {
+			return branch, nil
+		}
+	}
+	return "", fmt.Errorf("叫「%s」的委托工作区找不到空分支名：试了 %d 次后放弃", name, maxNameAttempts)
+}
+
+// freeDir walks suffixes -2, -3 … until one is free.
+func freeDir(dir string) (string, error) {
+	for attempt := 0; attempt < maxNameAttempts; attempt++ {
+		path := dir
+		if attempt > 0 {
+			path = dir + "-" + strconv.Itoa(attempt+1)
+		}
 		if _, err := os.Lstat(path); err == nil {
 			continue
 		} else if !errors.Is(err, fs.ErrNotExist) {
-			return "", "", fmt.Errorf("查不了「%s」是否空着：%w", path, err)
+			return "", fmt.Errorf("查不了「%s」是否空着：%w", path, err)
 		}
-		for _, repo := range repos {
-			if refExists(repo, "refs/heads/"+branch) {
-				continue outer
-			}
-		}
-		return path, branch, nil
+		return path, nil
 	}
-	return "", "", fmt.Errorf("叫「%s」的委托工作区找不到空名字：试了 %d 次后放弃", name, maxNameAttempts)
+	return "", fmt.Errorf("叫「%s」的委托工作区找不到空目录：试了 %d 次后放弃", dir, maxNameAttempts)
 }
 
 // CheckRepos checks every worktree of a project delegation the way Check

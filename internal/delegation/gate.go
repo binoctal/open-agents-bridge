@@ -46,6 +46,11 @@ type Gate struct {
 	Blocked    bool `json:"blocked"`
 	// Failures are the last failed checks of the streak, newest last.
 	Failures []GateFailure `json:"failures"`
+	// Environments are the last verify failures that looked like the
+	// environment's, not the code's (envfail.go). They count toward neither
+	// side of the gate; they are here so `delegate status` can say what was
+	// hit and that checking the machine comes first.
+	Environments []string `json:"environments,omitempty"`
 	// UnlockedAt is when the gate was last released, if ever.
 	UnlockedAt *time.Time `json:"unlockedAt,omitempty"`
 }
@@ -73,7 +78,9 @@ func (e *GateError) Error() string {
 // leaving out those that ended before the last unlock. An acceptor's PASS
 // ends a streak; an acceptor's FAIL and a verify command that failed after a
 // completed implementer round add to it. Rounds that did not complete, and
-// implementer rounds that asked the commander to decide, count neither way.
+// implementer rounds that asked the commander to decide, count neither way —
+// nor does a verify failure that looks like the environment's, not the code's
+// (envfail.go): it neither adds nor clears, and lands in Environments.
 func gateOf(d Delegation, runs []Run, limit int) Gate {
 	g := Gate{Limit: limit, Failures: []GateFailure{}}
 	var since time.Time
@@ -83,6 +90,7 @@ func gateOf(d Delegation, runs []Run, limit int) Gate {
 		since = at
 	}
 	var failures []GateFailure
+	var environments []string
 	for _, run := range runs {
 		if !run.Finished || run.EndedAt == nil || !run.EndedAt.After(since) {
 			continue
@@ -103,6 +111,10 @@ func gateOf(d Delegation, runs []Run, limit int) Gate {
 				continue
 			}
 			if v := run.Verify; v.Problem == "" && v.ExitCode != 0 {
+				if v.Environment != "" {
+					environments = append(environments, v.Environment)
+					continue
+				}
 				failures = append(failures, GateFailure{Run: run.Number, Role: run.Role, Summary: verifyFailSummary(*v)})
 			}
 		}
@@ -114,6 +126,12 @@ func gateOf(d Delegation, runs []Run, limit int) Gate {
 	}
 	if failures != nil {
 		g.Failures = failures
+	}
+	if len(environments) > maxGateFailures {
+		environments = environments[len(environments)-maxGateFailures:]
+	}
+	if environments != nil {
+		g.Environments = environments
 	}
 	return g
 }

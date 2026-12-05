@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -99,7 +100,18 @@ func statesOf(ctx context.Context, d Delegation) ([]workspace.RepoState, error) 
 // archive archives one delegation. It is local or comes from a person on the
 // web (remote.go).
 func (e *Entry) archive(ctx context.Context, req EntryRequest, out replyWriter) {
-	_ = out.result(e.archiveOne(ctx, req.DelegationID, req.Force))
+	res := e.archiveOne(ctx, req.DelegationID, req.Force)
+	// The session that archived joins the delegation's sessions (ADR 0011):
+	// the spans report waits for the archive to close the interval.
+	if req.SessionID != "" {
+		if d, err := e.opt.Records.Load(req.DelegationID); err == nil {
+			if !slices.Contains(d.CommanderSessions, req.SessionID) {
+				d.CommanderSessions = append(d.CommanderSessions, req.SessionID)
+				_ = e.opt.Records.Save(d)
+			}
+		}
+	}
+	_ = out.result(res)
 }
 
 func (e *Entry) archiveOne(ctx context.Context, id string, force bool) ArchiveResult {

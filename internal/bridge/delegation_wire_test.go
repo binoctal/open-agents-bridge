@@ -171,6 +171,7 @@ func (offWireEngine) ModelMatches(configured, reported string) bool {
 }
 
 func (offWireEngine) CommanderHost([]string) string      { return "" }
+func (offWireEngine) SessionID([]string) string          { return "" }
 func (offWireEngine) ExecutorHost(engine.Profile) string { return "" }
 func (offWireEngine) IsOfficialHost(string) bool         { return true }
 func (offWireEngine) MainSessionCommand(string) (string, []string) {

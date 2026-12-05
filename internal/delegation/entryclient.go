@@ -121,6 +121,11 @@ type Call struct {
 	Title   string
 	// Machine is what -d named, "" when nothing did.
 	Machine string
+	// ReasonKind and Reason are decide's --reason-kind and --reason (ADR
+	// 0011). The reason text stays on this machine; only the kind is ever
+	// reported.
+	ReasonKind string
+	Reason     string
 	// Args are the words after -- of `delegate open`.
 	Args []string
 }
@@ -181,11 +186,16 @@ func (c *Client) Run(call Call) error {
 		CommitMessage: call.CommitMessage,
 		Force:         call.Force,
 		Confirm:       call.Confirm,
+		ReasonKind:    call.ReasonKind,
+		Reason:        call.Reason,
 	}
 	// The platform the command's environment points at is the one the main
 	// session inherited: the bridge cannot see it, the command tells it.
 	if c.Engine != nil {
 		req.CommanderHost = strings.TrimSpace(c.Engine.CommanderHost(c.Env))
+		// The commander session the command runs in, if it runs in one: the
+		// gate and the spans report speak of it (ADR 0011).
+		req.SessionID = c.Engine.SessionID(c.Env)
 	}
 	if call.Command == CmdStart || call.Command == CmdSend {
 		message, err := c.message(call.MessageFile)

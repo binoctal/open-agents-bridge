@@ -99,7 +99,7 @@ const probeSecret = "sk-probe-SECRET-value"
 
 func TestProbeProfileModelsAsksThePlatformWithTheFetchedVars(t *testing.T) {
 	srv, _ := probeCloud(t, 200, map[string]string{
-		"ANTHROPIC_API_KEY": probeSecret,
+		"ANTHROPIC_API_KEY":  probeSecret,
 		"ANTHROPIC_BASE_URL": "https://gw.intranet.test",
 	})
 	eng := &probeEngine{models: []string{"glm-5.4", "glm-5.3-flash"}}

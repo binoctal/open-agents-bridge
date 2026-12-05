@@ -32,6 +32,24 @@ type terminalState struct {
 	doneChan  chan struct{}
 }
 
+// Line caps for the engine's stdio (2026-12-05, GLM webReader): a single
+// JSON-RPC frame can carry a whole web page. Package vars so tests can
+// shorten them.
+var (
+	// maxStdoutLine is the most one stdout line may hold. A longer one is
+	// dropped with a local log line and reading goes on: the connection, and
+	// the round, survive a frame the adapter cannot use anyway.
+	maxStdoutLine = 64 << 20 // 64MB
+	// maxStderrLine is the most of one stderr line that is forwarded. The
+	// rest of the line is dropped, but reading must go on whatever the
+	// engine prints: a reader that stops fills the pipe and wedges the
+	// engine behind it.
+	maxStderrLine = 64 << 10 // 64KB
+)
+
+// lineHeadBytes is how much of a dropped over-long line is kept for the log.
+const lineHeadBytes = 8192
+
 // defaultTerminalRetention is how long a command that will not run any more
 // keeps its output and exit status for the engine to read.
 const defaultTerminalRetention = 30 * time.Second
@@ -780,28 +798,37 @@ func (a *ACPAdapter) monitorProcess() {
 // readMessages reads JSON-RPC messages from stdout.
 // When stdout closes (EOF), the ACP connection is truly dead — this is the
 // authoritative signal for setting connected=false (not monitorProcess).
+//
+// Lines are read with a bufio.Reader, not a Scanner: a Scanner's fixed token
+// cap turns an over-long line into "token too long", which looked exactly
+// like stdout EOF. 2026-12-05 prod: a GLM webReader call answered with a
+// 1,485,447-byte JSON-RPC line, the loop fell out, and a healthy engine was
+// reported as dead with a made-up exit code 1 while it ran on. Now one line
+// may hold up to maxStdoutLine bytes; a longer one is dropped with a local
+// log line and reading goes on, and a real read error is reported as itself.
 func (a *ACPAdapter) readMessages() {
-	scanner := bufio.NewScanner(a.stdout)
-	scanner.Buffer(make([]byte, 1024*1024), 1024*1024) // 1MB buffer
+	reader := bufio.NewReaderSize(a.stdout, 64*1024)
 
-	for scanner.Scan() {
-		if !a.connected.Load() {
-			break
+	for a.connected.Load() {
+		line, over, total, err := readLine(reader, maxStdoutLine)
+		if total > 0 {
+			if over {
+				a.logDroppedLine(line, total)
+			} else if msg, ok := parseFrame(line); ok {
+				// Record the raw stdout line verbatim (only valid-JSON
+				// frames enter the script — debug noise the adapter drops
+				// would break replay).
+				a.recordFrame(replay.DirectionOut, json.RawMessage(line))
+				a.handleMessage(msg)
+			}
 		}
-
-		line := scanner.Text()
-
-		var msg map[string]interface{}
-		if err := json.Unmarshal([]byte(line), &msg); err != nil {
-			logger.Debug("[%s] Failed to parse JSON: %v", logger.ModACP, err)
-			continue
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			a.stdoutReadFailed(err)
+			return
 		}
-
-		// Record the raw stdout line verbatim (only valid-JSON frames enter
-		// the script — debug noise the adapter drops would break replay).
-		a.recordFrame(replay.DirectionOut, json.RawMessage(scanner.Bytes()))
-
-		a.handleMessage(msg)
 	}
 
 	// stdout EOF — the ACP connection is truly dead
@@ -832,14 +859,93 @@ func (a *ACPAdapter) readMessages() {
 			},
 		})
 	}
+}
 
-	if err := scanner.Err(); err != nil {
-		if a.connected.Load() {
-			logger.Warn("[%s] Scanner error: %v", logger.ModACP, err)
-		} else {
-			logger.Debug("[%s] Scanner closed (expected during disconnect): %v", logger.ModACP, err)
+// readLine reads one line of at most max bytes from r, however long the line
+// really is. A line longer than max is dropped: line then holds only its
+// first lineHeadBytes bytes (for the log that says what was lost) and over
+// says it was dropped; total is the line's true length. err is io.EOF at the
+// end of the stream, or a read error.
+func readLine(r *bufio.Reader, max int) (line []byte, over bool, total int64, err error) {
+	for {
+		chunk, more, readErr := r.ReadLine()
+		total += int64(len(chunk))
+		if !over {
+			if int64(len(line))+int64(len(chunk)) > int64(max) {
+				over = true
+				if len(line) > lineHeadBytes {
+					line = line[:lineHeadBytes]
+				}
+			} else {
+				line = append(line, chunk...)
+			}
+		}
+		if readErr != nil {
+			return line, over, total, readErr
+		}
+		if !more {
+			return line, over, total, nil
 		}
 	}
+}
+
+// parseFrame decodes one stdout line as a JSON-RPC frame. ok is false for
+// anything that is not a JSON object, which the adapter drops as debug noise.
+func parseFrame(line []byte) (map[string]interface{}, bool) {
+	var msg map[string]interface{}
+	if err := json.Unmarshal(line, &msg); err != nil {
+		logger.Debug("[%s] Failed to parse JSON: %v", logger.ModACP, err)
+		return nil, false
+	}
+	return msg, true
+}
+
+// logDroppedLine records, locally only, a stdout line dropped for running
+// past the cap: how many bytes it held and, when its head says it, the
+// JSON-RPC method it was carrying.
+func (a *ACPAdapter) logDroppedLine(head []byte, total int64) {
+	note := ""
+	if method := frameMethodOf(head); method != "" {
+		note = "（method " + method + "）"
+	}
+	logger.Warn("[%s] Dropped a %d-byte stdout line over the %d-byte cap%s; reading goes on",
+		logger.ModACP, total, maxStdoutLine, note)
+}
+
+// frameMethodOf pulls the JSON-RPC method name out of the head of a frame
+// that could not be kept whole; "" when the head does not name one.
+func frameMethodOf(head []byte) string {
+	var probe struct {
+		Method string `json:"method"`
+	}
+	if err := json.Unmarshal(head, &probe); err != nil {
+		return ""
+	}
+	return probe.Method
+}
+
+// stdoutReadFailed reports that stdout could not be read — a broken pipe, not
+// the engine's death — under its real name, and tears the engine down so no
+// orphan keeps running. It must never take the exit-code path: that reports a
+// death that did not happen (see readMessages).
+//
+// connected is deliberately left set here: Disconnect's teardown — kill the
+// process group, end the descendants, close stdin — runs only for a connected
+// adapter, so clearing the flag first (the old bug) skipped all of it and left
+// the engine running as an orphan. Disconnect clears the flag itself.
+func (a *ACPAdapter) stdoutReadFailed(err error) {
+	logger.Error("[%s] Reading engine stdout failed: %v", logger.ModACP, err)
+	if a.connected.Load() && !a.manualDisconnect.Load() {
+		a.emitMessage(Message{
+			Type:    MessageTypeError,
+			Content: fmt.Sprintf("读取引擎输出失败：%v", err),
+			Meta: map[string]interface{}{
+				"protocol": "acp",
+				"source":   "stdout",
+			},
+		})
+	}
+	go a.Disconnect()
 }
 
 // isCliProgressLog reports whether a stderr line is a CLI's structured
@@ -896,74 +1002,90 @@ func isAdapterHostLog(line string) bool {
 
 // readErrors reads stderr and only forwards actionable errors.
 // CLI debug output (object dumps, stack traces) is logged locally but not sent to the Web UI.
+// Lines are read with a bufio.Reader and truncated at maxStderrLine: the old
+// Scanner stopped at its default cap, and a reader that stops fills the pipe
+// and wedges the engine behind it (2026-12-05).
 func (a *ACPAdapter) readErrors() {
-	scanner := bufio.NewScanner(a.stderr)
-	for scanner.Scan() {
-		if !a.connected.Load() {
+	reader := bufio.NewReaderSize(a.stderr, 64*1024)
+	for a.connected.Load() {
+		raw, over, _, err := readLine(reader, maxStderrLine)
+		if over {
+			logger.Debug("[%s] stderr line over %d bytes truncated: %s…", logger.ModACP, maxStderrLine, string(raw[:min(len(raw), 200)]))
+		}
+		if len(raw) > 0 {
+			a.handleStderrLine(string(raw))
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				logger.Warn("[%s] Reading engine stderr failed: %v", logger.ModACP, err)
+			}
+			return
+		}
+	}
+}
+
+// handleStderrLine runs one stderr line through the filters and forwards what
+// survives as an error message.
+func (a *ACPAdapter) handleStderrLine(line string) {
+	// Skip informational hook messages that are not real errors
+	if strings.HasPrefix(line, "[PreToolUseHook]") || strings.HasPrefix(line, "[PostToolUseHook]") {
+		return
+	}
+
+	// Skip CLI structured progress logs (see isCliProgressLog) — progress
+	// is not an error, and forwarding it painted healthy sessions red.
+	if isCliProgressLog(line) {
+		logger.Debug("[%s] stderr progress (suppressed): %s", logger.ModACP, line)
+		return
+	}
+
+	// Skip adapter unreachable() dumps (see isAdapterUnreachableDump) —
+	// unrecognized engine events are adapter noise, not errors.
+	if isAdapterUnreachableDump(line) {
+		logger.Debug("[%s] stderr adapter dump (suppressed): %s", logger.ModACP, line)
+		return
+	}
+
+	// Skip adapter host-log lines (see isAdapterHostLog) — logger output,
+	// not errors; still visible in the bridge's own debug log for
+	// forensics.
+	if isAdapterHostLog(line) {
+		logger.Debug("[%s] stderr adapter host log (suppressed): %s", logger.ModACP, line)
+		return
+	}
+
+	// Skip npm non-error output (npm writes warn/info to stderr)
+	if strings.HasPrefix(line, "npm warn") || strings.HasPrefix(line, "npm info") || strings.HasPrefix(line, "npm notice") {
+		return
+	}
+
+	// Skip claude-code-acp debug dumps: indented object lines and multiline error headers
+	// e.g. "Error handling request {", "  method: 'session/prompt',", "    sessionId: '...'", "}"
+	// Also skip JS object fragments like "} {" that appear in multi-line error dumps
+	trimmed := strings.TrimSpace(line)
+	isStructural := true
+	for _, r := range trimmed {
+		if r != '{' && r != '}' && r != '[' && r != ']' && r != ',' && r != ':' {
+			isStructural = false
 			break
 		}
-		line := scanner.Text()
-
-		// Skip informational hook messages that are not real errors
-		if strings.HasPrefix(line, "[PreToolUseHook]") || strings.HasPrefix(line, "[PostToolUseHook]") {
-			continue
-		}
-
-		// Skip CLI structured progress logs (see isCliProgressLog) — progress
-		// is not an error, and forwarding it painted healthy sessions red.
-		if isCliProgressLog(line) {
-			logger.Debug("[%s] stderr progress (suppressed): %s", logger.ModACP, line)
-			continue
-		}
-
-		// Skip adapter unreachable() dumps (see isAdapterUnreachableDump) —
-		// unrecognized engine events are adapter noise, not errors.
-		if isAdapterUnreachableDump(line) {
-			logger.Debug("[%s] stderr adapter dump (suppressed): %s", logger.ModACP, line)
-			continue
-		}
-
-		// Skip adapter host-log lines (see isAdapterHostLog) — logger output,
-		// not errors; still visible in the bridge's own debug log for
-		// forensics.
-		if isAdapterHostLog(line) {
-			logger.Debug("[%s] stderr adapter host log (suppressed): %s", logger.ModACP, line)
-			continue
-		}
-
-		// Skip npm non-error output (npm writes warn/info to stderr)
-		if strings.HasPrefix(line, "npm warn") || strings.HasPrefix(line, "npm info") || strings.HasPrefix(line, "npm notice") {
-			continue
-		}
-
-		// Skip claude-code-acp debug dumps: indented object lines and multiline error headers
-		// e.g. "Error handling request {", "  method: 'session/prompt',", "    sessionId: '...'", "}"
-		// Also skip JS object fragments like "} {" that appear in multi-line error dumps
-		trimmed := strings.TrimSpace(line)
-		isStructural := true
-		for _, r := range trimmed {
-			if r != '{' && r != '}' && r != '[' && r != ']' && r != ',' && r != ':' {
-				isStructural = false
-				break
-			}
-		}
-		if strings.HasPrefix(line, "Error handling request") ||
-			strings.HasPrefix(line, "  ") ||
-			(len(trimmed) <= 6 && isStructural) {
-			logger.Debug("[%s] stderr (suppressed): %s", logger.ModACP, line)
-			continue
-		}
-
-		// Forward genuine stderr errors to Web UI
-		a.emitMessage(Message{
-			Type:    MessageTypeError,
-			Content: line,
-			Meta: map[string]interface{}{
-				"protocol": "acp",
-				"source":   "stderr",
-			},
-		})
 	}
+	if strings.HasPrefix(line, "Error handling request") ||
+		strings.HasPrefix(line, "  ") ||
+		(len(trimmed) <= 6 && isStructural) {
+		logger.Debug("[%s] stderr (suppressed): %s", logger.ModACP, line)
+		return
+	}
+
+	// Forward genuine stderr errors to Web UI
+	a.emitMessage(Message{
+		Type:    MessageTypeError,
+		Content: line,
+		Meta: map[string]interface{}{
+			"protocol": "acp",
+			"source":   "stderr",
+		},
+	})
 }
 
 // handleMessage processes incoming JSON-RPC messages

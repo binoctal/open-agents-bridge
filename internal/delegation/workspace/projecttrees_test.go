@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // newProjectFixture makes, below one directory: app (the main repository)
@@ -42,7 +43,7 @@ func newProjectFixture(t *testing.T) (base, app, lib, shared string) {
 
 func TestCreateProjectLaysOutSubmodulesAndSiblingsLikeTheSource(t *testing.T) {
 	_, app, lib, shared := newProjectFixture(t)
-	p, err := CreateProject(ProjectSpec{ConfigDir: t.TempDir(), Repo: app, Name: "x", Siblings: []string{shared, "/nowhere/at/all"}})
+	p, err := CreateProject(ProjectSpec{ConfigDir: t.TempDir(), Repo: app, ID: "dl-a1b2c3", Name: "x", Siblings: []string{shared, "/nowhere/at/all"}})
 	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
 	}
@@ -77,11 +78,11 @@ func TestCreateProjectLaysOutSubmodulesAndSiblingsLikeTheSource(t *testing.T) {
 
 func TestCreateProjectWithoutSiblingsKeepsTheSingleRepositoryLayout(t *testing.T) {
 	_, app, _, _ := newProjectFixture(t)
-	p, err := CreateProject(ProjectSpec{ConfigDir: t.TempDir(), Repo: app, Name: "x"})
+	p, err := CreateProject(ProjectSpec{ConfigDir: t.TempDir(), Repo: app, ID: "dl-b2c3d4", Name: "x"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Root != p.Main.Path || !strings.HasPrefix(filepath.Base(p.Main.Path), "delegate-x-") {
+	if p.Root != p.Main.Path || filepath.Base(p.Main.Path) != "b2c3d4" {
 		t.Fatalf("root %s main %s", p.Root, p.Main.Path)
 	}
 	if len(p.Repos) != 1 || p.Repos[0].Rel != "lib" {
@@ -91,21 +92,60 @@ func TestCreateProjectWithoutSiblingsKeepsTheSingleRepositoryLayout(t *testing.T
 
 func TestOnlyKeepsTheNamedRepositoriesAndRefusesUnknownNames(t *testing.T) {
 	_, app, _, shared := newProjectFixture(t)
-	p, err := CreateProject(ProjectSpec{ConfigDir: t.TempDir(), Repo: app, Name: "x", Siblings: []string{shared}, Only: []string{"shared"}})
+	p, err := CreateProject(ProjectSpec{ConfigDir: t.TempDir(), Repo: app, ID: "dl-c3d4e5", Name: "x", Siblings: []string{shared}, Only: []string{"shared"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(p.Repos) != 1 || p.Repos[0].Kind != KindSibling {
 		t.Fatalf("repos: %+v", p.Repos)
 	}
-	if _, err := CreateProject(ProjectSpec{ConfigDir: t.TempDir(), Repo: app, Name: "y", Only: []string{"lib,nope"}}); err == nil || !strings.Contains(err.Error(), "nope") {
+	if _, err := CreateProject(ProjectSpec{ConfigDir: t.TempDir(), Repo: app, ID: "dl-d4e5f6", Name: "y", Only: []string{"lib,nope"}}); err == nil || !strings.Contains(err.Error(), "nope") {
 		t.Fatalf("unknown --only name: %v", err)
+	}
+}
+
+// The short workspace directory (2026-12-05): a new delegation's worktrees go
+// in wt/<the first eight of the repo key>/<the id without dl->, so the path
+// below the workspace stays short — dl-ey3kkv ran past a file system's name
+// limit with the old worktrees/<key>/delegate-<name>-<timestamp> layout. The
+// branch keeps its old name, and a directory that is taken gets a suffix.
+func TestCreateProjectUsesAShortDirectoryNamedAfterTheDelegation(t *testing.T) {
+	_, app, _, _ := newProjectFixture(t)
+	configDir := t.TempDir()
+	freezeTime(t, time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC))
+	p, err := CreateProject(ProjectSpec{ConfigDir: configDir, Repo: app, ID: "dl-9z8y7x", Name: "gate-hook"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(configDir, p.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join("wt", repoKey(app)[:8], "9z8y7x"); rel != want {
+		t.Fatalf("the workspace directory is %s, want %s", rel, want)
+	}
+	if len(rel) > 32 {
+		t.Fatalf("the workspace directory %s is longer than 32 bytes", rel)
+	}
+	// The branch is named the way it always was.
+	if p.Main.Branch != "delegate/gate-hook-20261205-120000" {
+		t.Fatalf("the branch is %s", p.Main.Branch)
+	}
+
+	// A delegation of the same id whose directory is already there — an init
+	// that died before its record was written — gets a different directory.
+	second, err := CreateProject(ProjectSpec{ConfigDir: configDir, Repo: app, ID: "dl-9z8y7x", Name: "other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Root == p.Root || !strings.HasPrefix(filepath.Base(second.Root), "9z8y7x-") {
+		t.Fatalf("the colliding workspace is %s, want a suffix on %s", second.Root, p.Root)
 	}
 }
 
 func TestChangedFilesAndFingerprintSeeEveryRepository(t *testing.T) {
 	_, app, _, shared := newProjectFixture(t)
-	p, err := CreateProject(ProjectSpec{ConfigDir: t.TempDir(), Repo: app, Name: "x", Siblings: []string{shared}})
+	p, err := CreateProject(ProjectSpec{ConfigDir: t.TempDir(), Repo: app, ID: "dl-e5f6a7", Name: "x", Siblings: []string{shared}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +170,7 @@ func TestChangedFilesAndFingerprintSeeEveryRepository(t *testing.T) {
 
 func TestCommitReposCommitsSubmodulesFirstAndMovesThePointer(t *testing.T) {
 	_, app, lib, shared := newProjectFixture(t)
-	p, err := CreateProject(ProjectSpec{ConfigDir: t.TempDir(), Repo: app, Name: "x", Siblings: []string{shared}})
+	p, err := CreateProject(ProjectSpec{ConfigDir: t.TempDir(), Repo: app, ID: "dl-f6a7b8", Name: "x", Siblings: []string{shared}})
 	if err != nil {
 		t.Fatal(err)
 	}

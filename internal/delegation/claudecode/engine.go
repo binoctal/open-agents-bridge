@@ -33,6 +33,11 @@ const (
 	// it a session whose platform is elsewhere still tries to reach the
 	// engine maker's own API host; with it, it does not.
 	envNonEssential = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
+	// envSessionID is the session id Claude Code gives every process it
+	// starts — its Bash commands and its MCP servers alike — with the same
+	// value its PreToolUse hooks read (ADR 0011: the gate and the spans
+	// report speak of the commander session).
+	envSessionID = "CLAUDE_CODE_SESSION_ID"
 )
 
 // credentials are the three ways a profile authenticates. They are equals:
@@ -438,6 +443,18 @@ func (e *Engine) ModelIn(reported string) string {
 // environment ("" when it inherited none).
 func (e *Engine) CommanderHost(env []string) string {
 	return hostOf(baseURLOf(env))
+}
+
+// SessionID is the id of the Claude Code session a process belongs to (its
+// envSessionID): the session a delegation command or an MCP tool call runs
+// in, "" outside one.
+func (e *Engine) SessionID(env []string) string {
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, envSessionID+"="); ok {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 // ExecutorHost is the interface host of an executor profile ("" when the
