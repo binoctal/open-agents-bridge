@@ -218,6 +218,11 @@ type Bridge struct {
 	// Per-session FIFO lanes for prompts (see enqueuePrompt).
 	promptLanes   map[string]*promptLane
 	promptLanesMu sync.Mutex
+	// promptBusy and queueEmit replace the engine check and the
+	// session:queue_state send in tests.
+	promptBusy func(sessionID string) bool
+	queueEmit  func(sessionID string, items []queueItem, sent *promptJob)
+	promptPoll time.Duration
 
 	// ADR 0008 §5: ordinary sessions' "continue after the quota resets".
 	quotaResume *quotaResumer
@@ -1524,7 +1529,13 @@ func (b *Bridge) handleMessage(msg Message) {
 		b.handleSessionResume(msg)
 	case "session:send":
 		b.quotaResume.UserSent(sessionIDOf(msg))
-		b.enqueuePrompt(msg, b.handleSessionSend)
+		if p, _ := msg.Payload.(map[string]interface{}); p != nil && p["interrupt"] == true {
+			b.interruptWithPrompt(msg, b.handleSessionSend)
+		} else {
+			b.enqueuePrompt(msg, b.handleSessionSend)
+		}
+	case "session:queue_edit":
+		b.handleQueueEdit(msg)
 	case "session:quota_resume":
 		b.handleQuotaResume(msg)
 	case "session:stop":
@@ -1532,6 +1543,7 @@ func (b *Bridge) handleMessage(msg Message) {
 	case "session:spec_update":
 		b.handleSessionSpecUpdate(msg)
 	case "session:cancel":
+		b.pausePromptLane(sessionIDOf(msg))
 		b.handleSessionCancel(msg)
 	case "session:resize":
 		b.handleSessionResize(msg)
@@ -2293,6 +2305,7 @@ func (b *Bridge) handleSessionStop(msg Message) {
 	b.forgetSessionPermissions(sessionID)
 	b.reclaimIsolatedSession(sessionID)
 	b.quotaResume.Forget(sessionID)
+	b.clearPromptLane(sessionID)
 
 	// Send session stopped notification
 	b.sendMessage(Message{
@@ -2879,6 +2892,15 @@ func (b *Bridge) handleChatSend(msg Message) {
 }
 
 func (b *Bridge) sendMessage(msg Message) error {
+	// A session that reports an error holds what is queued for it.
+	if msg.Type == "session:error" {
+		if p, ok := msg.Payload.(map[string]interface{}); ok {
+			if id, _ := p["sessionId"].(string); id != "" {
+				b.pausePromptLane(id)
+			}
+		}
+	}
+
 	// Phase 1: Prepare data without any lock
 	data, err := json.Marshal(msg)
 	if err != nil {
