@@ -178,7 +178,7 @@ func TestInitializeAnswersTheClientsVersionAndTools(t *testing.T) {
 			}
 		}
 	}
-	want := "delegate_list delegate_status delegate_init delegate_start delegate_send delegate_wait delegate_criteria delegate_cancel delegate_merge delegate_archive delegate_decide"
+	want := "delegate_list delegate_status delegate_init delegate_start delegate_send delegate_wait delegate_criteria delegate_cancel delegate_unlock delegate_merge delegate_archive delegate_decide"
 	if strings.Join(names, " ") != want {
 		t.Fatalf("tools = %v", names)
 	}
@@ -225,6 +225,7 @@ func TestToolsRefuseArgumentsTheyDoNotTake(t *testing.T) {
 		{"delegate_wait", map[string]any{"id": "dl-a1b2c3", "force": true}, "不接受这些参数：force"},
 		{"delegate_send", map[string]any{"id": "dl-a1b2c3", "message": "m"}, "缺少参数：role"},
 		{"delegate_merge", map[string]any{"id": "dl-a1b2c3"}, "缺少参数：commit_message"},
+		{"delegate_unlock", map[string]any{"id": "dl-a1b2c3"}, "缺少参数：user_said"},
 		{"delegate_status", map[string]any{"bogus": 1}, "参数读不懂"},
 	} {
 		tr := s.tool(i+1, c.tool, c.args)

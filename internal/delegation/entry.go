@@ -45,8 +45,9 @@ const (
 	CmdCancel = "cancel"
 	CmdOpen   = "open"
 	CmdMerge  = "merge"
-	// CmdUnlock releases the rework gate; it comes in online only, from a
-	// person on the web (remote.go), and is not one of EntryCommands.
+	// CmdUnlock releases the rework gate: from a person on the web
+	// (remote.go), or locally once the person said in the conversation to go
+	// on, with their words (--user-said).
 	CmdUnlock = "unlock"
 	// CmdArchive removes the worktrees of a delegation and keeps its
 	// branches and records; CmdPrune archives every delegation that can go
@@ -67,7 +68,7 @@ const (
 )
 
 // EntryCommands lists the commands in the order the help shows them.
-var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdWait, CmdStatus, CmdList, CmdCriteria, CmdLog, CmdCancel, CmdDecide, CmdOpen, CmdMerge, CmdArchive, CmdPrune}
+var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdWait, CmdStatus, CmdList, CmdCriteria, CmdLog, CmdCancel, CmdUnlock, CmdDecide, CmdOpen, CmdMerge, CmdArchive, CmdPrune}
 
 // Codes of an error reply. UNSUPPORTED means the command and the bridge do
 // not speak the same protocol.
@@ -162,7 +163,8 @@ type EntryRequest struct {
 	// SessionID of its environment), filled by the client: the gate and the
 	// spans report speak of the commander session (ADR 0011).
 	SessionID string `json:"sessionId,omitempty"`
-	// ReasonKind and Reason are the --reason-kind and --reason of decide.
+	// ReasonKind and Reason are the --reason-kind and --reason of decide;
+	// Reason is also unlock's --user-said.
 	ReasonKind string `json:"reasonKind,omitempty"`
 	Reason     string `json:"reason,omitempty"`
 }
@@ -211,6 +213,13 @@ func (r EntryRequest) problem() (code, message string) {
 	case CmdCancel, CmdWait, CmdCriteria:
 		if !ValidID(r.DelegationID) {
 			return badID()
+		}
+	case CmdUnlock:
+		switch {
+		case !ValidID(r.DelegationID):
+			return badID()
+		case strings.TrimSpace(r.Reason) == "":
+			return ErrCodeBadRequest, ErrUnlockUserSaid.Error()
 		}
 	case CmdLog:
 		switch {
@@ -728,6 +737,8 @@ func (e *Entry) dispatch(ctx context.Context, req EntryRequest, out replyWriter,
 		e.log(req, out, buf)
 	case CmdCancel:
 		e.cancel(req, out)
+	case CmdUnlock:
+		e.unlock(req, out)
 	case CmdInit:
 		e.init(ctx, req, out)
 	case CmdOpen:

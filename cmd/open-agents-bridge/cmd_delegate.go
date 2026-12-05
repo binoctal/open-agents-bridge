@@ -292,6 +292,14 @@ With no round under way it prints the result of the latest one.`,
 			`Cancels the round of a delegation that is running, or waiting to
 run.`,
 			"machine", "id"),
+		delegateCommand("unlock --id <id> --user-said \"<text>\"",
+			"Release the rework gate of a delegation, as the user said to",
+			`Releases the rework gate of a delegation that stopped taking
+implementer rounds after too many failed checks in a row. Run it only after
+the user said, in the conversation, to go on: --user-said carries their
+words, kept with the unlock. The failures so far stop counting. The user can
+also unlock it on the web.`,
+			"machine", "id", "user-said"),
 		delegateCommand("open [--id <id>] [-- <argument>...]",
 			"Start a main session the way the commander's row says",
 			`Starts a Claude Code main session in this directory, with the
@@ -750,7 +758,7 @@ type delegateFlags struct {
 	force, yes, self                              bool
 	all, asJSON, asLine                           bool
 	only, commitMessage                           string
-	reasonKind, reason                            string
+	reasonKind, reason, userSaid                  string
 	run                                           int
 }
 
@@ -808,6 +816,8 @@ func (f *delegateFlags) define(cmd *cobra.Command, name string) {
 		flags.BoolVar(&f.asJSON, "json", false, "Print the result as JSON")
 	case "line":
 		flags.BoolVar(&f.asLine, "line", false, "Print one line for a status bar")
+	case "user-said":
+		flags.StringVar(&f.userSaid, "user-said", "", "The user's words saying to go on (kept with the unlock)")
 	case "reason":
 		flags.StringVar(&f.reason, "reason", "", "One line saying why this session does the work itself (kept on this machine)")
 	}
@@ -872,6 +882,14 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 		if f.id == "" {
 			return f.usage(cmd, "--id is required: the id printed by delegate init")
 		}
+	case delegation.CmdUnlock:
+		switch {
+		case f.id == "":
+			return f.usage(cmd, "--id is required: the id printed by delegate init")
+		case strings.TrimSpace(f.userSaid) == "":
+			return f.usage(cmd, "--user-said is required: the user's words saying to go on")
+		}
+		call.Reason = f.userSaid
 	case delegation.CmdDecide:
 		switch {
 		case !f.self:

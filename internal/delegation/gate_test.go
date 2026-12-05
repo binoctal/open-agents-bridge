@@ -191,6 +191,9 @@ func TestReworkGateHoldsTheImplementerUntilUnlocked(t *testing.T) {
 	if _, err := r.m.Unlock(r.id, "", "session"); !errors.Is(err, ErrUnlockOrigin) {
 		t.Fatalf("Unlock by a session = %v, want refused", err)
 	}
+	if _, err := r.m.Unlock(r.id, " ", UnlockOriginConversation); !errors.Is(err, ErrUnlockUserSaid) {
+		t.Fatalf("Unlock from the conversation without the user's words = %v, want refused", err)
+	}
 	g, err := r.m.Unlock(r.id, "换个思路：先修 x", UnlockOriginUser)
 	if err != nil || g.Blocked || g.FailStreak != 0 {
 		t.Fatalf("Unlock = %+v, %v", g, err)
@@ -226,15 +229,43 @@ func TestRemoteUnlockOnlyFromAPersonOnTheWeb(t *testing.T) {
 			t.Errorf("%s: problem code %q, want ok=%v", c.name, code, c.ok)
 		}
 	}
-	// The local entry knows no unlock.
+	// The local entry takes an unlock only with the user's words.
 	req := EntryRequest{V: EntryVersion, RequestID: "r", Command: CmdUnlock, DelegationID: "dl-abc123"}
 	if code, _ := req.problem(); code == "" {
-		t.Error("local entry accepted unlock")
+		t.Error("local entry accepted an unlock without the user's words")
 	}
-	for _, c := range EntryCommands {
-		if c == CmdUnlock {
-			t.Error("unlock listed among the local commands")
+}
+
+// The person says in the conversation to go on: the commander unlocks through
+// the local entry with their words, and the unlock records where it came from.
+func TestEntryUnlockFromTheConversation(t *testing.T) {
+	er := newEntryRig(t)
+	r := er.rig
+	withVerify(t, r, "test -f no-such-file")
+	for i := 0; i < 3; i++ {
+		r.plan(RoleImplementer, script("work", "text 做完了"))
+		r.wait(r.submit(RoleImplementer, "work"))
+	}
+	var res UnlockResult
+	ask := func(words string) {
+		t.Helper()
+		blob := dialEntry(t, er.entry).ask(EntryRequest{V: EntryVersion, RequestID: "u-" + words, Command: CmdUnlock, DelegationID: r.id, Reason: words})
+		res = UnlockResult{}
+		if err := json.Unmarshal(blob, &res); err != nil {
+			t.Fatal(err)
 		}
+	}
+	ask("继续，换个思路先修 x")
+	if res.Status != "ok" || res.Gate == nil || res.Gate.Blocked {
+		t.Fatalf("unlock = %+v", res)
+	}
+	d, _ := er.store.Load(r.id)
+	if len(d.Unlocks) != 1 || d.Unlocks[0].Origin != UnlockOriginConversation || d.Unlocks[0].Note != "继续，换个思路先修 x" {
+		t.Fatalf("unlocks = %+v", d.Unlocks)
+	}
+	ask("再来")
+	if res.Status != StatusFailed || !strings.Contains(res.Reason, ErrNotBlocked.Error()) {
+		t.Fatalf("unlock of an open gate = %+v", res)
 	}
 }
 

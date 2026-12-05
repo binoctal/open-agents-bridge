@@ -9,7 +9,8 @@ import (
 
 // The rework gate (docs/delegation-loop-hardening-proposal.md, proposal 1):
 // after too many failed checks in a row the bridge stops taking implementer
-// rounds until a person unlocks the delegation on the web. One retry fixes
+// rounds until a person unlocks it — on the web, or by telling the commander
+// in the conversation to go on (delegate unlock --user-said). One retry fixes
 // most slips; a third failure in a row says the plan, not the attempt, is
 // wrong, and the commander must not spin on it alone.
 
@@ -23,6 +24,10 @@ const StatusNeedsHuman = "needs_human"
 
 // UnlockOriginUser marks an unlock a person made from the web.
 const UnlockOriginUser = "user"
+
+// UnlockOriginConversation marks an unlock the commander made because the
+// person said, in the conversation, to go on; the note holds their words.
+const UnlockOriginConversation = "conversation"
 
 // Unlock is one release of the rework gate. Failures before At no longer
 // count.
@@ -70,7 +75,7 @@ func (e *GateError) Error() string {
 	for _, f := range e.Gate.Failures {
 		fmt.Fprintf(&b, "第 %d 轮（%s）：%s。", f.Run, f.Role, f.Summary)
 	}
-	b.WriteString("请把情况告诉用户：在网页「委托」页解锁后才能继续；也可以先发一个调研轮（--explore）弄清原因。")
+	b.WriteString("请把情况告诉用户，问要不要继续：用户在对话里说继续，就用 delegate unlock --user-said \"<用户原话>\" 解锁（用户也可以在网页「委托」页解锁）；也可以先发一个调研轮（--explore）弄清原因。")
 	return b.String()
 }
 
@@ -163,16 +168,23 @@ func verifyFailSummary(v VerifyResult) string {
 }
 
 // ErrUnlockOrigin: only a person on the web unlocks a delegation.
-var ErrUnlockOrigin = errors.New("只有用户在网页上可以解锁委托；指挥者不能给自己解锁")
+var ErrUnlockOrigin = errors.New("解锁只能来自用户：在网页上点，或用户在对话里说了继续（delegate unlock --user-said）")
+
+// ErrUnlockUserSaid: an unlock from the conversation carries the person's words.
+var ErrUnlockUserSaid = errors.New("对话里解锁要带上用户同意继续的原话（--user-said）；用户没开口，指挥者不能给自己解锁")
 
 // ErrNotBlocked: there is nothing to unlock.
 var ErrNotBlocked = errors.New("这个委托没有被返工闸门暂停，不需要解锁")
 
 // Unlock releases the rework gate of a delegation: the failures so far stop
-// counting. Only an unlock that came from a person on the web is accepted.
+// counting. An unlock comes from a person on the web, or from the
+// conversation with the person's words in the note.
 func (m *Manager) Unlock(delegationID, note, origin string) (Gate, error) {
-	if origin != UnlockOriginUser {
+	switch {
+	case origin != UnlockOriginUser && origin != UnlockOriginConversation:
 		return Gate{}, ErrUnlockOrigin
+	case origin == UnlockOriginConversation && strings.TrimSpace(note) == "":
+		return Gate{}, ErrUnlockUserSaid
 	}
 	m.submitMu.Lock()
 	defer m.submitMu.Unlock()

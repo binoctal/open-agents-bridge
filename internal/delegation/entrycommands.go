@@ -400,3 +400,23 @@ func (e *Entry) cancel(req EntryRequest, out replyWriter) {
 	}
 	_ = out.result(res)
 }
+
+// unlock releases the rework gate because the person said, in the
+// conversation, to go on; their words are kept with the unlock.
+func (e *Entry) unlock(req EntryRequest, out replyWriter) {
+	u, ok := e.opt.Rounds.(Unlocker)
+	if !ok {
+		_ = out.errorReply(ErrCodeUnsupported, "这个 bridge 没有返工闸门")
+		return
+	}
+	res := UnlockResult{Command: CmdUnlock, DelegationID: req.DelegationID, Status: "ok"}
+	gate, err := u.Unlock(req.DelegationID, req.Reason, UnlockOriginConversation)
+	if err != nil {
+		res.Status, res.Reason = StatusFailed, err.Error()
+	}
+	if err == nil || errors.Is(err, ErrNotBlocked) {
+		res.Gate = &gate
+	}
+	_ = out.result(res)
+	e.opt.Logf("委托 %s 收到对话里的解锁（%s）", req.DelegationID, res.Status)
+}
