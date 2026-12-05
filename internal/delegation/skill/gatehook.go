@@ -262,6 +262,12 @@ func writeSettings(path string, root map[string]json.RawMessage) error {
 	if err != nil {
 		return err
 	}
+	return writeSettingsBytes(path, append(data, '\n'))
+}
+
+// writeSettingsBytes puts data in place as the settings file, the way
+// writeSettings says.
+func writeSettingsBytes(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -280,7 +286,7 @@ func writeSettings(path string, root map[string]json.RawMessage) error {
 		return err
 	}
 	tmp := f.Name()
-	_, werr := f.Write(append(data, '\n'))
+	_, werr := f.Write(data)
 	if werr == nil {
 		werr = f.Chmod(perm)
 	}

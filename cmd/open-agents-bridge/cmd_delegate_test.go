@@ -69,6 +69,8 @@ func newCLI(t *testing.T) *cli {
 	t.Setenv("HOME", home)
 	t.Setenv("OPEN_AGENTS_MACHINE", "")
 	t.Setenv("SESSION_TOKEN", "")
+	// The Claude Code settings are the ones of this home.
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	if err := config.SaveMachine(testMachineName, &config.Config{MachineID: testMachineID}); err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +239,7 @@ func TestDelegateCommandsTakeOnlyTheirOwnFlags(t *testing.T) {
 		"setup":      {"help", "off", "repo"},
 		"start":      {"explore", "help", "id", "keep-running", "machine", "message", "readback"},
 		"status":     {"help", "id", "machine"},
-		"statusline": {"help", "machine"},
+		"statusline": {"help", "install", "machine"},
 		"wait":       {"help", "id", "machine"},
 	}
 	commands := delegateCommands(t)

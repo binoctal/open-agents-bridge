@@ -359,6 +359,7 @@ type statuslineInput struct {
 // is not running, is slow, or the project has no delegation.
 func newDelegateStatuslineCmd() *cobra.Command {
 	var machine string
+	var install bool
 	cmd := &cobra.Command{
 		Use:   "statusline",
 		Short: "Print the delegations of this project on one line, for the Claude Code status line",
@@ -371,11 +372,19 @@ Claude Code settings:
 It reads the directory from what Claude Code gives on the standard input
 (workspace.current_dir), or uses this directory. It prints nothing and exits
 0 when the bridge is not running, does not answer within two seconds, or the
-project has no delegation.`,
+project has no delegation.
+
+With --install it writes that statusLine into your Claude Code user settings
+(the settings.json of CLAUDE_CONFIG_DIR, or of ~/.claude) when they have none.
+A statusLine of your own is never replaced: Claude Code runs one command
+there, so --install says how to show both and changes nothing.`,
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if install {
+				return installStatusline(cmd.OutOrStdout())
+			}
 			dir := ""
 			if data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 1<<20)); err == nil {
 				var in statuslineInput
@@ -404,7 +413,62 @@ project has no delegation.`,
 		},
 	}
 	cmd.Flags().StringVarP(&machine, "machine", "d", "", "Machine whose bridge to ask (default: OPEN_AGENTS_MACHINE)")
+	cmd.Flags().BoolVar(&install, "install", false, "write this status line into your Claude Code settings, when they have no statusLine")
 	return cmd
+}
+
+// statuslineProgram is how the statusLine names this program: by its name
+// when the PATH finds it, so an upgrade that moves the binary keeps the line
+// working, and by its path otherwise.
+func statuslineProgram() string {
+	if _, err := exec.LookPath("open-agents-bridge"); err == nil {
+		return "open-agents-bridge"
+	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		return exe
+	}
+	return "open-agents-bridge"
+}
+
+// installStatusline is `delegate statusline --install`.
+func installStatusline(out io.Writer) error {
+	claudeDir, err := skill.ClaudeConfigDir()
+	if err != nil {
+		return err
+	}
+	command := skill.StatuslineCommand(statuslineProgram())
+	path, outcome, existing, err := skill.InstallStatusline(claudeDir, command)
+	if err != nil {
+		return &delegation.ExitError{Code: delegation.ExitFailed, Message: err.Error()}
+	}
+	switch outcome {
+	case skill.StatuslineUnchanged:
+		fmt.Fprintf(out, "状态栏已经在显示委托进度：%s\n", path)
+	case skill.StatuslineRefused:
+		fmt.Fprintf(out, "%s 里已经有你自己的状态栏，没有改动它。\n%s\n", path, skill.StatuslineCombineHint(existing, command))
+		return &delegation.ExitError{Code: delegation.ExitFailed, Message: "没有安装：statusLine 已经有别的命令"}
+	default:
+		fmt.Fprintf(out, "已把委托状态栏写进 %s\n重开 Claude Code 会话后，状态栏会显示当前项目的委托进度（bridge 在跑、项目有委托时）。\n", path)
+	}
+	return nil
+}
+
+// statuslineHint is the one line that tells a person the status bar does not
+// show delegations yet, or "" when it does, or when the settings cannot be
+// read (a hint is never worth an error).
+func statuslineHint() string {
+	claudeDir, err := skill.ClaudeConfigDir()
+	if err != nil {
+		return ""
+	}
+	state, _, err := skill.StatuslineState(claudeDir)
+	if err != nil || state == skill.StatuslineOurs {
+		return ""
+	}
+	if state == skill.StatuslineForeign {
+		return "提示：Claude Code 状态栏是你自己的命令，没有显示委托进度；open-agents-bridge delegate statusline --install 会说明怎么两者都显示"
+	}
+	return "提示：Claude Code 状态栏还没显示委托进度；运行 open-agents-bridge delegate statusline --install 打开它"
 }
 
 // newDelegateGateCheckCmd is `delegate gate-check`: the PreToolUse hook that
@@ -806,7 +870,17 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 			return f.usage(cmd, "--reason is required: one line saying why")
 		}
 	}
-	return newDelegateClient().Run(call)
+	err := newDelegateClient().Run(call)
+	// The readiness check and the stage view say once more, on the standard
+	// error, that the status bar can show delegations. The result and the
+	// exit code stay as they were.
+	if err == nil && (call.Command == delegation.CmdStatus && call.DelegationID == "" ||
+		call.Command == delegation.CmdList && call.View == delegation.ViewText) {
+		if hint := statuslineHint(); hint != "" {
+			fmt.Fprintln(cmd.ErrOrStderr(), hint)
+		}
+	}
+	return err
 }
 
 // usage is a command line that is wrong. The reason and the usage of the
