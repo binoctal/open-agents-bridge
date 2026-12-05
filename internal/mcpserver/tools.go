@@ -11,6 +11,7 @@ import (
 const instructions = `open-agents 委托：把一块工作交给便宜模型的执行者去做，再让评审者、验收者看。
 工具与 open-agents-bridge delegate 的子命令一一对应，检查与结果完全相同；拆任务、派给谁、改计划、判定验收都由你决定。
 看这个项目的委托进度（不用编号）用 delegate_list。常见顺序：delegate_status（这台电脑能否开始）→ delegate_init（建委托工作区，得到委托编号）→ delegate_start（任务书交给执行者，立即返回）→ delegate_wait（等这一轮结束，读结果）→ delegate_send 给评审者/验收者 → delegate_wait → delegate_merge → delegate_archive。适合自己做的工作先记一条 delegate_decide，改代码才不被闸门拦。
+第一轮实现之后完成标准冻结：再写【完成标准】时，原文一律用 delegate_criteria 取、整段贴进去，不要凭记忆重写。
 start/send 交出这一轮就返回；delegate_wait 可能要很久，Claude Code 会把它转到后台，结束时通知你。任务书的格式见委托工作区里的 delegate-task 技能，格式不对会被拒（退出码 2）。
 需要 bridge 已在这台电脑上运行；这些工具不会代为启动 bridge。`
 
@@ -89,6 +90,9 @@ var tools = []tool{
 	{name: "delegate_wait", command: delegation.CmdWait,
 		description: "等这个委托当前这一轮结束（或因额度暂停），返回这一轮的结果；没有轮次在跑时返回最近一轮的结果。可能要很久；它从不停止这一轮。结果里的 problems 是这一轮遇到的问题（额度、排队、被拒、失败、超时等），每条都要告诉用户。",
 		props:       []string{"id", "machine"}, required: []string{"id"}},
+	{name: "delegate_criteria", command: delegation.CmdCriteria,
+		description: "只读：打印这个委托冻结的全部完成标准原文（作废的也在），已经是【完成标准】一段，原样贴进下一条带完成标准的任务书，只在原文后标「作废」或接着新增编号。还没冻结（第一轮实现之前）时什么都不打印，进度里说明原因。",
+		props:       []string{"id", "machine"}, required: []string{"id"}},
 	{name: "delegate_cancel", command: delegation.CmdCancel,
 		description: "取消这个委托正在跑或在排队的那一轮。",
 		props:       []string{"id", "machine"}, required: []string{"id"}},
@@ -124,7 +128,7 @@ func toolList() []map[string]any {
 			schema["required"] = t.required
 		}
 		entry := map[string]any{"name": t.name, "description": t.description, "inputSchema": schema}
-		if t.command == delegation.CmdStatus || t.command == delegation.CmdWait || t.command == delegation.CmdList {
+		if t.command == delegation.CmdStatus || t.command == delegation.CmdWait || t.command == delegation.CmdList || t.command == delegation.CmdCriteria {
 			entry["annotations"] = map[string]any{"readOnlyHint": true}
 		}
 		list = append(list, entry)

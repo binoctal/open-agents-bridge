@@ -88,6 +88,7 @@ open-agents-bridge service uninstall # 卸载服务
 | `delegate send --id <id> --role <role> --message <file>` | 给 `implementer`（执行者）、`reviewer`（评审者）或 `acceptor`（验收者）一个任务。`--fresh` 从新的执行者会话开始，不接着上一个。`--explore`（仅执行者，`start` 也可用）是调研轮：执行者只读代码、交回报告，用单独的会话；工作区有改动则这一轮判失败。 |
 | `delegate status [--id <id>]` | 查看一个委托；不带 `--id` 时查看这台电脑现在能不能开始委托。 |
 | `delegate log --id <id> [--run <n>]` | 查看一轮的记录。`--follow` 一直显示到这一轮结束。 |
+| `delegate criteria --id <id> [--json]` | 只读：打印第一轮实现时冻结的完成标准原文（作废的也在），已是【完成标准】一段，原样贴进下一条带完成标准的任务书。冻结标准的原文被改了，任务书会被拒，拒绝说明给出冻结时原文和差别。 |
 | `delegate cancel --id <id>` | 取消正在跑或排队等待的一轮。 |
 | `delegate merge --id <id> --commit-message <text>` | 合回：把各仓库的改动分别提交到各自的委托分支——先子模块、再兄弟仓库、最后主仓库（带上子模块的新指针）。不动原检出；结果列出各仓库的提交和合进原仓库的命令。有轮次在跑或排队时拒绝。仅限本机。 |
 | `delegate archive --id <id> [--force]` | 归档：删掉这个委托的工作树，分支和记录保留，之后不再接新的轮次。工作树里有没提交的改动、或分支没被原仓库别的分支包含时拒绝，`--force` 强制；有轮次在跑或排队时一律拒绝。 |
@@ -124,7 +125,7 @@ open-agents-bridge service uninstall # 卸载服务
 | 2 | 命令行写错了 |
 | 3 | bridge 没有在运行，或版本不一致 |
 
-**MCP。** `open-agents-bridge mcp` 在标准输入输出上提供一个 MCP 服务，把同样的命令作为工具交给主会话：`delegate_status`、`delegate_init`、`delegate_start`、`delegate_send`、`delegate_wait`、`delegate_cancel`、`delegate_merge`、`delegate_archive`。每个工具跑同名命令，检查完全相同；答复是命令打印的内容、非 0 时的退出码和最后 40 行进度。`delegate_start` 与 `delegate_send` 交出这一轮就返回 `{"command","delegationId","run","role","status":"queued"|"running"}`；`delegate_wait` 跟到这一轮结束（Claude Code 会把超过两分钟的调用转到后台，结束时通知会话）。和命令一样，这些工具不会代为启动 bridge。接到 Claude Code：`claude mcp add open-agents -- open-agents-bridge mcp`。比这些工具旧的 bridge 收到 `delegate_start` 会一直跟到这一轮结束，而不是立即返回。
+**MCP。** `open-agents-bridge mcp` 在标准输入输出上提供一个 MCP 服务，把同样的命令作为工具交给主会话：`delegate_list`、`delegate_status`、`delegate_init`、`delegate_start`、`delegate_send`、`delegate_wait`、`delegate_criteria`、`delegate_cancel`、`delegate_merge`、`delegate_archive`、`delegate_decide`。每个工具跑同名命令，检查完全相同；答复是命令打印的内容、非 0 时的退出码和最后 40 行进度。`delegate_start` 与 `delegate_send` 交出这一轮就返回 `{"command","delegationId","run","role","status":"queued"|"running"}`；`delegate_wait` 跟到这一轮结束（Claude Code 会把超过两分钟的调用转到后台，结束时通知会话）。和命令一样，这些工具不会代为启动 bridge。接到 Claude Code：`claude mcp add open-agents -- open-agents-bridge mcp`。比这些工具旧的 bridge 收到 `delegate_start` 会一直跟到这一轮结束，而不是立即返回。
 
 **已知取舍。**
 

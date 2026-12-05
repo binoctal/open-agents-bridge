@@ -178,7 +178,7 @@ func TestInitializeAnswersTheClientsVersionAndTools(t *testing.T) {
 			}
 		}
 	}
-	want := "delegate_list delegate_status delegate_init delegate_start delegate_send delegate_wait delegate_cancel delegate_merge delegate_archive delegate_decide"
+	want := "delegate_list delegate_status delegate_init delegate_start delegate_send delegate_wait delegate_criteria delegate_cancel delegate_merge delegate_archive delegate_decide"
 	if strings.Join(names, " ") != want {
 		t.Fatalf("tools = %v", names)
 	}
@@ -354,5 +354,38 @@ func TestCallsUnderWayAnswerAfterTheInputEnds(t *testing.T) {
 	_ = json.Unmarshal(r.Result, &tr)
 	if tr.IsError || len(tr.Content) != 1 || !strings.Contains(tr.Content[0].Text, `"status":"ok"`) {
 		t.Fatalf("answer = %s", r.Result)
+	}
+}
+
+// delegate_criteria prints the frozen criteria as the section to paste, as
+// the command line does without --json; it is read-only and takes an id.
+func TestCriteriaPrintsTheSectionToPaste(t *testing.T) {
+	section := "【完成标准】\nC1 加一个按钮——怎么验：点它\n"
+	s := newSession(t, func(ctx context.Context, call delegation.Call, message string, out, errw io.Writer) (int, string) {
+		fmt.Fprint(out, section)
+		return 0, ""
+	})
+	tr := s.tool(1, "delegate_criteria", map[string]any{"id": "dl-a1b2c3"})
+	if tr.IsError || tr.Content[0].Text != strings.TrimSpace(section) {
+		t.Fatalf("criteria = %+v", tr)
+	}
+	if len(s.calls) != 1 {
+		t.Fatalf("calls = %+v", s.calls)
+	}
+	call := s.calls[0]
+	if call.Command != delegation.CmdCriteria || call.DelegationID != "dl-a1b2c3" || call.View != delegation.ViewText || call.Detach {
+		t.Errorf("call = %+v", call)
+	}
+	if tr := s.tool(2, "delegate_criteria", map[string]any{}); !tr.IsError || !strings.Contains(tr.Content[0].Text, "缺少参数：id") {
+		t.Errorf("criteria without an id = %+v", tr)
+	}
+	read := false
+	for _, entry := range toolList() {
+		if entry["name"] == "delegate_criteria" {
+			_, read = entry["annotations"].(map[string]any)
+		}
+	}
+	if !read {
+		t.Error("delegate_criteria is not marked read-only")
 	}
 }

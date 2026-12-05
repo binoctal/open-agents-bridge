@@ -26,9 +26,9 @@ var mcpCmd = &cobra.Command{
 	Long: `Serves the delegation commands as the tools of a Model Context
 Protocol server on the standard input and output, for the main session of
 a delegation. Each tool is one delegation command with the same checks
-and the same answer: delegate_status, delegate_init, delegate_start,
-delegate_send, delegate_wait, delegate_cancel, delegate_merge,
-delegate_archive and delegate_decide. start and send hand the round over
+and the same answer: delegate_list, delegate_status, delegate_init,
+delegate_start, delegate_send, delegate_wait, delegate_criteria,
+delegate_cancel, delegate_merge, delegate_archive and delegate_decide. start and send hand the round over
 and answer at once; wait follows it to its end.
 
 The tools talk to the bridge that is already running on this machine and
