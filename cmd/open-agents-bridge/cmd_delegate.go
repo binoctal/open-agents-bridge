@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -240,6 +241,27 @@ a task that lacks one is refused with exit code 2 and the reason.`,
 ended. Without --id it says whether this machine can start a delegation
 at all.`,
 			"machine", "id"),
+		delegateCommand("list [--all] [--json | --line]",
+			"Show the delegations of this project, as stages",
+			`Shows the delegations of the project this directory belongs to — no id
+needed — newest first, each as its stages:
+
+  ① 实现 ✓ → ② 评审 ✓ → ③ 实现 ● 3分
+
+✓ ended well, ✗ ended badly or failed acceptance, ● runs now, ⏸ waits for
+the engine's usage budget, ○ is queued. Under each one: what the round under
+way waits for, and the problems of that round or of the latest one (quota,
+denied commands, failed tools, timeouts).
+
+A delegation belongs to the project when it was made from a repository of
+the same project (its origin remote, or else the directory name), or when
+this directory is inside its workspace. Archived ones are left out unless
+--all is given.
+
+--json prints the result as JSON instead; --line prints one line for a
+status bar (nothing when the project has no delegation). It reads only the
+records of this machine: no model, no cloud.`,
+			"machine", "all", "json", "line"),
 		delegateCommand("log --id <id> [--run <n>]",
 			"Show what was recorded of a round",
 			`Shows what was recorded of a round: its events, the answer of the
@@ -311,10 +333,78 @@ refused. --repo names the repository (default: the repository of this
 directory). The decision holds for this session in that repository alone.`,
 			"machine", "self", "reason-kind", "reason", "repo"),
 	)
+	delegate.AddCommand(newDelegateStatuslineCmd())
 	delegate.AddCommand(newDelegateHookCmd())
 	delegate.AddCommand(newDelegateGateCheckCmd())
 	delegate.AddCommand(newDelegateSetupCmd())
 	return delegate
+}
+
+// statuslineTimeout bounds how long the status line waits for the bridge: a
+// status bar redraws often and must never hang.
+const statuslineTimeout = 2 * time.Second
+
+// statuslineInput is the part of what Claude Code hands a status line command
+// on its standard input that the line needs.
+type statuslineInput struct {
+	Cwd       string `json:"cwd"`
+	Workspace struct {
+		CurrentDir string `json:"current_dir"`
+	} `json:"workspace"`
+}
+
+// newDelegateStatuslineCmd is `delegate statusline`: the status line command
+// of Claude Code. It prints the one line of `delegate list --line` for the
+// directory Claude Code names, and nothing — never an error — when the bridge
+// is not running, is slow, or the project has no delegation.
+func newDelegateStatuslineCmd() *cobra.Command {
+	var machine string
+	cmd := &cobra.Command{
+		Use:   "statusline",
+		Short: "Print the delegations of this project on one line, for the Claude Code status line",
+		Long: `Prints one line about the delegations of the project — the rounds under
+way and their stages — for the status line of Claude Code. Put it in the
+Claude Code settings:
+
+  "statusLine": {"type": "command", "command": "open-agents-bridge delegate statusline"}
+
+It reads the directory from what Claude Code gives on the standard input
+(workspace.current_dir), or uses this directory. It prints nothing and exits
+0 when the bridge is not running, does not answer within two seconds, or the
+project has no delegation.`,
+		Args:          cobra.NoArgs,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dir := ""
+			if data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 1<<20)); err == nil {
+				var in statuslineInput
+				if json.Unmarshal(data, &in) == nil {
+					dir = in.Workspace.CurrentDir
+					if dir == "" {
+						dir = in.Cwd
+					}
+				}
+			}
+			var buf bytes.Buffer
+			client := newDelegateClient()
+			client.Out, client.Err, client.Dir = &buf, io.Discard, dir
+			done := make(chan error, 1)
+			go func() {
+				done <- client.Run(delegation.Call{Command: delegation.CmdList, Machine: machine, View: delegation.ViewLine})
+			}()
+			select {
+			case err := <-done:
+				if err == nil {
+					_, _ = cmd.OutOrStdout().Write(buf.Bytes())
+				}
+			case <-time.After(statuslineTimeout):
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&machine, "machine", "d", "", "Machine whose bridge to ask (default: OPEN_AGENTS_MACHINE)")
+	return cmd
 }
 
 // newDelegateGateCheckCmd is `delegate gate-check`: the PreToolUse hook that
@@ -582,6 +672,7 @@ type delegateFlags struct {
 	keepRunning, fresh, explore, follow, readback bool
 	noVerifyCmd, refresh                          bool
 	force, yes, self                              bool
+	all, asJSON, asLine                           bool
 	only, commitMessage                           string
 	reasonKind, reason                            string
 	run                                           int
@@ -635,6 +726,12 @@ func (f *delegateFlags) define(cmd *cobra.Command, name string) {
 		flags.BoolVar(&f.self, "self", false, "Decide that this session does the work itself")
 	case "reason-kind":
 		flags.StringVar(&f.reasonKind, "reason-kind", "", "Kind of the reason: small, discussion, user_asked, delegation_infra or other")
+	case "all":
+		flags.BoolVar(&f.all, "all", false, "Show the archived delegations too")
+	case "json":
+		flags.BoolVar(&f.asJSON, "json", false, "Print the result as JSON")
+	case "line":
+		flags.BoolVar(&f.asLine, "line", false, "Print one line for a status bar")
 	case "reason":
 		flags.StringVar(&f.reason, "reason", "", "One line saying why this session does the work itself (kept on this machine)")
 	}
@@ -662,7 +759,18 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 	call.Only, call.CommitMessage = f.only, f.commitMessage
 	call.Force, call.Confirm = f.force, f.yes
 	call.ReasonKind, call.Reason = f.reasonKind, f.reason
+	call.All = f.all
+	switch {
+	case f.asJSON:
+		call.View = delegation.ViewJSON
+	case f.asLine:
+		call.View = delegation.ViewLine
+	}
 	switch call.Command {
+	case delegation.CmdList:
+		if f.asJSON && f.asLine {
+			return f.usage(cmd, "--json and --line do not go together")
+		}
 	case delegation.CmdStart, delegation.CmdSend:
 		switch {
 		case f.id == "":

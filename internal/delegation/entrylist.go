@@ -1,0 +1,410 @@
+package delegation
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// listMaxStages bounds the stages one delegation shows in the text; the
+// earlier ones are counted, not drawn.
+const listMaxStages = 8
+
+// ListResult is the answer of `delegate list`.
+type ListResult struct {
+	Command string `json:"command"`
+	Status  string `json:"status"`
+	// Project is the project of the command's directory; empty when the
+	// directory is in no repository.
+	Project     string          `json:"project"`
+	Delegations []ListedProject `json:"delegations"`
+	// Hidden counts the archived delegations left out (shown with --all).
+	Hidden int `json:"hidden"`
+	// Text is the stage view, for a person; Line is one line, for a status
+	// bar — empty when the project has no delegation.
+	Text   string `json:"text"`
+	Line   string `json:"line"`
+	Next   string `json:"next"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// ListedProject is one delegation of the project, as stages.
+type ListedProject struct {
+	DelegationID string     `json:"delegationId"`
+	Title        string     `json:"title"`
+	Name         string     `json:"name"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	ArchivedAt   *time.Time `json:"archivedAt,omitempty"`
+	MergedAt     *time.Time `json:"mergedAt,omitempty"`
+	// State is active (a round runs, waits or is queued), idle, merged or
+	// archived.
+	State  string      `json:"state"`
+	Stages []ListStage `json:"stages"`
+	// Problems are those of the round under way, or else of the latest one.
+	Problems []Problem `json:"problems"`
+	// Note says what the round under way waits for, when it waits.
+	Note string `json:"note,omitempty"`
+}
+
+// ListStage is one round of a delegation.
+type ListStage struct {
+	Run       int     `json:"run"`
+	Role      string  `json:"role"`
+	Kind      string  `json:"kind"`
+	Status    string  `json:"status"`
+	Verdict   *string `json:"verdict,omitempty"`
+	ElapsedMs int64   `json:"elapsedMs"`
+	// Live marks the round that has not ended.
+	Live bool `json:"live,omitempty"`
+	// ResumeAt is when a round paused for the usage budget goes on.
+	ResumeAt *time.Time `json:"resumeAt,omitempty"`
+}
+
+// States of a listed delegation.
+const (
+	ListStateActive   = "active"
+	ListStateIdle     = "idle"
+	ListStateMerged   = "merged"
+	ListStateArchived = "archived"
+)
+
+// list answers `delegate list`: the delegations of the command's project,
+// newest first. It reads records only — no model, no cloud — and takes a
+// snapshot only of the delegations with a round under way.
+func (e *Entry) list(_ context.Context, req EntryRequest, out replyWriter) {
+	res := ListResult{Command: CmdList, Status: "ok", Delegations: []ListedProject{}}
+	dir := req.Cwd
+	if dir != "" {
+		res.Project = projectOf(dir)
+	}
+	all, err := e.opt.Records.List()
+	if err != nil && len(all) == 0 {
+		res.Status, res.Reason = StatusFailed, "委托记录读不出来："+err.Error()
+		res.Next = "检查 bridge 的日志"
+		_ = out.result(res)
+		return
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].CreatedAt.After(all[j].CreatedAt) })
+	// Inside a delegation's workspace the project is that delegation's: a
+	// worktree's own name says nothing of the repository it came from.
+	for _, d := range all {
+		if dir != "" && insideWorkspace(d, dir) {
+			if p := delegationProject(d); p != "" {
+				res.Project = p
+			}
+			break
+		}
+	}
+	for _, d := range all {
+		if !belongsTo(d, res.Project, dir) {
+			continue
+		}
+		if d.ArchivedAt != nil && !req.All {
+			res.Hidden++
+			continue
+		}
+		res.Delegations = append(res.Delegations, e.listed(d))
+	}
+	res.Text = listText(res)
+	res.Line = listLine(res)
+	switch {
+	case res.Project == "":
+		res.Next = "到项目的仓库目录里再运行 open-agents-bridge delegate list"
+	case len(res.Delegations) == 0:
+		res.Next = "这个项目没有进行中的委托"
+	default:
+		res.Next = "看某一个的细节：open-agents-bridge delegate status --id <编号>；跟着当前一轮：delegate log --id <编号> --follow"
+	}
+	_ = out.result(res)
+}
+
+// belongsTo says whether a delegation belongs to the project of dir: the same
+// project name, or dir inside one of its worktrees.
+func belongsTo(d Delegation, project, dir string) bool {
+	if dir == "" {
+		return false
+	}
+	if insideWorkspace(d, dir) {
+		return true
+	}
+	return project != "" && delegationProject(d) == project
+}
+
+// insideWorkspace says whether dir is in one of the delegation's worktrees.
+func insideWorkspace(d Delegation, dir string) bool {
+	for _, root := range []string{d.Workspace, d.Root} {
+		if root != "" && within(dir, root) {
+			return true
+		}
+	}
+	return false
+}
+
+func within(dir, root string) bool {
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(dir))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// listed is one delegation as stages: its recorded rounds and, when one has
+// not ended, that round.
+func (e *Entry) listed(d Delegation) ListedProject {
+	lp := ListedProject{
+		DelegationID: d.ID, Title: d.Title, Name: d.Name, CreatedAt: d.CreatedAt,
+		ArchivedAt: d.ArchivedAt, MergedAt: d.MergedAt,
+		Stages: []ListStage{}, Problems: []Problem{},
+	}
+	runs, _ := e.opt.Records.Runs(d.ID)
+	recorded := map[int]bool{}
+	for _, run := range runs {
+		recorded[run.Number] = true
+		lp.Stages = append(lp.Stages, ListStage{
+			Run: run.Number, Role: run.Role, Kind: runKind(run.Role, run.Explore, run.Readback),
+			Status: run.Status, Verdict: run.Verdict, ElapsedMs: run.ElapsedMs, ResumeAt: run.ResumeAt,
+		})
+	}
+	if len(runs) > 0 {
+		lp.Problems = orEmptyProblems(runs[len(runs)-1].Problems)
+	}
+	if tk := e.opt.Rounds.Current(d.ID); tk != nil {
+		live := ListStage{Run: tk.Number(), Role: tk.Role(), Kind: tk.Role(), Status: StatusQueued, Live: true}
+		if snap, err := e.opt.Rounds.Snapshot(d.ID); err == nil {
+			if c := snap.Current; c != nil && c.Run == tk.Number() {
+				live.Status, live.ElapsedMs, live.ResumeAt = c.Status, c.ElapsedMs, c.ResumeAt
+				lp.Note = c.Note
+			} else if snap.Queued != "" {
+				lp.Note = snap.Queued
+			}
+		}
+		// A live round may already have a record (a paused one does); the
+		// live view takes its place.
+		if recorded[live.Run] {
+			for i := range lp.Stages {
+				if lp.Stages[i].Run == live.Run {
+					live.Kind = lp.Stages[i].Kind
+					lp.Stages[i] = live
+				}
+			}
+		} else {
+			lp.Stages = append(lp.Stages, live)
+		}
+		lp.Problems = []Problem{}
+		if live.Status == StatusQuotaPaused {
+			detail := "引擎额度用完，这一轮暂停"
+			if live.ResumeAt != nil {
+				detail += "，预计 " + clockOf(*live.ResumeAt) + " 恢复"
+			}
+			lp.Problems = append(lp.Problems, Problem{Kind: ProblemQuotaPaused, Detail: detail, Count: 1})
+		}
+	}
+	switch {
+	case d.ArchivedAt != nil:
+		lp.State = ListStateArchived
+	case liveStage(lp.Stages) != nil:
+		lp.State = ListStateActive
+	case d.MergedAt != nil:
+		lp.State = ListStateMerged
+	default:
+		lp.State = ListStateIdle
+	}
+	return lp
+}
+
+// runKind names what a round was: an explore or readback round of the
+// implementer is not an implementation.
+func runKind(role string, explore, readback bool) string {
+	switch {
+	case explore:
+		return "explore"
+	case readback:
+		return "readback"
+	}
+	return role
+}
+
+func liveStage(stages []ListStage) *ListStage {
+	for i := range stages {
+		if stages[i].Live {
+			return &stages[i]
+		}
+	}
+	return nil
+}
+
+// kindLabel is what a stage is called on screen.
+func kindLabel(kind string) string {
+	switch kind {
+	case RoleImplementer:
+		return "实现"
+	case RoleReviewer:
+		return "评审"
+	case RoleAcceptor:
+		return "验收"
+	case "explore":
+		return "探索"
+	case "readback":
+		return "复述"
+	}
+	return kind
+}
+
+// stageMark is how a stage ended, or where it is.
+func stageMark(s ListStage) string {
+	switch s.Status {
+	case StatusRunning:
+		return "●"
+	case StatusQueued:
+		return "○"
+	case StatusQuotaPaused:
+		return "⏸"
+	case StatusCompleted:
+		if s.Verdict != nil && *s.Verdict == VerdictFail {
+			return "✗"
+		}
+		return "✓"
+	case StatusCancelled:
+		return "⊘"
+	}
+	return "✗"
+}
+
+// circled numbers the stages; past twenty it is the plain number.
+func circled(n int) string {
+	if n >= 1 && n <= 20 {
+		return string(rune('①' + n - 1))
+	}
+	return "(" + strconv.Itoa(n) + ")"
+}
+
+// shortDuration is a duration as few characters as it can be read in.
+func shortDuration(ms int64) string {
+	d := time.Duration(ms) * time.Millisecond
+	switch {
+	case d < time.Minute:
+		return strconv.Itoa(int(d/time.Second)) + "秒"
+	case d < time.Hour:
+		return strconv.Itoa(int(d/time.Minute)) + "分"
+	}
+	return fmt.Sprintf("%d时%d分", int(d/time.Hour), int(d/time.Minute)%60)
+}
+
+func stageText(s ListStage) string {
+	text := circled(s.Run) + " " + kindLabel(s.Kind) + " " + stageMark(s)
+	switch {
+	case s.Status == StatusQuotaPaused && s.ResumeAt != nil:
+		text += " 至 " + clockOf(*s.ResumeAt)
+	case s.Live && s.Status == StatusRunning:
+		text += " " + shortDuration(s.ElapsedMs)
+	case s.Verdict != nil && s.Kind == RoleAcceptor && *s.Verdict != VerdictUnknown:
+		text += " " + *s.Verdict
+	}
+	return text
+}
+
+// stagesText is the stages of one delegation on one line, with what comes
+// after them.
+func stagesText(lp ListedProject) string {
+	stages := lp.Stages
+	var parts []string
+	if len(stages) > listMaxStages {
+		parts = append(parts, fmt.Sprintf("…前 %d 轮", len(stages)-listMaxStages))
+		stages = stages[len(stages)-listMaxStages:]
+	}
+	for _, s := range stages {
+		parts = append(parts, stageText(s))
+	}
+	switch {
+	case len(lp.Stages) == 0:
+		parts = append(parts, "还没开始第一轮")
+	case lp.State == ListStateMerged:
+		parts = append(parts, "已提交到委托分支")
+	case lp.State == ListStateArchived:
+		parts = append(parts, "已归档")
+	case lp.State == ListStateIdle:
+		if last := lp.Stages[len(lp.Stages)-1]; last.Kind == RoleAcceptor && last.Verdict != nil && *last.Verdict == VerdictPass {
+			parts = append(parts, "待合并")
+		} else {
+			parts = append(parts, "等指挥者下一步")
+		}
+	}
+	return strings.Join(parts, " → ")
+}
+
+func listTitle(lp ListedProject) string {
+	if lp.Title != "" {
+		return lp.Title
+	}
+	return lp.Name
+}
+
+// listText is the stage view of a project, for a person.
+func listText(res ListResult) string {
+	var b strings.Builder
+	project := res.Project
+	if project == "" {
+		project = "（不在仓库里）"
+	}
+	active := 0
+	for _, lp := range res.Delegations {
+		if lp.State == ListStateActive {
+			active++
+		}
+	}
+	fmt.Fprintf(&b, "项目 %s：%d 个委托，%d 个在跑", project, len(res.Delegations), active)
+	if res.Hidden > 0 {
+		fmt.Fprintf(&b, "（另有 %d 个已归档，--all 显示）", res.Hidden)
+	}
+	b.WriteString("\n")
+	for _, lp := range res.Delegations {
+		fmt.Fprintf(&b, "\n%s  %s\n  %s\n", lp.DelegationID, listTitle(lp), stagesText(lp))
+		if lp.Note != "" {
+			fmt.Fprintf(&b, "  等待：%s\n", lp.Note)
+		}
+		if len(lp.Problems) > 0 {
+			details := make([]string, 0, len(lp.Problems))
+			for _, p := range lp.Problems {
+				details = append(details, p.Detail)
+			}
+			fmt.Fprintf(&b, "  遇到的问题：%s\n", strings.Join(details, "；"))
+		}
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// listLine is the project on one line, for a status bar: the delegations
+// under way, or how many there are when none is.
+func listLine(res ListResult) string {
+	if len(res.Delegations) == 0 {
+		return ""
+	}
+	var active []string
+	for _, lp := range res.Delegations {
+		if lp.State != ListStateActive {
+			continue
+		}
+		s := liveStage(lp.Stages)
+		item := truncateRunes(listTitle(lp), 12) + " " + circled(s.Run) + kindLabel(s.Kind) + stageMark(*s)
+		switch {
+		case s.Status == StatusRunning:
+			item += shortDuration(s.ElapsedMs)
+		case s.Status == StatusQuotaPaused && s.ResumeAt != nil:
+			item += "至" + clockOf(*s.ResumeAt)
+		}
+		active = append(active, item)
+	}
+	if len(active) == 0 {
+		return fmt.Sprintf("委托 %d 个，无在跑", len(res.Delegations))
+	}
+	return "委托 " + strings.Join(active, " | ")
+}
+
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}

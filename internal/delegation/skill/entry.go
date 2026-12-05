@@ -20,12 +20,23 @@ const EntryDirName = "delegate-entry"
 // may be replaced, a file without it is the person's own and is left alone.
 const entryMarker = "<!-- open-agents-bridge delegate setup: generated"
 
-//go:embed delegate-entry/SKILL.md
+// ProgressDirName is the progress skill's directory name: a companion of the
+// entry skill that shows the delegations of the current project
+// (`delegate list`). It is installed, updated and removed with the entry
+// skill; a file of the person's own at its place is left alone, silently.
+const ProgressDirName = "delegate-progress"
+
+//go:embed delegate-entry/SKILL.md delegate-progress/SKILL.md
 var entryFS embed.FS
 
 // EntryContent is the entry skill's SKILL.md.
-func EntryContent() []byte {
-	data, err := entryFS.ReadFile(EntryDirName + "/SKILL.md")
+func EntryContent() []byte { return embedded(EntryDirName) }
+
+// ProgressContent is the progress skill's SKILL.md.
+func ProgressContent() []byte { return embedded(ProgressDirName) }
+
+func embedded(name string) []byte {
+	data, err := entryFS.ReadFile(name + "/SKILL.md")
 	if err != nil {
 		// The file is embedded at build time; missing it is a broken build.
 		panic(err)
@@ -50,12 +61,35 @@ func EntryPath(claudeDir string) string {
 	return filepath.Join(claudeDir, "skills", EntryDirName, "SKILL.md")
 }
 
-// InstallEntry writes the entry skill into the skills of the Claude Code
-// configuration directory claudeDir. A file it wrote before is brought up to
-// date; any other file at that place is left alone with ErrEntryNotOurs.
+// ProgressPath is where the progress skill goes inside a Claude Code
+// configuration directory.
+func ProgressPath(claudeDir string) string {
+	return filepath.Join(claudeDir, "skills", ProgressDirName, "SKILL.md")
+}
+
+// InstallEntry writes the entry skill, and its companion the progress skill,
+// into the skills of the Claude Code configuration directory claudeDir. A
+// file it wrote before is brought up to date; any other file at the entry
+// skill's place is left alone with ErrEntryNotOurs, and at the progress
+// skill's place is left alone without one. The outcome is the entry skill's,
+// or EntryUpdated when only the progress skill was written.
 func InstallEntry(claudeDir string) (path, outcome string, err error) {
-	path = EntryPath(claudeDir)
-	want := EntryContent()
+	path, outcome, err = installOne(EntryPath(claudeDir), EntryContent())
+	if err != nil {
+		return path, "", err
+	}
+	_, also, err := installOne(ProgressPath(claudeDir), ProgressContent())
+	switch {
+	case errors.Is(err, ErrEntryNotOurs):
+	case err != nil:
+		return path, "", err
+	case outcome == EntryUnchanged && also != EntryUnchanged:
+		outcome = EntryUpdated
+	}
+	return path, outcome, nil
+}
+
+func installOne(path string, want []byte) (_, outcome string, err error) {
 	have, err := os.ReadFile(path)
 	switch {
 	case err == nil && bytes.Equal(have, want):
@@ -92,13 +126,27 @@ const (
 )
 
 // EntryState says what InstallEntry would find in claudeDir. A file that
-// cannot be read counts as missing: setup is what to try either way.
+// cannot be read counts as missing: setup is what to try either way. It is
+// the entry skill's state, except that a current entry skill whose progress
+// skill is missing or outdated counts as outdated, so that it gets written.
 func EntryState(claudeDir string) string {
-	have, err := os.ReadFile(EntryPath(claudeDir))
+	state := stateOf(EntryPath(claudeDir), EntryContent())
+	if state != EntryStateCurrent {
+		return state
+	}
+	switch stateOf(ProgressPath(claudeDir), ProgressContent()) {
+	case EntryStateMissing, EntryStateOutdated:
+		return EntryStateOutdated
+	}
+	return state
+}
+
+func stateOf(path string, want []byte) string {
+	have, err := os.ReadFile(path)
 	switch {
 	case err != nil:
 		return EntryStateMissing
-	case bytes.Equal(have, EntryContent()):
+	case bytes.Equal(have, want):
 		return EntryStateCurrent
 	case bytes.Contains(have, []byte(entryMarker)):
 		return EntryStateOutdated

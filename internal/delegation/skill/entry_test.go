@@ -120,3 +120,65 @@ func TestClaudeConfigDirPrefersTheVariable(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// The progress skill comes and goes with the entry skill: installed with it,
+// written when only it is missing, removed with it, and a file of the
+// person's own at its place is left alone without failing the entry skill.
+func TestProgressSkillTravelsWithTheEntrySkill(t *testing.T) {
+	content := string(ProgressContent())
+	if !strings.Contains(content, "name: "+ProgressDirName+"\n") || !strings.Contains(content, entryMarker) ||
+		!strings.Contains(content, "open-agents-bridge delegate list") {
+		t.Errorf("progress skill:\n%s", content)
+	}
+
+	dir := t.TempDir()
+	if _, outcome, err := InstallEntry(dir); err != nil || outcome != EntryInstalled {
+		t.Fatalf("install: %q %v", outcome, err)
+	}
+	if have, _ := os.ReadFile(ProgressPath(dir)); !bytes.Equal(have, ProgressContent()) {
+		t.Fatal("the progress skill was not written")
+	}
+	if state := EntryState(dir); state != EntryStateCurrent {
+		t.Errorf("state = %q", state)
+	}
+
+	// An entry skill from before the progress skill existed: outdated, and
+	// installing writes only the progress skill.
+	if err := os.Remove(ProgressPath(dir)); err != nil {
+		t.Fatal(err)
+	}
+	if state := EntryState(dir); state != EntryStateOutdated {
+		t.Errorf("without the progress skill: state = %q", state)
+	}
+	if _, outcome, err := InstallEntry(dir); err != nil || outcome != EntryUpdated {
+		t.Errorf("reinstall: %q %v", outcome, err)
+	}
+
+	if _, outcome, err := RemoveEntry(dir); err != nil || outcome != "removed" {
+		t.Fatalf("remove: %q %v", outcome, err)
+	}
+	if _, err := os.Stat(ProgressPath(dir)); !errors.Is(err, os.ErrNotExist) {
+		t.Error("the progress skill stayed after remove")
+	}
+
+	// The person's own file at the progress skill's place.
+	own := []byte("---\nname: delegate-progress\n---\nmine\n")
+	if err := os.MkdirAll(filepath.Dir(ProgressPath(dir)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ProgressPath(dir), own, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, outcome, err := InstallEntry(dir); err != nil || outcome != EntryInstalled {
+		t.Errorf("install beside a foreign progress skill: %q %v", outcome, err)
+	}
+	if state := EntryState(dir); state != EntryStateCurrent {
+		t.Errorf("beside a foreign progress skill: state = %q", state)
+	}
+	if _, _, err := RemoveEntry(dir); err != nil {
+		t.Errorf("remove beside a foreign progress skill: %v", err)
+	}
+	if have, _ := os.ReadFile(ProgressPath(dir)); !bytes.Equal(have, own) {
+		t.Error("the person's own progress skill was touched")
+	}
+}

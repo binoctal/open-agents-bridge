@@ -59,10 +59,12 @@ const (
 	// CmdDecide records a self-decision (ADR 0011): the session sending it
 	// says it will do this piece of work itself.
 	CmdDecide = "decide"
+	// CmdList shows the delegations of the command's project as stages.
+	CmdList = "list"
 )
 
 // EntryCommands lists the commands in the order the help shows them.
-var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdWait, CmdStatus, CmdLog, CmdCancel, CmdDecide, CmdOpen, CmdMerge, CmdArchive, CmdPrune}
+var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdWait, CmdStatus, CmdList, CmdLog, CmdCancel, CmdDecide, CmdOpen, CmdMerge, CmdArchive, CmdPrune}
 
 // Codes of an error reply. UNSUPPORTED means the command and the bridge do
 // not speak the same protocol.
@@ -148,6 +150,8 @@ type EntryRequest struct {
 	// makes prune archive, where without it prune only lists (ADR 0006).
 	Force   bool `json:"force,omitempty"`
 	Confirm bool `json:"confirm,omitempty"`
+	// All makes list show the archived delegations too.
+	All bool `json:"all,omitempty"`
 	// Tool and ToolInput are the hooked tool call of pretool (pretool.go).
 	Tool      string         `json:"tool,omitempty"`
 	ToolInput map[string]any `json:"toolInput,omitempty"`
@@ -256,6 +260,10 @@ func (r EntryRequest) problem() (code, message string) {
 			}
 		}
 	case CmdPrune:
+	case CmdList:
+		if r.Cwd != "" && !filepath.IsAbs(r.Cwd) {
+			return ErrCodeBadRequest, "cwd 必须是绝对路径：" + r.Cwd
+		}
 	case CmdPreTool:
 		switch {
 		case !ValidID(r.DelegationID):
@@ -728,6 +736,8 @@ func (e *Entry) dispatch(ctx context.Context, req EntryRequest, out replyWriter,
 		e.prune(ctx, req, out)
 	case CmdDecide:
 		e.decide(req, out)
+	case CmdList:
+		e.list(ctx, req, out)
 	case CmdPreTool:
 		e.preTool(ctx, req, out)
 	}

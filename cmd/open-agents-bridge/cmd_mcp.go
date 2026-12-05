@@ -68,12 +68,14 @@ func runMCPCall(ctx context.Context, call delegation.Call, message string, out, 
 	client.Exec = nil
 	dial := client.Dial
 	client.Dial = func(path string) (net.Conn, error) {
-		conn, err := dial(path)
-		if err == nil {
-			stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-			conn = &stopOnClose{Conn: conn, stop: stop}
+		raw, err := dial(path)
+		if err != nil {
+			return raw, err
 		}
-		return conn, err
+		// The hook closes the raw connection: it may run at once, on a
+		// context already cancelled, while the wrapper is being built.
+		stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
+		return &stopOnClose{Conn: raw, stop: stop}, nil
 	}
 	err := client.Run(call)
 	if err == nil {

@@ -200,7 +200,7 @@ func TestDelegateHelpListsItsCommands(t *testing.T) {
 			listed = append(listed, fields[0])
 		}
 	}
-	want := []string{"archive", "cancel", "decide", "init", "log", "merge", "open", "prune", "send", "setup", "start", "status", "wait"}
+	want := []string{"archive", "cancel", "decide", "init", "list", "log", "merge", "open", "prune", "send", "setup", "start", "status", "statusline", "wait"}
 	if strings.Join(listed, " ") != strings.Join(want, " ") {
 		t.Fatalf("the help lists %q, not %q:\n%s", listed, want, c.out.String())
 	}
@@ -224,19 +224,21 @@ func TestDelegateHelpListsItsCommands(t *testing.T) {
 func TestDelegateCommandsTakeOnlyTheirOwnFlags(t *testing.T) {
 	c := newCLI(t)
 	want := map[string][]string{
-		"archive": {"force", "help", "id", "machine"},
-		"cancel":  {"help", "id", "machine"},
-		"decide":  {"help", "machine", "reason", "reason-kind", "repo", "self"},
-		"init":    {"help", "id", "machine", "name", "no-verify-cmd", "only", "readback", "refresh", "repo", "title", "verify-cmd"},
-		"log":     {"follow", "help", "id", "machine", "run"},
-		"merge":   {"commit-message", "help", "id", "machine"},
-		"open":    {"help", "id", "machine"},
-		"prune":   {"help", "machine", "yes"},
-		"send":    {"explore", "fresh", "help", "id", "keep-running", "machine", "message", "readback", "role"},
-		"setup":   {"help", "off", "repo"},
-		"start":   {"explore", "help", "id", "keep-running", "machine", "message", "readback"},
-		"status":  {"help", "id", "machine"},
-		"wait":    {"help", "id", "machine"},
+		"archive":    {"force", "help", "id", "machine"},
+		"cancel":     {"help", "id", "machine"},
+		"decide":     {"help", "machine", "reason", "reason-kind", "repo", "self"},
+		"init":       {"help", "id", "machine", "name", "no-verify-cmd", "only", "readback", "refresh", "repo", "title", "verify-cmd"},
+		"list":       {"all", "help", "json", "line", "machine"},
+		"log":        {"follow", "help", "id", "machine", "run"},
+		"merge":      {"commit-message", "help", "id", "machine"},
+		"open":       {"help", "id", "machine"},
+		"prune":      {"help", "machine", "yes"},
+		"send":       {"explore", "fresh", "help", "id", "keep-running", "machine", "message", "readback", "role"},
+		"setup":      {"help", "off", "repo"},
+		"start":      {"explore", "help", "id", "keep-running", "machine", "message", "readback"},
+		"status":     {"help", "id", "machine"},
+		"statusline": {"help", "machine"},
+		"wait":       {"help", "id", "machine"},
 	}
 	commands := delegateCommands(t)
 	if len(commands) != len(want) {
@@ -835,6 +837,9 @@ func TestDelegateSetupRepoInstallsIntoTheRepository(t *testing.T) {
 	exclude, _ := os.ReadFile(filepath.Join(repo, ".git", "info", "exclude"))
 	if got := strings.Count(string(exclude), "\n/.claude/skills/delegate-entry/\n"); got != 1 {
 		t.Errorf("info/exclude holds the rule %d times:\n%s", got, exclude)
+	}
+	if got := strings.Count(string(exclude), "\n/.claude/skills/delegate-progress/\n"); got != 1 {
+		t.Errorf("info/exclude holds the progress rule %d times:\n%s", got, exclude)
 	}
 	status, _ := exec.Command("git", "-C", repo, "status", "--porcelain").Output()
 	if len(status) != 0 {

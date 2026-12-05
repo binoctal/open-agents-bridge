@@ -128,7 +128,18 @@ type Call struct {
 	Reason     string
 	// Args are the words after -- of `delegate open`.
 	Args []string
+	// All is list's --all. View is how list prints: ViewText (the default),
+	// ViewJSON or ViewLine.
+	All  bool
+	View string
 }
+
+// How `delegate list` prints its answer.
+const (
+	ViewText = ""
+	ViewJSON = "json"
+	ViewLine = "line"
+)
 
 // Run performs the command. It answers nil when the command did what was
 // asked, and otherwise an *ExitError — after writing a line the main session
@@ -186,6 +197,7 @@ func (c *Client) Run(call Call) error {
 		CommitMessage: call.CommitMessage,
 		Force:         call.Force,
 		Confirm:       call.Confirm,
+		All:           call.All,
 		ReasonKind:    call.ReasonKind,
 		Reason:        call.Reason,
 	}
@@ -298,6 +310,9 @@ func (c *Client) finish(call Call, blob json.RawMessage, out io.Writer, fail fun
 	if call.Command == CmdOpen {
 		return c.openMainSession(call, blob, out, fail)
 	}
+	if call.Command == CmdList {
+		return printList(call, blob, out, fail)
+	}
 	fmt.Fprintln(out, string(blob))
 	var head answerHead
 	if err := json.Unmarshal(blob, &head); err != nil {
@@ -343,6 +358,33 @@ func (c *Client) finish(call Call, blob json.RawMessage, out io.Writer, fail fun
 		return nil
 	}
 	return &ExitError{Code: code, Message: call.Command + " 没有成功：" + what}
+}
+
+// printList prints the answer of list the way --json or --line asks: the
+// stage view by default, the result as JSON, or the one status-bar line
+// (nothing at all when the project has no delegation).
+func printList(call Call, blob json.RawMessage, out io.Writer, fail func(int, string, ...any) error) error {
+	if call.View == ViewJSON {
+		fmt.Fprintln(out, string(blob))
+	}
+	var res ListResult
+	if err := json.Unmarshal(blob, &res); err != nil {
+		return fail(ExitFailed, "bridge 的结果读不懂：%s", strings.TrimSpace(string(blob)))
+	}
+	switch call.View {
+	case ViewLine:
+		if res.Line != "" {
+			fmt.Fprintln(out, res.Line)
+		}
+	case ViewText:
+		if res.Status == "ok" {
+			fmt.Fprintln(out, res.Text)
+		}
+	}
+	if res.Status != "ok" {
+		return &ExitError{Code: ExitFailed, Message: "list 没有成功：" + orEmpty(res.Reason, "状态是 "+res.Status)}
+	}
+	return nil
 }
 
 // openMainSession replaces the command line with the main session, started

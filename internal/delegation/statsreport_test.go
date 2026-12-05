@@ -143,7 +143,7 @@ func TestStatCarriesTheProjectAndOldRecordsGetOne(t *testing.T) {
 	projectOf = func(repo string) string { return "from:" + repo }
 	d.Project, d.SourceRepo = "", "/src/web"
 	r := &StatsReporter{Store: store, Post: &fakePoster{status: 200}}
-	stats, err := r.statsOf(d)
+	stats, _, err := r.statsOf(d)
 	if err != nil || len(stats) != 1 || stats[0].Project != "from:/src/web" {
 		t.Fatalf("old record must get a project from its source repo: %+v %v", stats, err)
 	}
@@ -180,4 +180,56 @@ func TestNormalizeTitleKeepsOneShortLine(t *testing.T) {
 			t.Errorf("NormalizeTitle(%q) = %q, want %q", in, got, want)
 		}
 	}
+}
+
+// A round under way goes up as running, in a post of its own after the ended
+// rounds: a cloud that refuses running rows costs the ended ones nothing.
+func TestSyncSendsTheRoundUnderWayApart(t *testing.T) {
+	store, d := statsRig(t)
+	start := time.Now().Add(-90 * time.Second)
+	ended := Run{DelegationID: d.ID, Number: 1, Role: RoleImplementer, Status: StatusCompleted, StartedAt: &start, EndedAt: &start, Finished: true}
+	open := Run{DelegationID: d.ID, Number: 2, Role: RoleReviewer, Status: StatusRunning, StartedAt: &start, LimitMs: 600000}
+	for _, run := range []Run{ended, open} {
+		if err := store.SaveRun(run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, ok := StatOfOpenRun(d, open, time.Now())
+	if !ok || st.Status != StatusRunning || st.EndedAt != "" || st.Usage != nil || st.ElapsedMs < 89000 || st.Run != 2 {
+		t.Fatalf("open stat = %+v %v", st, ok)
+	}
+	if _, ok := StatOfOpenRun(d, ended, time.Now()); ok {
+		t.Fatal("an ended round made an open stat")
+	}
+
+	post := &fakePoster{status: 200}
+	r := &StatsReporter{Store: store, Post: post}
+	if err := r.Sync(d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(post.bodies) != 2 || !strings.Contains(post.bodies[0], `"status":"completed"`) ||
+		!strings.Contains(post.bodies[1], `"status":"running"`) || strings.Contains(post.bodies[0], `"running"`) {
+		t.Fatalf("posts = %v", post.bodies)
+	}
+
+	// Only the running post refused: Sync still reports the ended rounds sent.
+	refuse := &refusingPoster{}
+	r = &StatsReporter{Store: store, Post: refuse}
+	if err := r.Sync(d.ID); err != nil {
+		t.Fatalf("a refused running row failed the sync: %v", err)
+	}
+	if refuse.calls != 2 {
+		t.Fatalf("calls = %d", refuse.calls)
+	}
+}
+
+type refusingPoster struct{ calls int }
+
+func (p *refusingPoster) PostWithStatusTimeout(_ string, body any, _ time.Duration) ([]byte, int, error) {
+	p.calls++
+	data, _ := json.Marshal(body)
+	if strings.Contains(string(data), `"status":"running"`) {
+		return []byte(`{"error":"bad status"}`), 400, nil
+	}
+	return []byte(`{}`), 200, nil
 }

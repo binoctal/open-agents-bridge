@@ -10,7 +10,7 @@ import (
 // instructions is what the server tells the main session about itself.
 const instructions = `open-agents 委托：把一块工作交给便宜模型的执行者去做，再让评审者、验收者看。
 工具与 open-agents-bridge delegate 的子命令一一对应，检查与结果完全相同；拆任务、派给谁、改计划、判定验收都由你决定。
-常见顺序：delegate_status（这台电脑能否开始）→ delegate_init（建委托工作区，得到委托编号）→ delegate_start（任务书交给执行者，立即返回）→ delegate_wait（等这一轮结束，读结果）→ delegate_send 给评审者/验收者 → delegate_wait → delegate_merge → delegate_archive。适合自己做的工作先记一条 delegate_decide，改代码才不被闸门拦。
+看这个项目的委托进度（不用编号）用 delegate_list。常见顺序：delegate_status（这台电脑能否开始）→ delegate_init（建委托工作区，得到委托编号）→ delegate_start（任务书交给执行者，立即返回）→ delegate_wait（等这一轮结束，读结果）→ delegate_send 给评审者/验收者 → delegate_wait → delegate_merge → delegate_archive。适合自己做的工作先记一条 delegate_decide，改代码才不被闸门拦。
 start/send 交出这一轮就返回；delegate_wait 可能要很久，Claude Code 会把它转到后台，结束时通知你。任务书的格式见委托工作区里的 delegate-task 技能，格式不对会被拒（退出码 2）。
 需要 bridge 已在这台电脑上运行；这些工具不会代为启动 bridge。`
 
@@ -34,6 +34,7 @@ type Arguments struct {
 	Force         bool   `json:"force,omitempty"`
 	ReasonKind    string `json:"reason_kind,omitempty"`
 	Reason        string `json:"reason,omitempty"`
+	All           bool   `json:"all,omitempty"`
 }
 
 // tool is one delegation command as a tool.
@@ -66,9 +67,13 @@ var propSchemas = map[string]map[string]any{
 	"force":          {"type": "boolean", "description": "工作区里还有没提交或没合回的工作也删（会丢掉这些工作）"},
 	"reason_kind":    {"type": "string", "enum": delegation.SelfDecisionKinds, "description": "为什么自己做：small 事小、discussion 只是讨论、user_asked 用户点名要你做、delegation_infra 委托基础设施本身、other 其他"},
 	"reason":         {"type": "string", "description": "一句话说明为什么自己做（只留在这台机器上，上传只带类别）"},
+	"all":            {"type": "boolean", "description": "连已归档的委托也列出来"},
 }
 
 var tools = []tool{
+	{name: "delegate_list", command: delegation.CmdList,
+		description: "列出当前项目（按会话所在目录判断）的委托，不用知道编号：每个委托的各轮阶段（实现/评审/验收，✓ ✗ ● ⏸ ○）、正在跑的那一轮、它在等什么、遇到的问题。结果里的 text 是给用户看的阶段图，原样贴给用户，再解释问题和下一步。",
+		props:       []string{"all", "machine"}},
 	{name: "delegate_status", command: delegation.CmdStatus,
 		description: "看一个委托的现状：有没有轮次在跑、各轮怎么结束的、遇到了什么问题（problems）。不给 id 时说这台电脑现在能不能开始委托。",
 		props:       []string{"id", "machine"}},
@@ -119,7 +124,7 @@ func toolList() []map[string]any {
 			schema["required"] = t.required
 		}
 		entry := map[string]any{"name": t.name, "description": t.description, "inputSchema": schema}
-		if t.command == delegation.CmdStatus || t.command == delegation.CmdWait {
+		if t.command == delegation.CmdStatus || t.command == delegation.CmdWait || t.command == delegation.CmdList {
 			entry["annotations"] = map[string]any{"readOnlyHint": true}
 		}
 		list = append(list, entry)
@@ -138,6 +143,7 @@ func (t tool) call(a Arguments) (delegation.Call, string, string) {
 		"no_verify_cmd": a.NoVerify, "refresh": a.Refresh, "only": a.Only != "",
 		"commit_message": a.CommitMessage != "", "force": a.Force,
 		"reason_kind": a.ReasonKind != "", "reason": a.Reason != "",
+		"all": a.All,
 	}
 	takes := map[string]bool{}
 	for _, p := range t.props {
@@ -177,6 +183,10 @@ func (t tool) call(a Arguments) (delegation.Call, string, string) {
 		ReasonKind:    a.ReasonKind,
 		Reason:        a.Reason,
 		Machine:       a.Machine,
+		All:           a.All,
+	}
+	if t.command == delegation.CmdList {
+		call.View = delegation.ViewJSON
 	}
 	if t.command == delegation.CmdStart || t.command == delegation.CmdSend {
 		call.MessageFile = "-"

@@ -177,6 +177,33 @@ func cutRunes(s string, max int) string {
 	return string(r[:max])
 }
 
+// StatOfOpenRun is the stat of a round still under way: status "running",
+// its start and the time so far, no end and no usage. The round's end
+// replaces it (the API upserts, and does not turn an ended row back into a
+// running one). ok is false for an ended round.
+func StatOfOpenRun(d Delegation, run Run, now time.Time) (RunStat, bool) {
+	if run.Finished || IsTerminal(run.Status) || run.StartedAt == nil {
+		return RunStat{}, false
+	}
+	return RunStat{
+		DelegationID:    d.ID,
+		DelegationName:  cutRunes(d.Name, maxStatName),
+		DelegationTitle: NormalizeTitle(d.Title),
+		Project:         cutRunes(d.Project, maxStatProject),
+		Run:             run.Number,
+		Role:            run.Role,
+		Status:          StatusRunning,
+		Source:          map[bool]string{true: "cloud", false: "local"}[run.Source != nil],
+		StartedAt:       run.StartedAt.UTC().Format(time.RFC3339Nano),
+		ElapsedMs:       max(now.Sub(*run.StartedAt).Milliseconds(), 0),
+		LimitMs:         run.LimitMs,
+		Explore:         run.Explore,
+		Readback:        run.Readback,
+		BriefRefusals:   d.BriefRefusals,
+		QuotaPauses:     len(run.QuotaPauses),
+	}, true
+}
+
 // StatsReporter uploads the stats of ended rounds. The API upserts on
 // (machine, delegation, run), so sending a round twice is harmless: every
 // sync sends all ended rounds of the delegation, and a start of the bridge
@@ -201,35 +228,51 @@ func (e *StatsError) Error() string {
 	return fmt.Sprintf("stats upload answered HTTP %d", e.Status)
 }
 
-// Sync uploads the ended rounds of one delegation.
+// Sync uploads the rounds of one delegation: the ended ones, then the one
+// under way. The record is read under the upload lock, so of two syncs the
+// later one sends the later state.
 func (r *StatsReporter) Sync(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	d, err := r.Store.Load(id)
 	if err != nil {
 		return err
 	}
-	stats, err := r.statsOf(d)
+	ended, open, err := r.statsOf(d)
 	if err != nil {
 		return err
 	}
-	return r.send(stats)
+	return r.sendBoth(ended, open)
+}
+
+// sendBoth sends the ended rounds, then the open ones apart: a cloud from
+// before running rows refuses the whole post, and that must not cost the
+// ended rounds their upload. A refused open row is not an error.
+func (r *StatsReporter) sendBoth(ended, open []RunStat) error {
+	err := r.send(ended)
+	_ = r.send(open) // the round's end or the next start sends it again
+	return err
 }
 
 // Backfill uploads the ended rounds of every delegation on this machine.
 func (r *StatsReporter) Backfill() error {
 	// List stops at a record it cannot read; what it read before still goes.
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	list, err := r.Store.List()
 	if err != nil && len(list) == 0 {
 		return err
 	}
-	var all []RunStat
+	var ended, open []RunStat
 	for _, d := range list {
-		stats, err := r.statsOf(d)
+		e, o, err := r.statsOf(d)
 		if err != nil {
 			continue
 		}
-		all = append(all, stats...)
+		ended = append(ended, e...)
+		open = append(open, o...)
 	}
-	return r.send(all)
+	return r.sendBoth(ended, open)
 }
 
 // projectOf names the project of a source repository; tests replace it.
@@ -248,7 +291,7 @@ func delegationProject(d Delegation) string {
 	return ""
 }
 
-func (r *StatsReporter) statsOf(d Delegation) ([]RunStat, error) {
+func (r *StatsReporter) statsOf(d Delegation) (ended, open []RunStat, err error) {
 	// A record made before projects were named gets one from its source
 	// repository; the record itself is left as it is.
 	if d.Project == "" && d.SourceRepo != "" {
@@ -256,15 +299,18 @@ func (r *StatsReporter) statsOf(d Delegation) ([]RunStat, error) {
 	}
 	runs, err := r.Store.Runs(d.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	out := make([]RunStat, 0, len(runs))
+	now := time.Now()
+	ended = make([]RunStat, 0, len(runs))
 	for _, run := range runs {
 		if st, ok := StatFromRun(d, run); ok {
-			out = append(out, st)
+			ended = append(ended, st)
+		} else if st, ok := StatOfOpenRun(d, run, now); ok {
+			open = append(open, st)
 		}
 	}
-	return out, nil
+	return ended, open, nil
 }
 
 func (r *StatsReporter) send(stats []RunStat) error {
@@ -276,8 +322,7 @@ func (r *StatsReporter) send(stats []RunStat) error {
 			return err
 		}
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	// The caller holds r.mu: one upload at a time.
 	for start := 0; start < len(stats); start += MaxRunStatsPerPost {
 		end := min(start+MaxRunStatsPerPost, len(stats))
 		body, status, err := r.Post.PostWithStatusTimeout(RunStatsPath,

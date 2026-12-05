@@ -50,7 +50,18 @@ func SetEntryOff(bridgeDir string, off bool) error {
 // and its directory when nothing else is left in it. A file of the person's
 // own is left alone with ErrEntryNotOurs.
 func RemoveEntry(claudeDir string) (path, outcome string, err error) {
-	path = EntryPath(claudeDir)
+	path, outcome, err = removeOne(EntryPath(claudeDir))
+	if err != nil {
+		return path, "", err
+	}
+	// The progress skill goes with it; a file of the person's own stays.
+	if _, _, perr := removeOne(ProgressPath(claudeDir)); perr != nil && !errors.Is(perr, ErrEntryNotOurs) {
+		return path, "", perr
+	}
+	return path, outcome, nil
+}
+
+func removeOne(path string) (_, outcome string, err error) {
 	have, err := os.ReadFile(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):

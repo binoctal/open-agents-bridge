@@ -126,6 +126,10 @@ type Options struct {
 	// the delegation ended and its record was written — the stats upload
 	// hangs off it.
 	OnRoundEnd func(delegationID string)
+	// OnRoundStart, when set, is told (on its own goroutine) that a round
+	// of the delegation started and its open record was written — the stats
+	// upload sends it as running, so the web shows the stage under way.
+	OnRoundStart func(delegationID string)
 	// ReworkLimit overrides DefaultReworkLimit when above zero.
 	ReworkLimit int
 	// ToolHook, when set, is the shell command an engine that can hook its

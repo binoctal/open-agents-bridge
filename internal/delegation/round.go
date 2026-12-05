@@ -380,6 +380,10 @@ func (r *runner) prepare() {
 	if err := r.m.opt.Store.SaveRun(r.openRow()); err != nil {
 		r.raise(StatusFailed, "写不了这一轮的记录："+err.Error())
 	}
+	if r.m.opt.OnRoundStart != nil {
+		// Off this goroutine: a slow cloud never holds up the round.
+		go r.m.opt.OnRoundStart(r.d.ID)
+	}
 
 	// 1. The config of this very moment, never a cached one.
 	r.loadConfig()

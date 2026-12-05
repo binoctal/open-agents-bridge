@@ -178,7 +178,7 @@ func TestInitializeAnswersTheClientsVersionAndTools(t *testing.T) {
 			}
 		}
 	}
-	want := "delegate_status delegate_init delegate_start delegate_send delegate_wait delegate_cancel delegate_merge delegate_archive delegate_decide"
+	want := "delegate_list delegate_status delegate_init delegate_start delegate_send delegate_wait delegate_cancel delegate_merge delegate_archive delegate_decide"
 	if strings.Join(names, " ") != want {
 		t.Fatalf("tools = %v", names)
 	}

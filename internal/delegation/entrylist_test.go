@@ -1,0 +1,221 @@
+package delegation
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+func askList(t *testing.T, er *entryRig, cwd string, all bool) ListResult {
+	t.Helper()
+	req := request(CmdList, "list-"+time.Now().Format("150405.000000000"), "")
+	req.Cwd, req.All = cwd, all
+	var res ListResult
+	if err := json.Unmarshal(dialEntry(t, er.entry).ask(req), &res); err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+// The stages of a delegation read in order, with what comes next.
+func TestStagesText(t *testing.T) {
+	pass, fail := VerdictPass, VerdictFail
+	lp := ListedProject{State: ListStateIdle, Stages: []ListStage{
+		{Run: 1, Kind: RoleImplementer, Status: StatusCompleted},
+		{Run: 2, Kind: RoleReviewer, Status: StatusCompleted},
+		{Run: 3, Kind: RoleAcceptor, Status: StatusCompleted, Verdict: &fail},
+		{Run: 4, Kind: RoleImplementer, Status: StatusTimedOut},
+		{Run: 5, Kind: RoleAcceptor, Status: StatusCompleted, Verdict: &pass},
+	}}
+	want := "① 实现 ✓ → ② 评审 ✓ → ③ 验收 ✗ FAIL → ④ 实现 ✗ → ⑤ 验收 ✓ PASS → 待合并"
+	if got := stagesText(lp); got != want {
+		t.Errorf("stages = %q\nwant     %q", got, want)
+	}
+
+	resume := time.Now().Add(time.Hour)
+	lp = ListedProject{State: ListStateActive, Stages: []ListStage{
+		{Run: 1, Kind: "readback", Status: StatusCompleted},
+		{Run: 2, Kind: RoleImplementer, Status: StatusRunning, ElapsedMs: 185000, Live: true},
+	}}
+	if got := stagesText(lp); got != "① 复述 ✓ → ② 实现 ● 3分" {
+		t.Errorf("active = %q", got)
+	}
+	lp.Stages[1] = ListStage{Run: 2, Kind: RoleImplementer, Status: StatusQuotaPaused, ResumeAt: &resume, Live: true}
+	if got := stagesText(lp); got != "① 复述 ✓ → ② 实现 ⏸ 至 "+clockOf(resume) {
+		t.Errorf("paused = %q", got)
+	}
+
+	if got := stagesText(ListedProject{State: ListStateIdle, Stages: []ListStage{}}); got != "还没开始第一轮" {
+		t.Errorf("no rounds = %q", got)
+	}
+
+	// Past the cap the earlier stages are counted, not drawn.
+	many := ListedProject{State: ListStateIdle}
+	for i := 1; i <= listMaxStages+3; i++ {
+		many.Stages = append(many.Stages, ListStage{Run: i, Kind: RoleImplementer, Status: StatusCompleted})
+	}
+	got := stagesText(many)
+	if !strings.HasPrefix(got, "…前 3 轮 → ④ 实现") || strings.Count(got, "实现") != listMaxStages {
+		t.Errorf("many = %q", got)
+	}
+}
+
+// The status-bar line names the rounds under way, says how many delegations
+// there are when none runs, and is empty for a project without any.
+func TestListLine(t *testing.T) {
+	if got := listLine(ListResult{}); got != "" {
+		t.Errorf("no delegation = %q", got)
+	}
+	idle := ListedProject{Title: "空闲的", State: ListStateIdle}
+	if got := listLine(ListResult{Delegations: []ListedProject{idle, idle}}); got != "委托 2 个，无在跑" {
+		t.Errorf("none running = %q", got)
+	}
+	active := ListedProject{Title: "一个很长很长很长很长的标题啊", State: ListStateActive, Stages: []ListStage{
+		{Run: 1, Kind: RoleImplementer, Status: StatusCompleted},
+		{Run: 2, Kind: RoleReviewer, Status: StatusRunning, ElapsedMs: 61000, Live: true},
+	}}
+	queued := ListedProject{Name: "fix-login", State: ListStateActive, Stages: []ListStage{
+		{Run: 1, Kind: RoleImplementer, Status: StatusQueued, Live: true},
+	}}
+	got := listLine(ListResult{Delegations: []ListedProject{active, idle, queued}})
+	if got != "委托 一个很长很长很长很长的标… ②评审●1分 | fix-login ①实现○" {
+		t.Errorf("line = %q", got)
+	}
+}
+
+// list finds the delegations of the command's project without an id: from the
+// source repository, from inside a workspace, and none from elsewhere.
+// Archived ones show with --all only.
+func TestListShowsTheProjectsDelegations(t *testing.T) {
+	er := newEntryRig(t)
+	er.plan(RoleImplementer, script("做完", "text 做完了"))
+	assertStatus(t, er.wait(er.submit(RoleImplementer, "干活")), StatusCompleted)
+	other := er.delegation("other")
+
+	res := askList(t, er, er.repo, false)
+	if res.Status != "ok" || res.Project == "" || len(res.Delegations) != 2 {
+		t.Fatalf("from the source repository: %+v", res)
+	}
+	// Newest first: the one made last.
+	if res.Delegations[0].DelegationID != other || res.Delegations[1].DelegationID != er.id {
+		t.Errorf("order = %s, %s", res.Delegations[0].DelegationID, res.Delegations[1].DelegationID)
+	}
+	done := res.Delegations[1]
+	if done.State != ListStateIdle || len(done.Stages) != 1 || done.Stages[0].Status != StatusCompleted ||
+		done.Problems == nil || len(done.Problems) != 0 {
+		t.Errorf("the finished one: %+v", done)
+	}
+	if !strings.Contains(res.Text, "① 实现 ✓ → 等指挥者下一步") || !strings.Contains(res.Text, "还没开始第一轮") {
+		t.Errorf("text:\n%s", res.Text)
+	}
+	if res.Line != "委托 2 个，无在跑" {
+		t.Errorf("line = %q", res.Line)
+	}
+
+	if inside := askList(t, er, er.tree.Path, false); len(inside.Delegations) != 2 {
+		t.Errorf("from inside a workspace: %d delegations", len(inside.Delegations))
+	}
+	elsewhere := askList(t, er, t.TempDir(), false)
+	if len(elsewhere.Delegations) != 0 || elsewhere.Line != "" {
+		t.Errorf("from elsewhere: %+v", elsewhere)
+	}
+
+	d, err := er.store.Load(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	d.ArchivedAt = &now
+	if err := er.store.Save(d); err != nil {
+		t.Fatal(err)
+	}
+	if res := askList(t, er, er.repo, false); len(res.Delegations) != 1 || res.Hidden != 1 || !strings.Contains(res.Text, "1 个已归档") {
+		t.Errorf("without --all: %d shown, %d hidden", len(res.Delegations), res.Hidden)
+	}
+	if res := askList(t, er, er.repo, true); len(res.Delegations) != 2 || res.Delegations[0].State != ListStateArchived {
+		t.Errorf("with --all: %+v", res.Delegations)
+	}
+}
+
+// The round under way is the live stage, with its time, and makes the
+// delegation active in the line.
+func TestListShowsTheRoundUnderWay(t *testing.T) {
+	er := newEntryRig(t)
+	er.plan(RoleImplementer, script("慢", "text 开始了", "sleep 60000"))
+	tk := er.submit(RoleImplementer, "慢慢干")
+	er.waitFor("the round runs", func() bool { return er.m.Running(er.id) != 0 })
+
+	res := askList(t, er, er.repo, false)
+	if len(res.Delegations) != 1 {
+		t.Fatalf("delegations: %+v", res.Delegations)
+	}
+	lp := res.Delegations[0]
+	live := liveStage(lp.Stages)
+	if lp.State != ListStateActive || live == nil || live.Run != 1 || live.Status != StatusRunning {
+		t.Fatalf("the round under way: %+v", lp)
+	}
+	if !strings.Contains(res.Text, "① 实现 ●") || !strings.Contains(res.Line, "①实现●") {
+		t.Errorf("text %q, line %q", res.Text, res.Line)
+	}
+	er.m.Cancel(er.id)
+	er.wait(tk)
+}
+
+// A relative cwd is refused as a wrong command line.
+func TestListRefusesARelativeCwd(t *testing.T) {
+	req := request(CmdList, "r1", "")
+	req.Cwd = "relative/dir"
+	if code, _ := req.problem(); code != ErrCodeBadRequest {
+		t.Errorf("code = %q", code)
+	}
+	req.Cwd = ""
+	if code, _ := req.problem(); code != "" {
+		t.Errorf("no cwd: code = %q", code)
+	}
+}
+
+// The command line prints the text by default, the JSON with --json, and the
+// status-bar line with --line.
+func TestListThroughTheCommandLine(t *testing.T) {
+	er := newEntryRig(t)
+	er.plan(RoleImplementer, script("做完", "text 做完了"))
+	assertStatus(t, er.wait(er.submit(RoleImplementer, "干活")), StatusCompleted)
+
+	cc := newClient(t, er)
+	cc.Dir = er.repo
+	if err := cc.Run(Call{Command: CmdList}); err != nil {
+		t.Fatalf("text: %v (%s)", err, cc.errs.String())
+	}
+	if text := cc.out.String(); !strings.Contains(text, "① 实现 ✓") || strings.HasPrefix(strings.TrimSpace(text), "{") {
+		t.Errorf("text:\n%s", text)
+	}
+
+	cc = newClient(t, er)
+	cc.Dir = er.repo
+	if err := cc.Run(Call{Command: CmdList, View: ViewJSON}); err != nil {
+		t.Fatalf("json: %v", err)
+	}
+	var res ListResult
+	if err := json.Unmarshal(cc.out.Bytes(), &res); err != nil || len(res.Delegations) != 1 {
+		t.Errorf("json: %v %s", err, cc.out.String())
+	}
+
+	cc = newClient(t, er)
+	cc.Dir = er.repo
+	if err := cc.Run(Call{Command: CmdList, View: ViewLine}); err != nil {
+		t.Fatalf("line: %v", err)
+	}
+	if got := strings.TrimSpace(cc.out.String()); got != "委托 1 个，无在跑" {
+		t.Errorf("line = %q", got)
+	}
+
+	// Nothing to show from elsewhere: the line prints nothing at all.
+	cc = newClient(t, er)
+	if err := cc.Run(Call{Command: CmdList, View: ViewLine}); err != nil {
+		t.Fatalf("line elsewhere: %v", err)
+	}
+	if cc.out.Len() != 0 {
+		t.Errorf("line elsewhere = %q", cc.out.String())
+	}
+}

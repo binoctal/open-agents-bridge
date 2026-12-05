@@ -60,3 +60,5 @@ description: 和用户谈定了一项要改代码的需求、准备动手之前�
 - 要加、改完成标准。
 
 其余时候不用等用户：按节奏发下一轮，每轮结束照 `delegate-task` 的格式向用户汇报。
+
+用户问进度、问“现在在跑什么”时，不用记编号：运行 `open-agents-bridge delegate list`，把它打印的内容原样贴给用户（详见 `delegate-progress` 技能）。

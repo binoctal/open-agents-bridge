@@ -121,15 +121,16 @@ func (b *Bridge) wireDelegation() {
 		}
 	}
 	mgr, err := delegation.NewManager(delegation.Options{
-		OnRoundEnd: b.syncDelegationStats,
-		Store:      store,
-		Sessions:   b.sessions,
-		Engines:    engines,
-		PullConfig: pullConfig,
-		ProcessEnv: processEnv,
-		Decide:     delegationPolicy{},
-		Hooks:      delegationPolicy{},
-		ToolHook:   toolHookCommand(configDir, b.config.MachineID),
+		OnRoundEnd:   b.syncDelegationStats,
+		OnRoundStart: b.syncDelegationStats,
+		Store:        store,
+		Sessions:     b.sessions,
+		Engines:      engines,
+		PullConfig:   pullConfig,
+		ProcessEnv:   processEnv,
+		Decide:       delegationPolicy{},
+		Hooks:        delegationPolicy{},
+		ToolHook:     toolHookCommand(configDir, b.config.MachineID),
 
 		MaxConcurrentRounds: b.config.MaxConcurrentRounds(),
 	})
