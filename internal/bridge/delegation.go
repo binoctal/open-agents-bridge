@@ -118,6 +118,13 @@ func (b *Bridge) wireDelegation() {
 		return
 	}
 	b.delegation = mgr
+	if b.apiClient != nil {
+		b.delegationAttention = &delegation.AttentionReporter{
+			List:  mgr.Attention,
+			Post:  b.apiClient,
+			Ready: func() error { return serverproof.Ensure(b.config.ServerURL, nil) },
+		}
+	}
 
 	entry, err := delegation.NewEntry(delegation.EntryOptions{
 		ConfigDir:  configDir,
@@ -206,6 +213,9 @@ func (b *Bridge) startDelegation() {
 			}
 		}()
 	}
+	if b.delegationAttention != nil {
+		go b.attentionLoop()
+	}
 	if b.entrySkillAtStart != nil {
 		go b.entrySkillAtStart()
 	}
@@ -238,6 +248,7 @@ func (b *Bridge) stopDelegation() {
 // delegation (numbers and labels only — ADR 0003). A failure is left to the
 // next round's sync or the next start.
 func (b *Bridge) syncDelegationStats(delegationID string) {
+	b.reportDelegationAttention()
 	if b.delegationStats == nil {
 		return
 	}
@@ -499,4 +510,35 @@ func toolHookCommand(configDir, machineID string) func(delegationID, role string
 // shellQuote quotes a word for sh.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// attentionInterval is how often the attention list is worked out again: a
+// pause, an unlock or a merge changes it without a round ending.
+var attentionInterval = 60 * time.Second
+
+// attentionLoop reports the delegations that wait for a person (ADR 0009)
+// at start and then every attentionInterval, until the bridge stops.
+func (b *Bridge) attentionLoop() {
+	b.reportDelegationAttention()
+	t := time.NewTicker(attentionInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-b.done:
+			return
+		case <-t.C:
+			b.reportDelegationAttention()
+		}
+	}
+}
+
+// reportDelegationAttention sends the attention list when it changed. A
+// failure is left to the next tick.
+func (b *Bridge) reportDelegationAttention() {
+	if b.delegationAttention == nil {
+		return
+	}
+	if err := b.delegationAttention.Report(); err != nil {
+		logger.Debug("[%s] The attention list was not uploaded: %v", modDelegation, err)
+	}
 }

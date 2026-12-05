@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/binoctal/open-agents-bridge/internal/delegation/workspace"
 )
@@ -52,6 +53,13 @@ func (e *Entry) merge(ctx context.Context, req EntryRequest, out replyWriter) {
 	}
 	res.Status = "ok"
 	res.Next = mergeInstructions(done)
+	// Recorded for the attention list only (ADR 0009); a record that cannot
+	// be written leaves the merge as it is.
+	if d, err := e.opt.Records.Load(req.DelegationID); err == nil {
+		now := time.Now()
+		d.MergedAt = &now
+		_ = e.opt.Records.Save(d)
+	}
 	_ = out.result(res)
 }
 

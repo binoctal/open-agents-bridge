@@ -327,6 +327,9 @@ type Delegation struct {
 	// worktrees are gone, its branches and records stay, and it takes no
 	// more rounds.
 	ArchivedAt *time.Time `json:"archivedAt,omitempty"`
+	// MergedAt is when `merge` last committed the delegation's changes;
+	// rounds that ended before it no longer wait for a person (ADR 0009).
+	MergedAt *time.Time `json:"mergedAt,omitempty"`
 	// Readback says the first implementation round must follow a readback
 	// the commander confirmed (init --readback, ADR 0007).
 	Readback bool `json:"readback,omitempty"`
