@@ -47,8 +47,9 @@ type InitResult struct {
 	Root      string               `json:"root,omitempty"`
 	Repos     []workspace.RepoTree `json:"repos,omitempty"`
 	Commander string               `json:"commander,omitempty"`
-	// Card says whose member card the delegation keeps: "project" or
-	// "account" (ADR 0004). Repinned: this init replaced the kept card.
+	// Card says whose member card the delegation runs with: "project" or
+	// "account" (ADR 0004). Repinned: init --id found the card changed since
+	// the delegation's last run (rounds follow it anyway: hot reload).
 	Card     string   `json:"card,omitempty"`
 	CardNote string   `json:"cardNote,omitempty"`
 	Repinned bool     `json:"repinned,omitempty"`
@@ -147,11 +148,9 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 			d.VerifyCommand, d.NoVerify = command, req.NoVerify
 			changed = true
 		}
-		// The card stays the one the delegation was made with; --refresh, or
-		// a record made before pinning, takes the delegation page's current one.
-		if d.Pinned != nil && !req.Refresh {
-			cfg = UsePinned(cfg, d)
-		} else {
+		// Rounds follow the delegation page's card as it is now (hot reload);
+		// init --id records it and says whether it changed since the last run.
+		if d.Pinned == nil || len(CardChanges(d.Pinned, cfg)) > 0 || d.Pinned.Source != cfg.Source {
 			d.Pinned, changed = PinCard(cfg, time.Now()), true
 			res.Repinned = true
 		}
@@ -465,15 +464,12 @@ func cardOf(p *PinnedCard) string {
 	return "account"
 }
 
-// cardNote says which members the delegation runs with and that they are
-// kept (ADR 0004: init says which card it used).
+// cardNote says which members the delegation runs with and that changes on
+// the delegation page reach it from the next round (ADR 0004, hot reload).
 func cardNote(res InitResult, project string) string {
 	which := "账号的默认成员配置"
 	if res.Card == "project" {
 		which = "项目「" + project + "」自己的成员配置"
 	}
-	if res.DelegationID != "" && res.Repinned {
-		return "成员配置换成了委托页现在的" + which + "；之后改委托页只影响新委托"
-	}
-	return "用的是" + which + "，已钉在这个委托上：之后改委托页只影响新委托（要换成新的，运行 delegate init --id " + res.DelegationID + " --refresh）"
+	return "用的是委托页现在的" + which + "；之后在委托页改，下一轮起就按新的"
 }

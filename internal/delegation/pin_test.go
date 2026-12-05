@@ -1,12 +1,14 @@
 package delegation
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-// pinDelegation pins settings on the rig's delegation, as init does.
+// pinDelegation records settings as the card the rig's delegation last ran
+// with, as init and every round do.
 func pinDelegation(t *testing.T, r *rig, s Settings, source string) {
 	t.Helper()
 	d, err := r.store.Load(r.id)
@@ -19,13 +21,14 @@ func pinDelegation(t *testing.T, r *rig, s Settings, source string) {
 	}
 }
 
-// ADR 0004: a delegation keeps the card it was made with. The card changing
-// on the page afterwards reaches new delegations only.
-func TestRoundUsesThePinnedCard(t *testing.T) {
+// Hot reload (ADR 0004 revision 2026-12-05): a round runs on the delegation
+// page's card as it is now, says what changed since the last round, and
+// records the new card.
+func TestRoundFollowsTheLiveCard(t *testing.T) {
 	r := newRig(t)
-	pinned := r.copyConfig().Settings
-	pinned.Templates.Task = "钉住的模板：{{message}}"
-	pinDelegation(t, r, pinned, "project")
+	old := r.copyConfig().Settings
+	old.Templates.Task = "上一轮的模板：{{message}}"
+	pinDelegation(t, r, old, "account")
 
 	live := r.copyConfig()
 	live.Settings.Templates.Task = "页面上新改的模板：{{message}}"
@@ -34,58 +37,117 @@ func TestRoundUsesThePinnedCard(t *testing.T) {
 	res := r.wait(r.submit(RoleImplementer, "做事"))
 	assertStatus(t, res, StatusCompleted)
 	prompts := r.prompts(RoleImplementer)
-	if len(prompts) == 0 || !strings.Contains(prompts[0], "钉住的模板：做事") {
-		t.Fatalf("prompts = %q; want the pinned template", prompts)
+	if len(prompts) == 0 || !strings.Contains(prompts[0], "页面上新改的模板：做事") {
+		t.Fatalf("prompts = %q; want the live template", prompts)
 	}
-	if strings.Contains(prompts[0], "页面上新改的模板") {
-		t.Fatal("the round used the card as it is now, not the pinned one")
+	if !slices.Contains(res.CardChanged, "任务模板改了") {
+		t.Fatalf("cardChanged = %q; want the template change named", res.CardChanged)
 	}
-	if r.config().Settings.Templates.Task != live.Settings.Templates.Task {
-		t.Fatal("pinning changed the config the cloud sent")
+	d, err := r.store.Load(r.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Pinned == nil || d.Pinned.Settings.Templates.Task != live.Settings.Templates.Task {
+		t.Fatalf("recorded card = %+v; want the one the round ran with", d.Pinned)
+	}
+
+	// The next round on the same card has nothing to say.
+	again := r.wait(r.submit(RoleImplementer, "再做"))
+	assertStatus(t, again, StatusCompleted)
+	if len(again.CardChanged) != 0 {
+		t.Fatalf("cardChanged on an unchanged card = %q", again.CardChanged)
 	}
 }
 
-// A delegation made before pinning existed runs on the live card.
+// A delegation made before any card was recorded runs on the live card and
+// says nothing about changes.
 func TestRoundWithoutAPinUsesTheLiveCard(t *testing.T) {
 	r := newRig(t)
 	live := r.copyConfig()
 	live.Settings.Templates.Task = "现在的模板：{{message}}"
 	r.setConfig(live)
 
-	assertStatus(t, r.wait(r.submit(RoleImplementer, "做事")), StatusCompleted)
+	res := r.wait(r.submit(RoleImplementer, "做事"))
+	assertStatus(t, res, StatusCompleted)
 	if prompts := r.prompts(RoleImplementer); len(prompts) == 0 || !strings.Contains(prompts[0], "现在的模板：做事") {
 		t.Fatalf("prompts = %q; want the live template", prompts)
 	}
+	if len(res.CardChanged) != 0 {
+		t.Fatalf("cardChanged = %q; want none without an earlier card", res.CardChanged)
+	}
+	if d, _ := r.store.Load(r.id); d.Pinned == nil {
+		t.Fatal("the round did not record the card it ran with")
+	}
 }
 
-// The pinned row names a profile the cloud no longer sends for the role: the
-// round is refused with the way out, init --id … --refresh.
-func TestRoundRefusesAPinnedProfileTheCloudNoLongerSends(t *testing.T) {
+// The profile chosen on the page changed since the last round: the round runs
+// with the new one instead of refusing, and says so.
+func TestRoundTakesTheNewProfile(t *testing.T) {
 	r := newRig(t)
-	pinned := r.copyConfig().Settings
-	row := pinned.Roles[RoleImplementer]
+	old := r.copyConfig().Settings
+	row := old.Roles[RoleImplementer]
 	row.Identity.ProfileID = "p-old"
-	pinned.Roles = map[string]RoleConfig{
-		RoleCommander:   pinned.Roles[RoleCommander],
+	row.Model = "old-model"
+	old.Roles = map[string]RoleConfig{
+		RoleCommander:   old.Roles[RoleCommander],
 		RoleImplementer: row,
-		RoleReviewer:    pinned.Roles[RoleReviewer],
-		RoleAcceptor:    pinned.Roles[RoleAcceptor],
+		RoleReviewer:    old.Roles[RoleReviewer],
+		RoleAcceptor:    old.Roles[RoleAcceptor],
 	}
-	pinDelegation(t, r, pinned, "account")
+	pinDelegation(t, r, old, "account")
 
 	res := r.wait(r.submit(RoleImplementer, "做事"))
-	assertStatus(t, res, StatusRefused)
-	if !strings.Contains(res.Reason, "init --id "+r.id+" --refresh") {
-		t.Fatalf("reason = %q; want it to name init --id … --refresh", res.Reason)
+	assertStatus(t, res, StatusCompleted)
+	var identity, model bool
+	for _, line := range res.CardChanged {
+		identity = identity || strings.HasPrefix(line, "执行者的身份：") && strings.Contains(line, "p-old")
+		model = model || strings.HasPrefix(line, "执行者的模型：old-model → ")
 	}
-	if r.count(RoleImplementer) != 0 {
-		t.Fatal("a refused round started a model process")
+	if !identity || !model {
+		t.Fatalf("cardChanged = %q; want the identity and the model change", res.CardChanged)
 	}
 }
 
-// init pins the card and says which one; --id keeps the pin; --id --refresh
-// takes the card as it is now.
-func TestEntryInitPinsTheCard(t *testing.T) {
+func TestCardChangesNamesEachChange(t *testing.T) {
+	base := Settings{
+		Roles: map[string]RoleConfig{
+			RoleImplementer: {Engine: "claude-code", Identity: Identity{Kind: "profile", ProfileID: "a"}, Model: "m1"},
+			RoleReviewer:    {Engine: "claude-code", Identity: Identity{Kind: "global"}, Model: "m2"},
+			RoleAcceptor:    {Engine: "claude-code", Identity: Identity{Kind: "global"}, Model: "m3"},
+		},
+		TimeoutMinutes: 30, ImplementerPermission: "edit", InstallCommand: "npm ci",
+	}
+	last := &PinnedCard{Settings: base, Source: "account"}
+	if got := CardChanges(last, &Config{Settings: base, Source: "account"}); got != nil {
+		t.Fatalf("same card: %q", got)
+	}
+	if got := CardChanges(nil, &Config{Settings: base}); got != nil {
+		t.Fatalf("no earlier card: %q", got)
+	}
+
+	cur := base
+	cur.Roles = map[string]RoleConfig{
+		RoleImplementer: {Engine: "claude-code", Identity: Identity{Kind: "profile", ProfileID: "b"}, Model: "m1"},
+		RoleReviewer:    base.Roles[RoleReviewer],
+		RoleAcceptor:    {Engine: "claude-code", Identity: Identity{Kind: "global"}, Model: "m9"},
+	}
+	cur.TimeoutMinutes = 45
+	cur.InstallCommand = "pnpm i" // no round runs on it: not reported
+	got := CardChanges(last, &Config{Settings: cur, Source: "project"})
+	want := []string{
+		"成员配置的来源：账号默认 → 项目自己的",
+		"执行者的身份：profile a → profile b",
+		"验收者的模型：m3 → m9",
+		"单轮时限：30 分钟 → 45 分钟",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("CardChanges = %q\nwant %q", got, want)
+	}
+}
+
+// init records the card and says rounds follow the page; init --id says
+// whether the card changed since, and --refresh is no longer needed for it.
+func TestEntryInitRecordsTheCard(t *testing.T) {
 	er := newEntryRig(t)
 	r := er.rig
 	r.installCommand("true")
@@ -95,7 +157,7 @@ func TestEntryInitPinsTheCard(t *testing.T) {
 	if res.Status != "ok" {
 		t.Fatalf("init = %+v", res)
 	}
-	if res.Card != "account" || !strings.Contains(res.CardNote, "已钉在这个委托上") || res.Repinned {
+	if res.Card != "account" || !strings.Contains(res.CardNote, "下一轮起就按新的") || res.Repinned {
 		t.Fatalf("card = %q, note = %q, repinned = %v", res.Card, res.CardNote, res.Repinned)
 	}
 	d, err := er.store.Load(res.DelegationID)
@@ -103,35 +165,28 @@ func TestEntryInitPinsTheCard(t *testing.T) {
 		t.Fatal(err)
 	}
 	if d.Pinned == nil || d.Pinned.Settings.Templates.Task != r.config().Settings.Templates.Task {
-		t.Fatalf("pinned = %+v; want the card init saw", d.Pinned)
+		t.Fatalf("recorded = %+v; want the card init saw", d.Pinned)
 	}
-	first := d.Pinned.PinnedAt
 
 	live := r.copyConfig()
 	live.Settings.Templates.Task = "新模板：{{message}}"
 	r.setConfig(live)
 
 	_, again, _ := readInit(t, dialEntry(t, er.entry), initRequest("req-2", "", "", res.DelegationID))
-	if again.Status != "ok" || again.Repinned {
-		t.Fatalf("init --id = %+v", again)
+	if again.Status != "ok" || !again.Repinned {
+		t.Fatalf("init --id after a card change = %+v", again)
 	}
-	if d, _ = er.store.Load(res.DelegationID); d.Pinned.Settings.Templates.Task == live.Settings.Templates.Task {
-		t.Fatal("init --id without --refresh took the new card")
+	if d, _ = er.store.Load(res.DelegationID); d.Pinned.Settings.Templates.Task != live.Settings.Templates.Task {
+		t.Fatal("init --id did not record the new card")
 	}
 
-	refresh := initRequest("req-3", "", "", res.DelegationID)
-	refresh.Refresh = true
-	_, re, _ := readInit(t, dialEntry(t, er.entry), refresh)
-	if re.Status != "ok" || !re.Repinned || !strings.Contains(re.CardNote, "换成了委托页现在的") {
-		t.Fatalf("init --id --refresh = %+v", re)
-	}
-	d, _ = er.store.Load(res.DelegationID)
-	if d.Pinned.Settings.Templates.Task != live.Settings.Templates.Task || d.Pinned.PinnedAt.Before(first) {
-		t.Fatalf("pinned after --refresh = %+v", d.Pinned)
+	_, third, _ := readInit(t, dialEntry(t, er.entry), initRequest("req-3", "", "", res.DelegationID))
+	if third.Status != "ok" || third.Repinned {
+		t.Fatalf("init --id on an unchanged card = %+v", third)
 	}
 }
 
-// A delegation recorded before pinning existed gets its pin on init --id.
+// A delegation recorded before cards were recorded gets one on init --id.
 func TestEntryInitPinsAnOldDelegation(t *testing.T) {
 	er := newEntryRig(t)
 	r := er.rig
@@ -142,6 +197,6 @@ func TestEntryInitPinsAnOldDelegation(t *testing.T) {
 		t.Fatalf("init --id of an unpinned delegation = %+v", res)
 	}
 	if d, _ := er.store.Load(r.id); d.Pinned == nil {
-		t.Fatal("the old delegation is still unpinned")
+		t.Fatal("the old delegation has no card recorded")
 	}
 }

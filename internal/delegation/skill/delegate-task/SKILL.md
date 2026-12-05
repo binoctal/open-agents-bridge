@@ -70,6 +70,7 @@ description: 把编码工作委托出去时使用（open-agents-bridge delegate 
 - 执行者结果带 `escalations`（它没有自己猜、交给你定的问题）时，逐条转告用户（编号、问题、选项），等用户定了再发下一轮；这一轮不算返工失败。
 - 执行者结果带 `testsTouched`（委托改过的测试文件）时，把每个文件的 `change`、删掉的测试 `removed` 和新增的跳过数 `skips` 告诉用户；有 `removed` 或 `skips` 的，在验收说明里写上，请验收者核对是不是削弱了测试。
 - 结果的 `problems`（这一轮遇到的问题：额度暂停、排队、等验证锁、机器环境失败、引擎输出读不了或超长被丢、命令被拒、工具调用失败、超时、卡死、bridge 停止）非空时，在报告里单列一行「遇到的问题」，逐条写 `detail`（有 `count` 写次数、有 `waitedMs` 写等了多久），不要省略。等待类（`machine_full`、`quota_wait`、`verify_lock_wait`）只是告知；`quota_paused` 告诉用户预计几点恢复；`env_failure` 是机器的问题、不算执行者的错，先请用户处理环境；`commands_denied` 在下一轮说明里改写成不会被拒的做法；`bridge_stopped` 等用户重启 bridge 后重发这一轮。
+- 结果带 `cardChanged`（用户在委托页改了成员配置，这一轮已经按新的跑）时，逐条原样告诉用户。
 - 结果带 `loopSignals`（疑似绕圈：同一文件改动以来反复读、同一命令反复跑、长时间没有改动）时，逐条告诉用户 `kind`、`target`、`count`；下一轮的消息里点明它在原地打转、换个方向，信号重复出现时改用 `--fresh` 开新会话重发。
 - 评审和验收的轮次以结论收尾：评审写必改几条、建议几条；验收写 MET、NOT_MET、UNVERIFIABLE 各几条和结论（结果里有 `criteria` 就按它数，没有再读答复正文）；结果带 `verdictNote` 时把它原样告诉用户。有 UNVERIFIABLE 的，逐条告诉用户为什么判断不了，由用户决定接不接受；NOT_MET 的编号带给执行者返工。
 
@@ -112,7 +113,7 @@ v1 写 Claude Code 的做法，以及被用户授权线上指挥时云端会话�
 | `status` | 开工前查就绪；它也列出已有的委托 |
 | `init [--repo <路径>] [--title "<标题>"] [--name <短名>] [--verify-cmd "<命令>"] [--readback]` | 另建一个委托（`--readback`：用户同意先复述）：新的编号和新的工作区，`--title` 是给人看的标题（30 字以内，就是提案里的那个，汇报和网页都显示它），从 `--repo` 的当前提交出发（不带就是当前目录所在的仓库），不带未提交的改动。`--verify-cmd` 是执行者每轮完成后 bridge 在工作区里跑的验证命令（如 `go test ./...`、`npm test`），由你按仓库挑（见「固定节奏」）；不带时 bridge 按仓库自动识别，识别不到就不跑，结果的 `notices` 里写着用了哪个；确实不要验证时用 `--no-verify-cmd` |
 | `init … --only <名字,…>` | 项目有子模块或兄弟仓库时默认每个仓库各开一个工作树（结果里的 `repos`，路径相对主工作区，如 `../shared`）；只要其中几个时用 `--only` |
-| `init --id <编号> [--refresh]` | 对已有的工作区重跑装依赖（主仓库和每个兄弟仓库）和装 skill：装依赖失败之后，或用户改了装依赖的命令之后（兄弟仓库的命令在委托页逐个填，没填按锁文件识别）；带 `--verify-cmd` 或 `--no-verify-cmd` 时同时改掉验证命令。成员配置在建委托时钉住（结果的 `card`/`cardNote` 说明用的是哪一套，`cardNote` 原样转告用户）：用户改了委托页、要已有委托跟着换，或某轮被拒说档案「云端不再给」时，带 `--refresh` |
+| `init --id <编号> [--refresh]` | 对已有的工作区重跑装依赖（主仓库和每个兄弟仓库）和装 skill：装依赖失败之后，或用户改了装依赖的命令之后（兄弟仓库的命令在委托页逐个填，没填按锁文件识别）；带 `--verify-cmd` 或 `--no-verify-cmd` 时同时改掉验证命令。结果的 `card`/`cardNote` 说明用的是哪一套成员配置，`cardNote` 原样转告用户；成员配置不用 `--refresh` 换：每一轮都按委托页现在的配置跑。`--refresh` 只是重新复制源仓库的 `settings.local.json` |
 | `start --id <编号> --message - [--explore \| --readback]` | 第一轮：把任务书发给执行者；带 `--explore` 是调研轮，带 `--readback` 是复述轮 |
 | `send --id <编号> --role <角色> --message -` | 之后的每一轮；角色是 `implementer`、`reviewer`、`acceptor` 之一 |
 | `status --id <编号>` | 随时查这个委托：在跑的轮次、最近的事件、改动的文件、被拒的命令。不影响在跑的那一轮 |
@@ -128,7 +129,7 @@ v1 写 Claude Code 的做法，以及被用户授权线上指挥时云端会话�
 
 - **发一轮**：用 Bash 工具运行 `start` 或 `send`，并设 `run_in_background: true` 和 `timeout: 7200000`。一轮通常比前台命令的上限长；命令退出时你会被唤醒，不用守着。`timeout` 不能省：后台命令不设它，10 分钟就会被杀，这一轮会跟着取消，只能重发。**不要把 `start`/`send` 的输出接管道**（`| head`、`| tail`、`| grep`）：读的一端一退出，管道就断了；要留输出就重定向到文件（`> /tmp/round-<编号>.out 2>&1`），读文件或用 `log --id` 看。管道断了这一轮不会被取消，命令会跟到结束才退出，标准错误里有一行说明。
 - **传消息**：用 heredoc 从标准输入传（`--message -`）。定界符加单引号，消息里的 `$` 和反引号才不会被 shell 展开；消息里不要出现单独一行的 `MSG`。也可以改用 `--message <文件>`。
-- **读结果**：标准输出最后一行是 JSON。常用字段：`status`、`role`、`model`（实际用的模型）、`elapsedMs`、`finalMessage`（完整答复，过长时被截断，完整的看 `log`）；执行者那轮另有 `filesChanged` 和 `commandsDenied`，以及 `verify`（验证命令的 `command`、`exitCode`、`output` 尾部、`outcome`：`passed` 通过、`failed` 测试失败、`environment` 环境失败、`refused` 被命令规则拦下没有运行、`unfinished` 没跑完；后两种 `exitCode` 是 -1、`problem` 写原因；`pathNote` 说明哪些源仓库路径被换成了工作区里的）、`testsTouched`（相对建委托时的提交改过的测试文件：`path`、`change` 为 added/modified/deleted、`removed`、`skips`）、`escalations`（执行者交给你定的问题：`id`、`question`、`options`）、`loopSignals`（疑似绕圈：`kind` 为 repeatRead/repeatCommand/noEdit、`target`、`count`，只是记录，不改变 `status`）；调研轮带 `explore: true`、复述轮带 `readback: true`，都没有 `verify`；验收那轮另有 `verdict`，答复里写了逐条判定的 json 块时还有 `criteria`（每条 `id` 与 `status`）；答复写 PASS 却有 NOT_MET、或没写 VERDICT 行时，`verdict` 由 bridge 按协议改定，`verdictNote` 写明原因。验证失败不改变这一轮的 `status`。文件路径相对委托工作区。
+- **读结果**：标准输出最后一行是 JSON。常用字段：`status`、`role`、`model`（实际用的模型）、`elapsedMs`、`finalMessage`（完整答复，过长时被截断，完整的看 `log`）；执行者那轮另有 `filesChanged` 和 `commandsDenied`，以及 `verify`（验证命令的 `command`、`exitCode`、`output` 尾部、`outcome`：`passed` 通过、`failed` 测试失败、`environment` 环境失败、`refused` 被命令规则拦下没有运行、`unfinished` 没跑完；后两种 `exitCode` 是 -1、`problem` 写原因；`pathNote` 说明哪些源仓库路径被换成了工作区里的）、`testsTouched`（相对建委托时的提交改过的测试文件：`path`、`change` 为 added/modified/deleted、`removed`、`skips`）、`escalations`（执行者交给你定的问题：`id`、`question`、`options`）、`loopSignals`（疑似绕圈：`kind` 为 repeatRead/repeatCommand/noEdit、`target`、`count`，只是记录，不改变 `status`）；`cardChanged`（相对上一轮，委托页的成员配置改了哪些，每条一句；这一轮已经按新配置跑）；调研轮带 `explore: true`、复述轮带 `readback: true`，都没有 `verify`；验收那轮另有 `verdict`，答复里写了逐条判定的 json 块时还有 `criteria`（每条 `id` 与 `status`）；答复写 PASS 却有 NOT_MET、或没写 VERDICT 行时，`verdict` 由 bridge 按协议改定，`verdictNote` 写明原因。验证失败不改变这一轮的 `status`。文件路径相对委托工作区。
 - **退出码**：0 是完成；1 是这一轮以别的状态结束，原因在 JSON 里；2 是命令写错了，或说明没过格式检查（这一轮没开始，原因逐条写着缺什么，照着改了重发）；3 是 bridge 没在运行或版本太旧；4 是引擎额度用完、这一轮暂停（见下面 `quota_paused`）。
 - **状态**：`completed` 完成、`refused` 已拒绝、`failed` 失败、`cancelled` 已取消、`timed_out` 超时、`stalled` 卡死、`interrupted` 中断、`needs_human` 返工闸门暂停、`quota_paused` 额度暂停。
   - `refused`、`failed`：把原因原样告诉用户，不要自己改配置重试。原因以「绕圈被停下（looping）」开头的例外：带着 `loopSignals` 用 `--fresh` 重发这一轮。

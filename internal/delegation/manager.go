@@ -1240,6 +1240,7 @@ func (m *Manager) resultOf(run Run) Result {
 		Escalations:             run.Escalations,
 		TestsTouched:            run.TestsTouched,
 		LoopSignals:             run.LoopSignals,
+		CardChanged:             run.CardChanged,
 		Reason:                  run.Reason,
 		Record:                  m.opt.Store.RunPath(run.DelegationID, run.Number, run.Role),
 		ElapsedMs:               run.ElapsedMs,

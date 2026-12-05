@@ -222,6 +222,8 @@ type runner struct {
 	verify *VerifyResult
 	// loops counts the task session's tool calls for loop signals.
 	loops *loopTracker
+	// cardChanged: what of the card changed since the last round (recordCard).
+	cardChanged []string
 
 	// hits counts the round's runs into the usage budget since the model
 	// last did something (progressed); pauses are its waits for the budget
@@ -498,9 +500,10 @@ func (r *runner) loadConfig() {
 		r.stopping()
 		r.raise(StatusRefused, "拉不到委托配置："+err.Error())
 	}
-	// The members and templates are the ones the delegation was made with;
-	// what the cloud sends besides them (profiles) is still this round's.
-	cfg = UsePinned(cfg, r.d)
+	// Every round runs on the delegation page's card as it is now (hot
+	// reload). What changed since the last round is said in the result and
+	// the record keeps the card this round ran with.
+	r.recordCard(cfg)
 	r.cfg = cfg
 	r.m.rememberConfig(cfg)
 	if problems := RoundProblems(CheckSettings(cfg.Settings, r.m.opt.Engines)); len(problems) > 0 {
@@ -512,10 +515,6 @@ func (r *runner) loadConfig() {
 		r.loadLocalSource(row.Identity.Kind)
 	} else {
 		p, ok := cfg.Profile(r.req.Role)
-		if !ok && r.d.Pinned != nil {
-			r.raise(StatusRefused, "「"+RoleName(r.req.Role)+"」在这个委托建立时选的身份档案，云端现在不再给它（改选了别的，或档案已删除）；"+
-				"要换成委托页现在的配置，运行 open-agents-bridge delegate init --id "+r.d.ID+" --refresh")
-		}
 		if !ok {
 			r.raise(StatusRefused, "「"+RoleName(r.req.Role)+"」选的身份档案在云端已经不存在，请到网页的「委托」页重新选择")
 		}
@@ -538,6 +537,23 @@ func (r *runner) loadConfig() {
 	r.j.show(func(v *liveView) { v.limitMs = r.limit.Milliseconds() })
 	r.stream.Header(r.req.DelegationID, r.n, row.Model, r.limit)
 	r.headed = true
+}
+
+// recordCard notes what of the card changed since the delegation's last round
+// and records the card this round runs with. The record is read again before
+// it is written, so a field another command changed meanwhile is kept; a
+// record that cannot be written only loses the note for the next round.
+func (r *runner) recordCard(cfg *Config) {
+	r.cardChanged = CardChanges(r.d.Pinned, cfg)
+	if r.d.Pinned != nil && len(r.cardChanged) == 0 && r.d.Pinned.Source == cfg.Source {
+		return
+	}
+	pin := PinCard(cfg, time.Now())
+	r.d.Pinned = pin
+	if d, err := r.m.opt.Store.Load(r.d.ID); err == nil {
+		d.Pinned = pin
+		_ = r.m.opt.Store.Save(d)
+	}
 }
 
 // take settles which session the round runs on: the implementer's session
@@ -1591,6 +1607,7 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 	if r.loops != nil {
 		res.LoopSignals = r.loops.list()
 	}
+	res.CardChanged = r.cardChanged
 	if len(res.CommandsDenied) > MaxDeniedCommands {
 		res.CommandsDenied = res.CommandsDenied[:MaxDeniedCommands]
 		res.CommandsDeniedTruncated = true
@@ -1647,6 +1664,7 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		Escalations:           res.Escalations,
 		TestsTouched:          res.TestsTouched,
 		LoopSignals:           res.LoopSignals,
+		CardChanged:           res.CardChanged,
 		Reason:                reason,
 		Finished:              true,
 		QuotaPauses:           r.pauses,

@@ -8,6 +8,7 @@
 package delegation
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -356,31 +357,87 @@ type Delegation struct {
 	CommanderSessions []string `json:"commanderSessions,omitempty"`
 }
 
-// PinnedCard is the settings part of the config a delegation keeps from init.
-// It holds no credential: profiles and the local sources are still read every
-// round.
+// PinnedCard is the card the delegation last ran with: init's, then each
+// round's. Every round runs on the delegation page's card as it is now (hot
+// reload, ADR 0004 revision 2026-12-05); the record only lets the round say
+// what changed since the last one. It holds no credential.
 type PinnedCard struct {
 	Settings Settings `json:"settings"`
-	// Source is the config's Source when pinned: "project" or "account".
+	// Source is the config's Source when recorded: "project" or "account".
 	Source   string    `json:"source,omitempty"`
 	PinnedAt time.Time `json:"pinnedAt"`
 }
 
-// PinCard makes the card of a config the one a delegation keeps.
+// PinCard records the card of a config as the one the delegation runs with.
 func PinCard(cfg *Config, now time.Time) *PinnedCard {
 	return &PinnedCard{Settings: cfg.Settings, Source: cfg.Source, PinnedAt: now}
 }
 
-// UsePinned returns the config with a delegation's pinned card in place of
-// the live one; the config it was given is not changed. A delegation without
-// one gets the config as it is.
-func UsePinned(cfg *Config, d Delegation) *Config {
-	if d.Pinned == nil {
-		return cfg
+// CardChanges lists, one line each, what of the card differs from the one the
+// delegation last ran with: the members' engine, identity and model, the
+// time limit, the implementer's permission and the templates. The install
+// command and the gate are left out: no round runs on them. Nil when
+// nothing changed, or when there is no earlier card to compare with.
+func CardChanges(last *PinnedCard, cfg *Config) []string {
+	if last == nil {
+		return nil
 	}
-	pinned := *cfg
-	pinned.Settings = d.Pinned.Settings
-	return &pinned
+	var out []string
+	if last.Source != cfg.Source && last.Source != "" {
+		out = append(out, "成员配置的来源："+cardSourceName(last.Source)+" → "+cardSourceName(cfg.Source))
+	}
+	old, cur := last.Settings, cfg.Settings
+	for _, role := range DelegatedRoles {
+		a, _ := old.Role(role)
+		b, _ := cur.Role(role)
+		name := RoleName(role)
+		if a.Engine != b.Engine {
+			out = append(out, name+"的引擎："+orDash(a.Engine)+" → "+orDash(b.Engine))
+		}
+		if a.Identity != b.Identity {
+			out = append(out, name+"的身份："+identityName(a.Identity)+" → "+identityName(b.Identity))
+		}
+		if a.Model != b.Model {
+			out = append(out, name+"的模型："+orDash(a.Model)+" → "+orDash(b.Model))
+		}
+	}
+	if old.TimeoutMinutes != cur.TimeoutMinutes {
+		out = append(out, fmt.Sprintf("单轮时限：%d 分钟 → %d 分钟", old.TimeoutMinutes, cur.TimeoutMinutes))
+	}
+	if old.ImplementerPermission != cur.ImplementerPermission {
+		out = append(out, "执行者权限："+orDash(old.ImplementerPermission)+" → "+orDash(cur.ImplementerPermission))
+	}
+	if old.Templates.Task != cur.Templates.Task {
+		out = append(out, "任务模板改了")
+	}
+	if old.Templates.Review != cur.Templates.Review {
+		out = append(out, "评审模板改了")
+	}
+	if old.Templates.Acceptance != cur.Templates.Acceptance {
+		out = append(out, "验收模板改了")
+	}
+	return out
+}
+
+func cardSourceName(source string) string {
+	if source == "project" {
+		return "项目自己的"
+	}
+	return "账号默认"
+}
+
+func identityName(id Identity) string {
+	if id.ProfileID != "" {
+		return id.Kind + " " + id.ProfileID
+	}
+	return orDash(id.Kind)
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "（空）"
+	}
+	return s
 }
 
 // MainRepo is the main worktree as one of the project's repositories.
@@ -509,6 +566,8 @@ type Run struct {
 	TestsTouched []TestTouch  `json:"testsTouched,omitempty"`
 	// LoopSignals: see Result.
 	LoopSignals []LoopSignal `json:"loopSignals,omitempty"`
+	// CardChanged: see Result.
+	CardChanged []string `json:"cardChanged,omitempty"`
 	// QuotaPauses are the times the round waited for the engine's usage
 	// budget (ADR 0008); PausedMs is how long it waited in all, which does
 	// not count toward its time limit. ResumeAt is set while it waits.
@@ -571,6 +630,10 @@ type Result struct {
 	// LoopSignals are the patterns of the round that looked like going in
 	// circles (loopsignals.go); evidence, the round's status stays its own.
 	LoopSignals []LoopSignal `json:"loopSignals,omitempty"`
+	// CardChanged lists what of the delegation page's card changed since the
+	// delegation's last round; this round already ran on the new card (hot
+	// reload). The commander relays it to the user.
+	CardChanged []string `json:"cardChanged,omitempty"`
 	// Gate is set when the rework gate held the round (StatusNeedsHuman).
 	Gate *Gate `json:"gate,omitempty"`
 	// QuotaPauses counts the round's waits for the usage budget. ResetAt
