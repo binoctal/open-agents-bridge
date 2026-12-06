@@ -77,6 +77,21 @@ type DelegationConfig struct {
 	// MaxConcurrentRounds caps the delegated rounds running side by side;
 	// zero or absent means the default of 4 (ADR 0012).
 	MaxConcurrentRounds int `json:"maxConcurrentRounds,omitempty"`
+	// ResourceCaps overrides the resource group of delegated processes
+	// (ADR 0013); nil means enabled with limits derived from the machine.
+	ResourceCaps *ResourceCapsConfig `json:"resourceCaps,omitempty"`
+}
+
+// ResourceCapsConfig is delegation.resourceCaps: the caps of the resource
+// group delegated processes run in on Linux (ADR 0013).
+type ResourceCapsConfig struct {
+	// Enabled defaults to true (nil); false turns the whole group off.
+	Enabled *bool `json:"enabled,omitempty"`
+	// CPUCores caps the CPU of delegated processes; 0 or absent derives a
+	// quarter of the machine's cores, at least two.
+	CPUCores int `json:"cpuCores,omitempty"`
+	// MemoryMB caps the memory; 0 or absent derives half the machine's.
+	MemoryMB int `json:"memoryMB,omitempty"`
 }
 
 // MaxConcurrentRounds is the configured cap on delegated rounds, 0 when unset.
@@ -85,6 +100,21 @@ func (c *Config) MaxConcurrentRounds() int {
 		return 0
 	}
 	return c.Delegation.MaxConcurrentRounds
+}
+
+// ResourceCaps is the configured state of the delegation resource group
+// (ADR 0013): enabled unless the config opts out, and the caps where 0 means
+// "derive from the machine".
+func (c *Config) ResourceCaps() (enabled bool, cpuCores, memoryMB int) {
+	enabled = true
+	if c == nil || c.Delegation == nil || c.Delegation.ResourceCaps == nil {
+		return enabled, 0, 0
+	}
+	rc := c.Delegation.ResourceCaps
+	if rc.Enabled != nil {
+		enabled = *rc.Enabled
+	}
+	return enabled, rc.CPUCores, rc.MemoryMB
 }
 
 // fileConfig is the top-level structure of ~/.open-agents-bridge/config.json

@@ -184,6 +184,17 @@ func TestLocalOnlyMarkIsNotClearedByOrdinarySessionCalls(t *testing.T) {
 // bridge process environment: nothing of the shared config dir, nothing of
 // the host login, no replay recording.
 func TestDelegatedSessionEnvironmentIsTheLaunchEnvironment(t *testing.T) {
+	// The terminal guard must not reach the engine — but a process
+	// environment that already carries it (the verify environment does)
+	// would have the inheritance assertion below hand it to the child, and
+	// the two assertions contradict each other. Drop it for this test;
+	// t.Setenv restores what was there when the test ends.
+	for _, name := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"} {
+		if orig, ok := os.LookupEnv(name); ok {
+			t.Setenv(name, orig)
+			os.Unsetenv(name)
+		}
+	}
 	m := installFakeAgent(t)
 	replayDir := t.TempDir()
 	m.SetReplayDir(replayDir)

@@ -33,5 +33,14 @@
     "types": ["prompt", "agent_message"],
     "maxSizeMB": 50,
     "maxBackups": 7
+  },
+
+  "delegation": {
+    "resourceCaps": {
+      "_comment": "委托进程的资源组，只在 Linux 生效：降优先级、CPU 和内存封顶（ADR 0013）",
+      "enabled": true,
+      "cpuCores": 0,
+      "memoryMB": 0
+    }
   }
 }

@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/binoctal/open-agents-bridge/internal/resgroup"
 )
 
 // retiredDefaultInstall is what the delegation page filled in by itself
@@ -105,12 +107,25 @@ func DetectInstallCommand(dir string) string {
 	return ""
 }
 
+// runShellProcess is the layer that runs the wrapped process of runShell. It
+// is a variable so a test can capture the command line it is handed — the
+// systemd-run wrap of the resource group, or the nice fallback — and answer
+// without starting anything.
+var runShellProcess = func(cmd *exec.Cmd) error { return cmd.Run() }
+
 // runShell runs one configured command line through sh in dir, bounded by
 // limit and by ctx, with env as its environment. It keeps the last tail bytes
 // of what the command printed and returns them with the exit code (-1 when
 // the command did not exit on its own: it timed out, was cancelled or could
 // not start). An error names the exit status, the timeout or the reason the
 // command could not start; label is what it calls the command.
+//
+// The command runs inside the delegation resource group (ADR 0013), in the
+// tailed form: a shell inside the scope tells, from inside, whether the
+// memory cap ended the command (C4) — a scope is collected the moment its
+// command exits, so nothing outside can read its memory.events afterwards.
+// Once the command is over — however it ended — its scope is stopped, so
+// nothing it left behind survives it.
 func runShell(ctx context.Context, dir, command, label string, limit time.Duration, env []string, tail int) (string, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
@@ -119,9 +134,13 @@ func runShell(ctx context.Context, dir, command, label string, limit time.Durati
 	if err := ctx.Err(); err != nil {
 		return "", -1, fmt.Errorf("%s %q 没有启动：%w", label, command, err)
 	}
-	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	if env == nil {
+		env = os.Environ()
+	}
+	name, args, extra, launch := resgroup.WrapTailed(resgroup.RunUnit(), "sh", []string{"-c", command}, env)
+	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
-	cmd.Env = env
+	cmd.Env = append(append([]string(nil), env...), extra...)
 	// The timeout has to take the whole tool chain down, not only the shell.
 	setProcessGroup(cmd)
 	cmd.Cancel = func() error {
@@ -136,8 +155,9 @@ func runShell(ctx context.Context, dir, command, label string, limit time.Durati
 	cmd.Stderr = w
 
 	started := time.Now()
-	err := cmd.Run()
+	err := runShellProcess(cmd)
 	output := w.tail()
+	launch.End()
 	code := -1
 	if cmd.ProcessState != nil && cmd.ProcessState.Exited() {
 		code = cmd.ProcessState.ExitCode()

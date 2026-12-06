@@ -253,6 +253,13 @@ func (e *Entry) readiness(ctx context.Context, req EntryRequest) Readiness {
 		}
 	}
 
+	// The resource group of delegated processes only informs: a machine
+	// without it still delegates, at a lower priority and without caps
+	// (ADR 0013, decision 7 — the degradation has to be visible).
+	if e.opt.ResourceCapNotice != nil {
+		notice(e.opt.ResourceCapNotice())
+	}
+
 	// The delegations that exist, newest first.
 	delegations, err := e.opt.Records.List()
 	if err != nil {

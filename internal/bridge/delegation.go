@@ -19,6 +19,7 @@ import (
 	"github.com/binoctal/open-agents-bridge/internal/delegation/skill"
 	"github.com/binoctal/open-agents-bridge/internal/logger"
 	"github.com/binoctal/open-agents-bridge/internal/protocol"
+	"github.com/binoctal/open-agents-bridge/internal/resgroup"
 	"github.com/binoctal/open-agents-bridge/internal/serverproof"
 )
 
@@ -81,6 +82,9 @@ func (b *Bridge) wireDelegation() {
 	configDir := config.ConfigDir()
 	engines := delegationEngines()
 	processEnv := os.Environ()
+	// The resource group of delegated processes (ADR 0013): what the machine's
+	// own config says — enabled by default, caps derived from the machine.
+	resgroup.Configure(b.config.ResourceCaps())
 
 	pullConfig := func(ctx context.Context, project string) (*delegation.Config, error) {
 		// 5e.1: the pull carries the machine token, and the entry listens
@@ -157,6 +161,8 @@ func (b *Bridge) wireDelegation() {
 		ProcessEnv: processEnv,
 		PathEnv:    os.Getenv("PATH"),
 		EntrySkill: func(configured bool) string { return syncEntrySkill(configDir, configured) },
+		// Why the resource group is not in effect, when it is not (ADR 0013).
+		ResourceCapNotice: resgroup.StatusNotice,
 		Logf: func(format string, args ...any) {
 			logger.Info("[%s] "+format, append([]any{modDelegation}, args...)...)
 		},

@@ -409,6 +409,10 @@ type EntryOptions struct {
 	// and reports its state for the no-id status; configured is whether the
 	// status found a saved delegation config. nil leaves it out.
 	EntrySkill func(configured bool) string
+	// ResourceCapNotice, when set, is asked for the notice about the
+	// delegation resource group (resgroup.StatusNotice): why it is not in
+	// effect on this machine. nil leaves it out.
+	ResourceCapNotice func() string
 }
 
 // Entry listens for the commands of the system user the bridge runs as.

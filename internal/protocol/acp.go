@@ -20,6 +20,7 @@ import (
 	"github.com/binoctal/open-agents-bridge/internal/filesystem"
 	"github.com/binoctal/open-agents-bridge/internal/logger"
 	"github.com/binoctal/open-agents-bridge/internal/replay"
+	"github.com/binoctal/open-agents-bridge/internal/resgroup"
 )
 
 // terminalState stores the state of a terminal command
@@ -251,6 +252,17 @@ type ACPAdapter struct {
 	// its way to start then does not start (terminalMu).
 	commands      *commandGroup
 	commandsEnded bool
+	// sessionScope is the resource-group scope a delegated session's own
+	// process runs in (ADR 0013), stopped when the session ends; nil for the
+	// commander's session and one that never connected.
+	sessionScope *resgroup.Launch
+	// terminalScopes are the scopes of a delegated session's terminal
+	// commands, stopped when the session ends them: a process that escaped
+	// the process group with setsid is still inside its cgroup (terminalMu).
+	terminalScopes []*resgroup.Launch
+	// terminalSeq numbers a delegated session's terminal commands, for their
+	// scope names.
+	terminalSeq atomic.Int32
 	// sessionMark is what tells the processes of a delegated session apart
 	// from every other process (launchEnv, endDescendants); "" otherwise.
 	sessionMark string
@@ -380,9 +392,7 @@ func (a *ACPAdapter) Connect(config AdapterConfig) error {
 	// Start CLI process in its own process group so we can kill
 	// the entire tree (npx → sh → node) on disconnect
 	a.manualDisconnect.Store(false)
-	a.cmd = exec.Command(config.Command, config.Args...)
-	a.cmd.Dir = config.WorkDir
-	a.cmd.Env = a.launchEnv(config, bridgeconfig.AdapterLogDir())
+	a.cmd, a.sessionScope = a.sessionLaunch(config, a.launchEnv(config, bridgeconfig.AdapterLogDir()))
 	setProcessGroup(a.cmd)
 
 	// Setup pipes
@@ -431,6 +441,24 @@ func (a *ACPAdapter) Connect(config AdapterConfig) error {
 	return nil
 }
 
+// sessionLaunch is how the engine's process is started. A delegated
+// session's own process joins the resource group (ADR 0013); the commander's
+// session — the one the user works in — never does. The Launch is kept for
+// the end of the session.
+func (a *ACPAdapter) sessionLaunch(config AdapterConfig, env []string) (*exec.Cmd, *resgroup.Launch) {
+	command, args, launch := config.Command, config.Args, (*resgroup.Launch)(nil)
+	if config.Delegated {
+		var extra []string
+		command, args, extra, launch = resgroup.Wrap(
+			resgroup.SessionUnit(a.sessionMark), config.Command, config.Args, env)
+		env = append(append([]string(nil), env...), extra...)
+	}
+	cmd := exec.Command(command, args...)
+	cmd.Dir = config.WorkDir
+	cmd.Env = env
+	return cmd, launch
+}
+
 // Disconnect tears down the ACP session. Acquires a.mu.
 func (a *ACPAdapter) Disconnect() error {
 	a.mu.Lock()
@@ -450,6 +478,17 @@ func (a *ACPAdapter) disconnectLocked() {
 		a.endCommands()
 	}
 	if !a.connected.Load() {
+		// A session no longer connected still leaves processes behind: an
+		// engine that died on its own (the stdout-EOF path cleared the flag)
+		// may have children in its process group, and one that escaped the
+		// group with setsid is still inside its cgroup (ADR 0013) — that
+		// moment is exactly when leftovers are most likely. Both are reached
+		// here. Killing the group of an already exited process harms nothing,
+		// and a session that never connected has no cmd and no scope at all.
+		if a.cmd != nil && a.cmd.Process != nil {
+			killProcessGroup(a.cmd)
+		}
+		a.endSessionScope()
 		a.closeRecorder()
 		return
 	}
@@ -494,11 +533,24 @@ func (a *ACPAdapter) disconnectLocked() {
 	if a.cmd != nil && a.cmd.Process != nil {
 		killProcessGroup(a.cmd)
 	}
+	// Beyond the process group, the session's own scope is stopped: a
+	// process that escaped the group is still inside its cgroup (ADR 0013).
+	a.endSessionScope()
 	// With the engine's own tree gone, nothing starts new processes: what the
 	// session left outside that tree is found by its mark.
 	a.endDescendants()
 
 	a.closeRecorder()
+}
+
+// endSessionScope stops the scope of the session's own process, whichever way
+// the session ended. Stopping is idempotent: the Launch guards itself, and the
+// field is cleared so a second teardown finds nothing.
+func (a *ACPAdapter) endSessionScope() {
+	if a.sessionScope != nil {
+		a.sessionScope.End()
+		a.sessionScope = nil
+	}
 }
 
 // closeRecorderLocked finalizes the replay script (if recording was on) so
@@ -2009,12 +2061,38 @@ func (a *ACPAdapter) executeTerminalCommand(terminalID, cmdStr string, env []str
 		}
 	}
 
-	// Execute command
-	cmd := exec.Command("sh", "-c", cmdStr)
+	// Execute command. A delegated session's command is wrapped into the
+	// resource group on its own: cgroup membership follows the parent
+	// process, not the process group, so every command needs this layer
+	// (ADR 0013). The tailed form puts a shell inside the scope that tells,
+	// from inside, whether the memory cap ended the command (C4): a scope
+	// is collected the moment its command exits, so nothing outside can
+	// read its memory.events afterwards.
+	name, args := "sh", []string{"-c", cmdStr}
+	var launch *resgroup.Launch
+	if a.delegated {
+		if env == nil {
+			env = os.Environ()
+		}
+		var extra []string
+		name, args, extra, launch = resgroup.WrapTailed(
+			resgroup.TerminalUnit(a.sessionMark, int(a.terminalSeq.Add(1))), "sh", args, env)
+		env = append(append([]string(nil), env...), extra...)
+	}
+	cmd := exec.Command(name, args...)
 	cmd.Env = env
 	cmd.Dir = a.workDir
+	// The scope is kept from before the command starts, not from after it
+	// returned (W5): a session that ends while the command still runs clears
+	// the list first and would never stop this command's scope — the one case
+	// in which the command survived its process group with setsid. A command
+	// that reaches this point after the session ended stops its scope at
+	// once instead of joining a list nobody will read.
+	if launch != nil {
+		a.rememberTerminalScope(launch)
+	}
 
-	output, err := a.runCommand(cmd)
+	output, err := runTerminalProcess(a, cmd)
 	if err != nil && a.delegated {
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) {
@@ -2063,6 +2141,12 @@ func (a *ACPAdapter) executeTerminalCommand(terminalID, cmdStr string, env []str
 // cannot run in the session's process group: it does not run outside of one.
 var errNoCommandGroup = errors.New("the process group of the session could not be started")
 
+// runTerminalProcess is the layer that runs a terminal command's process and
+// waits for its output. It is a variable so a test can capture the command
+// line it is handed — wrapped into the resource group or not — and answer
+// without starting anything.
+var runTerminalProcess = (*ACPAdapter).runCommand
+
 // runCommand runs a terminal command and returns what it wrote and how it
 // ended.
 func (a *ACPAdapter) runCommand(cmd *exec.Cmd) ([]byte, error) {
@@ -2106,15 +2190,44 @@ func (a *ACPAdapter) startInCommandGroup(cmd *exec.Cmd) error {
 // endCommands ends every process a delegated session started through its
 // terminal, the ones still running and the ones that put themselves in the
 // background. Calling it again, or for a session that ran no command, does
-// nothing.
+// nothing. Beyond the process group, each command's scope is stopped: a
+// process that escaped the group with setsid is still inside its cgroup
+// (ADR 0013).
 func (a *ACPAdapter) endCommands() {
 	a.terminalMu.Lock()
 	group := a.commands
+	scopes := a.terminalScopes
+	a.terminalScopes = nil
 	a.commandsEnded = true
 	a.terminalMu.Unlock()
 	if group != nil {
 		group.end()
 	}
+	for _, l := range scopes {
+		l.End()
+	}
+}
+
+// rememberTerminalScope keeps a command's scope for the end of the session,
+// from before the command starts: what it leaves running inside the cgroup
+// is stopped only then, not while the session lives. A scope that arrives
+// after the session already ended — a command that was still on its way when
+// the end came — is stopped at once, for the same reason (W5).
+func (a *ACPAdapter) rememberTerminalScope(l *resgroup.Launch) {
+	if l.Unit() == "" {
+		return
+	}
+	a.terminalMu.Lock()
+	if a.commandsEnded {
+		// Nobody will ever read the list again; stopping here is the only
+		// chance. The lock is let go first: stopping reaches out to systemd
+		// and must not hold up every terminal of the session.
+		a.terminalMu.Unlock()
+		l.End()
+		return
+	}
+	a.terminalScopes = append(a.terminalScopes, l)
+	a.terminalMu.Unlock()
 }
 
 // finishTerminal records the outcome of a command that did not run.
