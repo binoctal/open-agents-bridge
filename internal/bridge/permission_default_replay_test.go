@@ -54,10 +54,7 @@ func TestReplayDefaultModePermissionFlow(t *testing.T) {
 
 	// 3. The turn completes normally: exactly one terminal report for the
 	// task, and no session:error from the approval path.
-	terminal := sink.assertExactlyOneTerminal(t, "task-perm")
-	if terminal.Type != "workflow:task_result" {
-		t.Fatalf("terminal = %s, want workflow:task_result", terminal.Type)
-	}
+	sink.waitTurnIdle(t, "task-perm")
 	for _, ev := range sink.snapshot() {
 		if ev.Channel == sinkChannelWS && ev.Type == "session:error" {
 			t.Fatalf("unexpected session:error during the permission flow: %s", ev.Payload)
@@ -99,8 +96,5 @@ func TestReplayApprovedOnlyResponseUnwedgesAgent(t *testing.T) {
 
 	// The turn must complete: if the reply never reached the adapter the
 	// fixture's turn stalls and no terminal event ever fires.
-	terminal := sink.assertExactlyOneTerminal(t, "task-perm2")
-	if terminal.Type != "workflow:task_result" {
-		t.Fatalf("terminal = %s, want workflow:task_result", terminal.Type)
-	}
+	sink.waitTurnIdle(t, "task-perm2")
 }

@@ -231,68 +231,56 @@ func (s *replaySink) record(channel, typ string, payload, raw json.RawMessage) {
 	s.mu.Unlock()
 }
 
-// sendTaskAssign dispatches a workflow:task_assign from the orchestrator
-// side, exactly as the real server would. attempt is the dispatch generation
-// (G19) the real server mints per claim; the suite passes it explicitly so
-// fixtures can exercise non-consecutive generations (a self-counting bridge
-// would emit 0,1,... and get caught).
-func (s *replaySink) sendTaskAssign(jobID, taskID, agent string, attempt int) {
+// sendTaskAssign starts an ordinary session named taskID and prompts it, the
+// way the web client does (session:start then session:send). The jobID,
+// agent and attempt arguments are kept so call sites read as before; they
+// have no meaning for an ordinary session.
+func (s *replaySink) sendTaskAssign(_ string, taskID, _ string, _ int) {
 	s.t.Helper()
-	msg := Message{
-		Type: "workflow:task_assign",
+	// The bridge chdirs into an isolated plain directory at startup; that is
+	// the session's project path.
+	workDir, err := os.Getwd()
+	if err != nil {
+		s.t.Fatalf("getwd: %v", err)
+	}
+	s.writeWS(Message{
+		Type: "session:start",
 		Payload: map[string]interface{}{
-			"jobId":       jobID,
-			"taskId":      taskID,
-			"agent":       agent,
-			"title":       "Replay fixture task " + taskID,
-			"description": "Deterministic fixture task for the replay suite.",
-			"attempt":     attempt,
+			"sessionId":      taskID,
+			"machineId":      "machine-replay",
+			"cliType":        "replay",
+			"workDir":        workDir,
+			"permissionMode": "default",
 		},
 		Timestamp: time.Now().UnixMilli(),
-	}
-	data, err := json.Marshal(msg)
-	if err != nil {
-		s.t.Fatalf("marshal task_assign: %v", err)
-	}
-	s.mu.Lock()
-	conn := s.wsConn
-	s.mu.Unlock()
-	if conn == nil {
-		s.t.Fatal("sendTaskAssign: bridge WS not connected yet")
-	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
-		s.t.Fatalf("write task_assign: %v", err)
-	}
+	})
+	s.writeWS(Message{
+		Type: "session:send",
+		Payload: map[string]interface{}{
+			"sessionId": taskID,
+			"content":   "Deterministic fixture prompt for " + taskID,
+		},
+		Timestamp: time.Now().UnixMilli(),
+	})
 }
 
-// sendTaskAnswer delivers the user's answer to a pending [QUESTION], exactly
-// as the orchestrator would after POST /tasks/:taskId/answer.
-func (s *replaySink) sendTaskAnswer(taskID, answer string) {
+// writeWS pushes one server-to-bridge frame over the sink's WS.
+func (s *replaySink) writeWS(msg Message) {
 	s.t.Helper()
-	msg := Message{
-		Type: "workflow:task_answer",
-		Payload: map[string]interface{}{
-			"taskId": taskID,
-			"answer": answer,
-		},
-		Timestamp: time.Now().UnixMilli(),
-	}
 	data, err := json.Marshal(msg)
 	if err != nil {
-		s.t.Fatalf("marshal task_answer: %v", err)
+		s.t.Fatalf("marshal %s: %v", msg.Type, err)
 	}
 	s.mu.Lock()
 	conn := s.wsConn
 	s.mu.Unlock()
 	if conn == nil {
-		s.t.Fatal("sendTaskAnswer: bridge WS not connected yet")
+		s.t.Fatalf("%s: bridge WS not connected yet", msg.Type)
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
-		s.t.Fatalf("write task_answer: %v", err)
+		s.t.Fatalf("write %s: %v", msg.Type, err)
 	}
 }
 
@@ -324,36 +312,6 @@ func (s *replaySink) sendPermissionResponse(id interface{}, optionID string, app
 	defer s.writeMu.Unlock()
 	if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
 		s.t.Fatalf("write permission:response: %v", err)
-	}
-}
-
-// sendHandshakeMismatch delivers the server's pairing verdict over the WS,
-// exactly as the real room would after evaluating a capability report.
-func (s *replaySink) sendHandshakeMismatch() {
-	s.t.Helper()
-	msg := Message{
-		Type: "handshake:mismatch",
-		Payload: map[string]interface{}{
-			"mismatches": []map[string]interface{}{
-				{"reason": "callback_unreachable", "detail": "replay sink synthetic verdict"},
-			},
-		},
-		Timestamp: time.Now().UnixMilli(),
-	}
-	data, err := json.Marshal(msg)
-	if err != nil {
-		s.t.Fatalf("marshal handshake:mismatch: %v", err)
-	}
-	s.mu.Lock()
-	conn := s.wsConn
-	s.mu.Unlock()
-	if conn == nil {
-		s.t.Fatal("sendHandshakeMismatch: bridge WS not connected yet")
-	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
-		s.t.Fatalf("write handshake:mismatch: %v", err)
 	}
 }
 

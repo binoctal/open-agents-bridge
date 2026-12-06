@@ -67,13 +67,6 @@ type Config struct {
 	// v2.6: I/O Logging for debugging and auditing
 	IOLogging *IOLoggingConfig `json:"ioLogging,omitempty"`
 
-	// preview-hosting-ux-parity: default ON. A pointer so an absent key is
-	// distinct from explicit false — the old opt-in zero value was the
-	// biggest silent switch (previews quietly never happened). Explicit
-	// false keeps the zero-side-effects contract; read it ONLY through
-	// PreviewBuildEffective, never the raw pointer.
-	PreviewBuildEnabled *bool `json:"previewBuildEnabled,omitempty"`
-
 	// Delegation holds this machine's own settings for delegated rounds.
 	Delegation *DelegationConfig `json:"delegation,omitempty"`
 }
@@ -92,14 +85,6 @@ func (c *Config) MaxConcurrentRounds() int {
 		return 0
 	}
 	return c.Delegation.MaxConcurrentRounds
-}
-
-// PreviewBuildEffective resolves the three-state preview toggle: unset = ON
-// (the preview-hosting-ux-parity default), explicit false honored. The old
-// opt-out users who wrote `false` are unaffected; everyone else stops
-// needing to know the key exists.
-func (c *Config) PreviewBuildEffective() bool {
-	return c.PreviewBuildEnabled == nil || *c.PreviewBuildEnabled
 }
 
 // fileConfig is the top-level structure of ~/.open-agents-bridge/config.json

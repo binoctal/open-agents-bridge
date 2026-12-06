@@ -74,119 +74,6 @@ func (w *WorktreeManager) IsGitRepo() bool {
 	return info.IsDir() || !info.IsDir()
 }
 
-// CreateWorktree creates (or reuses) the git worktree for a task branch cut
-// from the current HEAD. Returns the worktree path.
-func (w *WorktreeManager) CreateWorktree(jobID, taskID string) (string, error) {
-	tw, err := w.CreateTaskWorktree(jobID, taskID, "")
-	if err != nil {
-		return "", err
-	}
-	return tw.Path, nil
-}
-
-// CommitAll commits all changes in the worktree
-// Returns the commit hash or an error
-func (w *WorktreeManager) CommitAll(worktreePath, taskID, taskTitle string) (string, error) {
-	// Check if there are changes to commit
-	cmd := exec.Command("git", "status", "--porcelain")
-	cmd.Dir = worktreePath
-	output, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("git status failed: %w", err)
-	}
-
-	if len(strings.TrimSpace(string(output))) == 0 {
-		// No changes to commit
-		return "", nil
-	}
-
-	// Stage all changes
-	cmd = exec.Command("git", "add", "-A")
-	cmd.Dir = worktreePath
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("git add failed: %s: %w", string(output), err)
-	}
-
-	// Commit
-	commitMsg := fmt.Sprintf("task(%s): %s", taskID, taskTitle)
-	cmd = exec.Command("git", "commit", "-m", commitMsg)
-	cmd.Dir = worktreePath
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("git commit failed: %s: %w", string(output), err)
-	}
-
-	// Get commit hash
-	cmd = exec.Command("git", "rev-parse", "HEAD")
-	cmd.Dir = worktreePath
-	hashOutput, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("git rev-parse failed: %w", err)
-	}
-
-	return strings.TrimSpace(string(hashOutput)), nil
-}
-
-// ListChangedFiles reports the paths git sees as changed (staged, unstaged,
-// or untracked) under dir — filesystem truth for the orchestrator's contract
-// gate, independent of whatever the CLI's prose output mentions. Rename
-// entries report the destination path; quoted paths are unquoted.
-func (w *WorktreeManager) ListChangedFiles(dir string) []string {
-	// -uall: porcelain collapses an untracked directory to "dir/" — the
-	// contract gate needs the individual file paths inside it.
-	cmd := exec.Command("git", "status", "--porcelain", "-uall")
-	cmd.Dir = dir
-	output, err := cmd.Output()
-	if err != nil {
-		return nil
-	}
-
-	var files []string
-	for _, line := range strings.Split(string(output), "\n") {
-		// Porcelain format: "XY <path>", path starts at column 4
-		if len(line) < 4 {
-			continue
-		}
-		path := strings.TrimSpace(line[3:])
-		// Rename entries: "R  old -> new" — the destination is the truth
-		if idx := strings.LastIndex(path, " -> "); idx >= 0 {
-			path = path[idx+4:]
-		}
-		if len(path) >= 2 && path[0] == '"' && path[len(path)-1] == '"' {
-			path = path[1 : len(path)-1]
-		}
-		if path != "" {
-			files = append(files, path)
-		}
-	}
-	return files
-}
-
-// RemoveWorktree removes a worktree and its branch
-func (w *WorktreeManager) RemoveWorktree(jobID, taskID string) error {
-	branchName := fmt.Sprintf("task-%s-%s", jobID, taskID)
-	worktreePath := w.findWorktree(branchName)
-	if worktreePath == "" {
-		worktreePath = w.worktreePath(branchName)
-	}
-
-	// Remove the worktree
-	cmd := exec.Command("git", "worktree", "remove", worktreePath, "--force")
-	cmd.Dir = w.projectDir
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("git worktree remove failed: %s: %w", string(output), err)
-	}
-
-	// Delete the branch
-	cmd = exec.Command("git", "branch", "-D", branchName)
-	cmd.Dir = w.projectDir
-	if output, err := cmd.CombinedOutput(); err != nil {
-		// Branch deletion failure is non-critical, log but don't error
-		_ = output
-	}
-
-	return nil
-}
-
 // CleanupStaleWorktrees scans and removes worktrees not belonging to active
 // tasks — but only those that carry nothing of value. The startup sweep runs
 // with no active-task list, and it used to `worktree remove --force` +
@@ -307,37 +194,10 @@ func (w *WorktreeManager) refExists(ref string) bool {
 	return cmd.Run() == nil
 }
 
-// GetBranchName returns the branch name for a given job and task
-func GetBranchName(jobID, taskID string) string {
-	return fmt.Sprintf("task-%s-%s", jobID, taskID)
-}
-
 // BranchSpec defines a branch to merge in multi-machine workflows
 type BranchSpec struct {
 	TaskID     string
 	BranchName string
 	// Title labels the merge commit; optional.
 	Title string
-}
-
-// PushBranch pushes a branch from a worktree to the remote origin
-func (w *WorktreeManager) PushBranch(worktreePath, branchName string) error {
-	cmd := exec.Command("git", "push", "origin", branchName)
-	cmd.Dir = worktreePath
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("git push failed: %s: %w", string(output), err)
-	}
-	return nil
-}
-
-// FetchBranch fetches a specific branch from origin
-func (w *WorktreeManager) FetchBranch(branchName string) error {
-	cmd := exec.Command("git", "fetch", "origin", branchName)
-	cmd.Dir = w.projectDir
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("git fetch failed: %s: %w", string(output), err)
-	}
-	return nil
 }

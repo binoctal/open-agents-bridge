@@ -575,17 +575,14 @@ type cloudBlindSpot struct {
 // content, and the forbidden strings are checked in every path, query and
 // body whether the kind is allowed or not.
 var cloudBlindHTTPAllow = map[string]string{
-	"GET " + delegation.ConfigPath:                          "the config pull",
-	"POST /api/server-proof":                                "the cloud's identity challenge, before the first pull",
-	"GET /api/bridge/permission-rules":                      "capability probe after a connect, and the rule sync",
-	"GET /api/bridge/scanner-rules":                         "rule sync",
-	"GET /api/bridge/command-alert-rules":                   "rule sync",
-	"GET /api/bridge/sessions":                              "session restore after a connect",
-	"POST /api/machines/" + replayMachineID + "/heartbeat":  "liveness ping with an empty body, every 30s",
-	"GET /api/missions/internal/previews/pending-revives":   "background poll, every 5 minutes",
-	"GET /api/missions/internal/hosted-deployments/pending": "background poll, every minute",
-	"GET /api/sessions/internal/session-previews/pending":   "background poll",
-	"POST " + delegation.RunStatsPath:                       "the stats channel (ADR 0003): numbers and labels of ended rounds, checked by statsBodyLeak",
+	"GET " + delegation.ConfigPath:                         "the config pull",
+	"POST /api/server-proof":                               "the cloud's identity challenge, before the first pull",
+	"GET /api/bridge/permission-rules":                     "capability probe after a connect, and the rule sync",
+	"GET /api/bridge/scanner-rules":                        "rule sync",
+	"GET /api/bridge/command-alert-rules":                  "rule sync",
+	"GET /api/bridge/sessions":                             "session restore after a connect",
+	"POST /api/machines/" + replayMachineID + "/heartbeat": "liveness ping with an empty body, every 30s",
+	"POST " + delegation.RunStatsPath:                      "the stats channel (ADR 0003): numbers and labels of ended rounds, checked by statsBodyLeak",
 }
 
 // statsRunFields are the only fields a round stat may carry; anything else in
@@ -878,20 +875,16 @@ func TestDelegationOffTheWire(t *testing.T) {
 
 	// The sinks are sensitive: an ordinary session says the same things, and
 	// every one of them arrives.
-	controlFrom, controlHTTP := sink.mark()
+	controlFrom, _ := sink.mark()
 	said := marker + " — delegation " + created.DelegationID + ", session " + local[0].ID + ", workspace " + created.Workspace
 	offWireWriteScript(t, script, offWireCloud(said))
 	sink.sendTaskAssign("job-offwire", "task-cloud", "replay", 1)
 	sink.waitFor(90*time.Second, "the ordinary session's marker flagged on the WS", func(ev sinkEvent) bool {
 		return ev.Seq >= controlFrom && ev.Channel == sinkChannelWS && ev.Type == "security:alert" && offWireEventSession(ev) == "task-cloud"
 	})
-	sink.waitFor(90*time.Second, "the ordinary session's task result over HTTP", func(ev sinkEvent) bool {
-		return ev.Seq >= controlFrom && ev.Channel == sinkChannelCallback && ev.Type == "workflow:task_result"
-	})
 	time.Sleep(offWireSettle)
 	spoken := []string{created.DelegationID, local[0].ID, created.Workspace, marker, "task-cloud"}
 	heard := map[string]bool{}
-	reports := map[string]bool{}
 	for _, ev := range sink.snapshot()[controlFrom:] {
 		if ev.Channel != sinkChannelWS {
 			continue
@@ -902,25 +895,12 @@ func TestDelegationOffTheWire(t *testing.T) {
 			}
 		}
 	}
-	for _, rec := range sink.httpSnapshot()[controlHTTP:] {
-		if _, own := cloudBlindHTTPAllow[httpAllowKey(rec)]; !own && strings.Contains(rec.Body, marker) {
-			reports[httpAllowKey(rec)] = true
-		}
-	}
 	for _, secret := range spoken {
 		if !heard[secret] {
 			t.Errorf("the WS sink never saw %q from the ordinary session: it is not sensitive to it", secret)
 		}
 	}
-	if len(reports) == 0 {
-		t.Errorf("no HTTP report of the ordinary session carried the marker: the HTTP sink is not sensitive to it")
-	}
-	var reportKinds []string
-	for kind := range reports {
-		reportKinds = append(reportKinds, kind)
-	}
-	sort.Strings(reportKinds)
-	t.Logf("the ordinary session put %d of %d strings on the WS and was reported over HTTP by %v", len(heard), len(spoken), reportKinds)
+	t.Logf("the ordinary session put %d of %d strings on the WS", len(heard), len(spoken))
 
 	// A dead ordinary session is reported as stopped after a reconnect: the
 	// stale-session report works, and it left the delegated sessions out.

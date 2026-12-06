@@ -20,14 +20,12 @@ func TestBuildCapabilityReportPinsTheWireFields(t *testing.T) {
 	report := buildCapabilityReport("0.6.2", probeUnreachable, "dial timeout", false)
 
 	want := map[string]interface{}{
-		"version":             "0.6.2",
-		"callbackProbe":       "unreachable",
-		"e2ee":                false,
-		"detail":              "dial timeout",
-		"sessionSpec":         1,
-		"missionDelivery":     1,
-		"localComposePreview": 1,
-		"delegation":          1,
+		"version":       "0.6.2",
+		"callbackProbe": "unreachable",
+		"e2ee":          false,
+		"detail":        "dial timeout",
+		"sessionSpec":   1,
+		"delegation":    1,
 		// Separate key from `delegation`: this one says the remote entry
 		// (delegation:command over the server WS) is wired, not just that
 		// the local entry exists. The API's steering gate keys on it.

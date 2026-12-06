@@ -3,7 +3,6 @@ package bridge
 import (
 	"strings"
 	"testing"
-	"time"
 )
 
 // G18 wire-level e2e: a dispatched task session must surface its real
@@ -20,7 +19,7 @@ func TestReplayAgentStatusSequence(t *testing.T) {
 
 	// Wait for the turn to reach its terminal report first — by then every
 	// status transition has already been emitted.
-	sink.assertExactlyOneTerminal(t, "task-status")
+	sink.waitTurnIdle(t, "task-status")
 
 	// Collect agent:status events for this session, in arrival order.
 	type statusEvt struct{ status string }
@@ -76,40 +75,5 @@ func TestReplayAgentStatusSequence(t *testing.T) {
 		if n != 1 {
 			t.Errorf("status %s reported %d times, want exactly 1 (sequence %v)", s, n, seq)
 		}
-	}
-}
-
-// The question fixture must surface permission_pending — the PTY-path
-// [QUESTION] is the permission signal on that path (ACP has its own
-// permission request messages).
-func TestReplayQuestionSurfacesPermissionPending(t *testing.T) {
-	sink := newReplaySink(t)
-	startReplayBridge(t, sink, fixtureScript(t, "e2e-question.script.jsonl"), 3)
-
-	sink.sendTaskAssign("job-q", "task-q", "replay", 1)
-
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		hit := false
-		for _, ev := range sink.snapshot() {
-			if ev.Channel == sinkChannelWS && ev.Type == "agent:status" &&
-				payloadString(t, ev, "sessionId") == "task-q" &&
-				payloadString(t, ev, "status") == "permission_pending" {
-				hit = true
-			}
-		}
-		if hit {
-			return
-		}
-		if time.Now().After(deadline) {
-			var seen []string
-			for _, ev := range sink.snapshot() {
-				if ev.Type == "agent:status" {
-					seen = append(seen, payloadString(t, ev, "status"))
-				}
-			}
-			t.Fatalf("no permission_pending for task-q; statuses seen: %v", seen)
-		}
-		time.Sleep(50 * time.Millisecond)
 	}
 }
