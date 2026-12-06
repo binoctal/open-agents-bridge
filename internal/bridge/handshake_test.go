@@ -25,7 +25,10 @@ func TestBuildCapabilityReportPinsTheWireFields(t *testing.T) {
 		"e2ee":          false,
 		"detail":        "dial timeout",
 		"sessionSpec":   1,
-		"delegation":    1,
+		// Gates local-preview creation server-side: an old bridge's rows
+		// would otherwise hang pending forever.
+		"localComposePreview": 1,
+		"delegation":          1,
 		// Separate key from `delegation`: this one says the remote entry
 		// (delegation:command over the server WS) is wired, not just that
 		// the local entry exists. The API's steering gate keys on it.

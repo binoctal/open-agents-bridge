@@ -91,6 +91,11 @@ func buildCapabilityReport(version, probeResult, probeDetail string, e2ee bool) 
 		// sessionSpec: bridge understands session:spec_update and reports
 		// session:status (session-spec-status protocol, version 1).
 		"sessionSpec": 1,
+		// localComposePreview: bridge claims localPreviews items off the
+		// deploy poll and composes session stacks up/stop locally
+		// (local-compose-preview, version 1). The API gates creation on this
+		// key so an old bridge's rows can never hang pending forever.
+		"localComposePreview": 1,
 		// delegation: this bridge offers local delegation — the `delegate`
 		// subcommands and the local entry they talk to (delegation-local-entry,
 		// version 1). A bridge without the key cannot run a delegation, and

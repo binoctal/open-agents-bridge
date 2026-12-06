@@ -185,6 +185,13 @@ type Bridge struct {
 	sessionDisp   map[string]chan protocol.Message
 	sessionDispMu sync.Mutex
 
+	// Hosting channels (deploy source packs, local compose previews, session
+	// previews): per-id in-flight guards. A pack or a compose up can outlive
+	// the 1-minute poll tick, and a second claim of the same item would race
+	// the first for the same presigned objects / containers.
+	hostingInFlightMu sync.Mutex
+	hostingInFlight   map[string]bool
+
 	// Message queue for ordered processing without blocking readLoop
 	messageQueue chan Message
 
@@ -530,6 +537,12 @@ func (b *Bridge) Start() error {
 	// Start keep-alive data frame loop
 	b.logInfo("[%s] Launching keepAliveLoop goroutine...", logger.ModBridge)
 	go b.keepAliveLoop()
+
+	// Hosting channels: one empty GET per tick unless the user clicked
+	// deploy or preview on a session page. Nothing here runs on any other
+	// trigger, so no source leaves the machine unasked.
+	b.logInfo("[%s] Launching hostingPollLoop goroutine...", logger.ModBridge)
+	go b.hostingPollLoop()
 
 	b.logInfo("[%s] All goroutines started, entering main loop", logger.ModBridge)
 
