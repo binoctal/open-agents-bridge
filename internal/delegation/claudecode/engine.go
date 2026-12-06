@@ -56,8 +56,9 @@ var credentials = []string{envAPIKey, envAuthToken, envOAuthToken}
 var platformSelection = []string{"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}
 
 // modelPins are the variables that decide which model a session asks for.
-// They are applied after the profile's variables, so the model configured
-// on the card wins.
+// The first (ANTHROPIC_MODEL) is applied after the profile's variables, so
+// the model configured on the card wins; the tier slots after it only fill
+// what the profile left unset (see LaunchEnv).
 var modelPins = []string{
 	"ANTHROPIC_MODEL",
 	"ANTHROPIC_DEFAULT_OPUS_MODEL",
@@ -314,7 +315,16 @@ func (e *Engine) LaunchEnv(in engine.LaunchInput) map[string]string {
 	if in.LogDir != "" {
 		out[envAgentLogs] = in.LogDir
 	}
+	// The card's model is the one the session asks for: ANTHROPIC_MODEL always
+	// carries it. The per-tier slots (opus/sonnet/haiku/small-fast) are what the
+	// engine's subagents and background work resolve through; a slot the
+	// profile names itself keeps the profile's model (e.g. a cheaper haiku
+	// tier), and only an unnamed slot is filled with the card's model so
+	// nothing falls back to a model the platform does not serve.
 	for _, k := range pinsFor(in.Model) {
+		if k != modelPins[0] && in.Profile.Vars[k] != "" {
+			continue
+		}
 		out[k] = in.Model
 	}
 	return out

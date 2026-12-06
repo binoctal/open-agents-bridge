@@ -105,9 +105,17 @@ func TestLaunchEnvPutsModelPinsAndSwitchesAfterTheProfile(t *testing.T) {
 		ConfigDir: "/records/claude-config/implementer",
 		LogDir:    "/records/engine-log/implementer",
 	})
-	for _, k := range modelPins {
+	if got["ANTHROPIC_MODEL"] != "glm-5.4" {
+		t.Errorf("ANTHROPIC_MODEL = %q, want the configured model to win", got["ANTHROPIC_MODEL"])
+	}
+	// A tier slot the profile named keeps the profile's value; the others are
+	// filled with the card's model.
+	if got["ANTHROPIC_DEFAULT_SONNET_MODEL"] != "someone-elses-model" || got["ANTHROPIC_SMALL_FAST_MODEL"] != "someone-elses-model" {
+		t.Errorf("profile-named tier slots must be kept: sonnet=%q small=%q", got["ANTHROPIC_DEFAULT_SONNET_MODEL"], got["ANTHROPIC_SMALL_FAST_MODEL"])
+	}
+	for _, k := range []string{"ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"} {
 		if got[k] != "glm-5.4" {
-			t.Errorf("%s = %q, want the configured model to win", k, got[k])
+			t.Errorf("%s = %q, want the card's model where the profile named none", k, got[k])
 		}
 	}
 	if got["CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST"] != "1" {
@@ -500,5 +508,31 @@ func TestEngineFacts(t *testing.T) {
 	overridden := &Engine{managedSettings: "/tmp/x/managed.json"}
 	if got := overridden.ManagedSettingsPaths(); !reflect.DeepEqual(got, []string{"/tmp/x/managed.json"}) {
 		t.Errorf("ManagedSettingsPaths = %v", got)
+	}
+}
+
+// A profile that maps the engine's tiers to models of its platform (a cheap
+// model for the haiku tier) keeps that mapping; the card's model still
+// decides the model the session itself asks for, and the tiers the profile
+// left alone follow the card.
+func TestLaunchEnvKeepsTheTiersAProfileNames(t *testing.T) {
+	e := New()
+	vars := profileVars(map[string]string{"ANTHROPIC_AUTH_TOKEN": "t"}, nil, map[string]string{
+		"ANTHROPIC_MODEL":                "glm-5.4[1m]",
+		"ANTHROPIC_DEFAULT_HAIKU_MODEL":  "glm-5.4-flash[1m]",
+		"ANTHROPIC_DEFAULT_SONNET_MODEL": "glm-5.4[1m]",
+	})
+	got := e.LaunchEnv(engine.LaunchInput{Profile: engine.Profile{ID: "p", Vars: vars}, Model: "glm-5.3"})
+	want := map[string]string{
+		"ANTHROPIC_MODEL":                "glm-5.3",
+		"ANTHROPIC_DEFAULT_HAIKU_MODEL":  "glm-5.4-flash[1m]",
+		"ANTHROPIC_DEFAULT_SONNET_MODEL": "glm-5.4[1m]",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL":   "glm-5.3",
+		"ANTHROPIC_SMALL_FAST_MODEL":     "glm-5.3",
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %q, want %q", k, got[k], v)
+		}
 	}
 }
