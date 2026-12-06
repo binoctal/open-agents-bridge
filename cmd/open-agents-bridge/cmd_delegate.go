@@ -433,7 +433,7 @@ there, so --install says how to show both and changes nothing.`,
 		},
 	}
 	cmd.Flags().StringVarP(&machine, "machine", "d", "", "Machine whose bridge to ask (default: OPEN_AGENTS_MACHINE)")
-	cmd.Flags().BoolVar(&install, "install", false, "write this status line into your Claude Code settings, when they have no statusLine")
+	cmd.Flags().BoolVar(&install, "install", false, "write this status line into your Claude Code settings, when they have no statusLine, and give it a refresh interval when it lacks one")
 	return cmd
 }
 
@@ -464,6 +464,8 @@ func installStatusline(out io.Writer) error {
 	switch outcome {
 	case skill.StatuslineUnchanged:
 		fmt.Fprintf(out, "状态栏已经在显示委托进度：%s\n", path)
+	case skill.StatuslineUpdated:
+		fmt.Fprintf(out, "已给 %s 的 statusLine 补上 refreshInterval: 5：状态栏现在每 5 秒刷新一次，委托进度会自己动。\n", path)
 	case skill.StatuslineRefused:
 		fmt.Fprintf(out, "%s 里已经有你自己的状态栏，没有改动它。\n%s\n", path, skill.StatuslineCombineHint(existing, command))
 		return &delegation.ExitError{Code: delegation.ExitFailed, Message: "没有安装：statusLine 已经有别的命令"}

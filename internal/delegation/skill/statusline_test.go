@@ -1,6 +1,7 @@
 package skill
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -37,6 +38,15 @@ func TestInstallStatuslineCreatesAMissingFile(t *testing.T) {
 	if state, cmd, _ := StatuslineState(dir); state != StatuslineOurs || cmd != ourLine {
 		t.Fatalf("state %q %q", state, cmd)
 	}
+	// The line is written with a refreshInterval, as a number, so the bar
+	// moves on its own between events.
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(readFile(t, path)), &root); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(bytes.TrimSpace(root["statusLine"])); got != `{"type":"command","command":"open-agents-bridge delegate statusline","refreshInterval":5}` {
+		t.Fatalf("statusLine is %s", got)
+	}
 	if info, _ := os.Stat(path); info.Mode().Perm() != 0o600 {
 		t.Errorf("a new file is %v, not 0600", info.Mode().Perm())
 	}
@@ -51,7 +61,7 @@ func TestInstallStatuslineKeepsTheFileAsItWas(t *testing.T) {
 		t.Fatalf("outcome %q, err %v", outcome, err)
 	}
 	after := readFile(t, path)
-	want := "{\n  \"zeta\": 1,\n  \"alpha\": {\"x\": [1, 2]},\n  \"theme\": \"dark\",\n  \"statusLine\": {\"type\":\"command\",\"command\":\"open-agents-bridge delegate statusline\"}\n}\n"
+	want := "{\n  \"zeta\": 1,\n  \"alpha\": {\"x\": [1, 2]},\n  \"theme\": \"dark\",\n  \"statusLine\": {\"type\":\"command\",\"command\":\"open-agents-bridge delegate statusline\",\"refreshInterval\":5}\n}\n"
 	if after != want {
 		t.Fatalf("the file became\n%s\nnot\n%s", after, want)
 	}
@@ -76,7 +86,7 @@ func TestInstallStatuslineIntoAnEmptyObject(t *testing.T) {
 
 func TestInstallStatuslineLeavesOneThatRunsItAlone(t *testing.T) {
 	dir := t.TempDir()
-	before := `{"statusLine": {"type": "command", "command": "/opt/oa/open-agents-bridge delegate statusline"}}`
+	before := `{"statusLine": {"type": "command", "command": "/opt/oa/open-agents-bridge delegate statusline", "refreshInterval": 5}}`
 	path := writeFile(t, dir, before)
 	_, outcome, existing, err := InstallStatusline(dir, ourLine)
 	if err != nil || outcome != StatuslineUnchanged || !strings.Contains(existing, "/opt/oa") {
@@ -84,6 +94,69 @@ func TestInstallStatuslineLeavesOneThatRunsItAlone(t *testing.T) {
 	}
 	if readFile(t, path) != before {
 		t.Fatal("the file was rewritten")
+	}
+}
+
+// A statusLine of ours without a refreshInterval gets one: without it Claude
+// Code reruns the line on events alone, so a delegation in progress does not
+// move. The key is added in place — every other field of the statusLine, and
+// every other key of the file, keeps its bytes.
+func TestInstallStatuslineAddsTheRefreshInterval(t *testing.T) {
+	dir := t.TempDir()
+	before := "{\n  \"theme\": \"dark\",\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \"/opt/oa/open-agents-bridge delegate statusline\",\n    \"padding\": 0\n  },\n  \"zeta\": 1\n}\n"
+	path := writeFile(t, dir, before)
+	_, outcome, _, err := InstallStatusline(dir, ourLine)
+	if err != nil || outcome != StatuslineUpdated {
+		t.Fatalf("outcome %q, err %v", outcome, err)
+	}
+	want := "{\n  \"theme\": \"dark\",\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \"/opt/oa/open-agents-bridge delegate statusline\",\n    \"padding\": 0,\n    \"refreshInterval\": 5\n  },\n  \"zeta\": 1\n}\n"
+	if after := readFile(t, path); after != want {
+		t.Fatalf("the file became\n%s\nnot\n%s", after, want)
+	}
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(want), &root); err != nil {
+		t.Fatal(err)
+	}
+	var line struct {
+		Padding         int `json:"padding"`
+		RefreshInterval int `json:"refreshInterval"`
+	}
+	if err := json.Unmarshal(root["statusLine"], &line); err != nil || line.Padding != 0 || line.RefreshInterval != 5 {
+		t.Fatalf("padding %d, refreshInterval %d, err %v", line.Padding, line.RefreshInterval, err)
+	}
+}
+
+// The same, on one line: the key is added the tight way the object is
+// written, and the rest of the file keeps its bytes.
+func TestInstallStatuslineAddsTheRefreshIntervalOnOneLine(t *testing.T) {
+	dir := t.TempDir()
+	before := `{"statusLine": {"type": "command", "command": "open-agents-bridge delegate statusline", "padding": 2}, "theme": "dark"}`
+	path := writeFile(t, dir, before)
+	_, outcome, _, err := InstallStatusline(dir, ourLine)
+	if err != nil || outcome != StatuslineUpdated {
+		t.Fatalf("outcome %q, err %v", outcome, err)
+	}
+	want := `{"statusLine": {"type": "command", "command": "open-agents-bridge delegate statusline", "padding": 2, "refreshInterval": 5}, "theme": "dark"}`
+	if after := readFile(t, path); after != want {
+		t.Fatalf("the file became\n%s\nnot\n%s", after, want)
+	}
+}
+
+// A refreshInterval that is there already was set by the person: whatever
+// its value, not a byte is touched.
+func TestInstallStatuslineKeepsARefreshIntervalOfThePersonsOwn(t *testing.T) {
+	for _, text := range []string{
+		`{"statusLine": {"type": "command", "command": "open-agents-bridge delegate statusline", "refreshInterval": 30}}`,
+		`{"statusLine": {"type": "command", "command": "open-agents-bridge delegate statusline", "refreshInterval": 5}}`,
+	} {
+		dir := t.TempDir()
+		path := writeFile(t, dir, text)
+		if _, outcome, _, err := InstallStatusline(dir, ourLine); err != nil || outcome != StatuslineUnchanged {
+			t.Fatalf("%q: outcome %q, err %v", text, outcome, err)
+		}
+		if readFile(t, path) != text {
+			t.Fatalf("%q: the file was rewritten", text)
+		}
 	}
 }
 

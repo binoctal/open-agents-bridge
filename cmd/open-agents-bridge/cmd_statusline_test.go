@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,6 +38,54 @@ func TestDelegateStatuslineInstall(t *testing.T) {
 		t.Errorf("the refusal does not say how to show both:\n%s", c.out.String())
 	}
 	if data, _ := os.ReadFile(skill.SettingsPath(claudeDir)); string(data) != own {
+		t.Fatalf("the settings were rewritten: %s", data)
+	}
+}
+
+// `delegate statusline --install` also brings a statusLine of its own up to
+// date: one without a refreshInterval gets one, and the command says so; one
+// that has an interval already is left alone with the usual words.
+func TestDelegateStatuslineInstallAddsTheRefreshInterval(t *testing.T) {
+	c := newCLI(t)
+	claudeDir := filepath.Join(c.home, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ours := `{"statusLine": {"type": "command", "command": "open-agents-bridge delegate statusline", "padding": 1}, "theme": "dark"}`
+	if err := os.WriteFile(skill.SettingsPath(claudeDir), []byte(ours), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := c.run(t, "delegate", "statusline", "--install"); code != 0 {
+		t.Fatalf("exit code %d: %s%s", code, c.out.String(), c.errs.String())
+	}
+	if !strings.Contains(c.out.String(), "refreshInterval") || !strings.Contains(c.out.String(), "5") || !strings.Contains(c.out.String(), "刷新") {
+		t.Fatalf("the update does not say what it did:\n%s", c.out.String())
+	}
+	data, err := os.ReadFile(skill.SettingsPath(claudeDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]json.RawMessage
+	var line struct {
+		Padding         int `json:"padding"`
+		RefreshInterval int `json:"refreshInterval"`
+	}
+	if err := json.Unmarshal(data, &root); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(root["statusLine"], &line); err != nil || line.Padding != 1 || line.RefreshInterval != 5 {
+		t.Fatalf("padding %d, refreshInterval %d, err %v", line.Padding, line.RefreshInterval, err)
+	}
+	if string(bytes.TrimSpace(root["theme"])) != `"dark"` {
+		t.Fatalf("the rest of the file changed: %s", data)
+	}
+	// One that has an interval already keeps the words of "unchanged" and
+	// its bytes.
+	again, _ := os.ReadFile(skill.SettingsPath(claudeDir))
+	if code := c.run(t, "delegate", "statusline", "--install"); code != 0 || !strings.Contains(c.out.String(), "已经在显示") {
+		t.Fatalf("again: exit code %d: %s", code, c.out.String())
+	}
+	if data, _ := os.ReadFile(skill.SettingsPath(claudeDir)); !bytes.Equal(data, again) {
 		t.Fatalf("the settings were rewritten: %s", data)
 	}
 }

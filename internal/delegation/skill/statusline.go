@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -45,14 +46,21 @@ const (
 // Outcomes of InstallStatusline.
 const (
 	StatuslineInstalled = "installed"
+	StatuslineUpdated   = "updated" // ours, and the refresh interval was added
 	StatuslineUnchanged = "unchanged"
 	StatuslineRefused   = "refused"
 )
 
+// statuslineRefreshSeconds is how often Claude Code is told to rerun the
+// status line: without it the line waits for an event, so a delegation in
+// progress does not move on its own.
+const statuslineRefreshSeconds = 5
+
 // statuslineSetting is the statusLine key of a settings file.
 type statuslineSetting struct {
-	Type    string `json:"type"`
-	Command string `json:"command"`
+	Type            string `json:"type"`
+	Command         string `json:"command"`
+	RefreshInterval int    `json:"refreshInterval,omitempty"`
 }
 
 // StatuslineState reads the statusLine of the settings of claudeDir: whether
@@ -86,9 +94,13 @@ func statuslineOf(root map[string]json.RawMessage) (state, command string, err e
 
 // InstallStatusline puts the delegation status line in the settings of
 // claudeDir when they have no statusLine. One that already runs it is left as
-// it is (unchanged); one that runs something else is left as it is too
-// (refused), and existing says what it runs. A file that is not valid JSON is
-// an error and is not touched.
+// it is, except that a statusLine of this program's own without a
+// refreshInterval gets one (updated) — Claude Code reruns the line only on
+// events, so without the interval a delegation in progress does not move. A
+// refreshInterval that is there already, whatever its value, is the person's
+// own and is not touched (unchanged). A statusLine that runs something else
+// is left as it is too (refused), and existing says what it runs. A file that
+// is not valid JSON is an error and is not touched.
 func InstallStatusline(claudeDir, command string) (path, outcome, existing string, err error) {
 	path = SettingsPath(claudeDir)
 	data, err := os.ReadFile(path)
@@ -108,11 +120,12 @@ func InstallStatusline(claudeDir, command string) (path, outcome, existing strin
 	}
 	switch state {
 	case StatuslineOurs:
-		return path, StatuslineUnchanged, have, nil
+		outcome, existing, err = statuslineAddRefresh(path, data, root, have)
+		return path, outcome, existing, err
 	case StatuslineForeign:
 		return path, StatuslineRefused, have, nil
 	}
-	value, err := json.Marshal(statuslineSetting{Type: "command", Command: command})
+	value, err := json.Marshal(statuslineSetting{Type: "command", Command: command, RefreshInterval: statuslineRefreshSeconds})
 	if err != nil {
 		return path, "", "", err
 	}
@@ -121,6 +134,169 @@ func InstallStatusline(claudeDir, command string) (path, outcome, existing strin
 		return path, "", "", fmt.Errorf("%s：%w", path, err)
 	}
 	return path, StatuslineInstalled, "", writeSettingsBytes(path, next)
+}
+
+// statuslineAddRefresh is the ours case of InstallStatusline: the statusLine
+// of root gets a refreshInterval when it has none (updated), and is left
+// alone when it has one (unchanged) — its value is the person's own. The key
+// is added to the object as it stands in data, as text, so its other fields
+// and every other part of the file keep their bytes; what comes out is
+// parsed again before anything is written.
+func statuslineAddRefresh(path string, data []byte, root map[string]json.RawMessage, have string) (outcome, existing string, err error) {
+	raw := root["statusLine"]
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		// statuslineOf called this ours, so it parsed as an object; a file
+		// that says otherwise now is left alone.
+		return StatuslineUnchanged, have, nil
+	}
+	if _, ok := fields["refreshInterval"]; ok {
+		return StatuslineUnchanged, have, nil
+	}
+	replacement, err := addStatuslineRefreshInterval(raw, statuslineRefreshSeconds)
+	if err != nil {
+		return "", "", fmt.Errorf("%s：%w", path, err)
+	}
+	next, err := putStatuslineValue(data, raw, replacement)
+	if err != nil {
+		return "", "", fmt.Errorf("%s：%w", path, err)
+	}
+	// Nothing is written before the new bytes are read back: the file must
+	// still parse, hold the same top-level keys, and its statusLine must
+	// carry the interval as a number.
+	var after map[string]json.RawMessage
+	if err := json.Unmarshal(next, &after); err != nil {
+		return "", "", fmt.Errorf("%s：加上 refreshInterval 之后不再是合法 JSON，没有改动它：%w", path, err)
+	}
+	if len(after) != len(root) {
+		return "", "", fmt.Errorf("%s：加上 refreshInterval 会动到别的键，没有改动它", path)
+	}
+	for key, was := range root {
+		if key != "statusLine" && !bytes.Equal(after[key], was) {
+			return "", "", fmt.Errorf("%s：加上 refreshInterval 会改到 %s，没有改动它", path, key)
+		}
+	}
+	var line map[string]json.RawMessage
+	if err := json.Unmarshal(after["statusLine"], &line); err != nil {
+		return "", "", fmt.Errorf("%s：加上 refreshInterval 之后 statusLine 不再是对象，没有改动它：%w", path, err)
+	}
+	if got := string(bytes.TrimSpace(line["refreshInterval"])); got != strconv.Itoa(statuslineRefreshSeconds) {
+		return "", "", fmt.Errorf("%s：refreshInterval 没有加上（读到 %q），没有改动它", path, got)
+	}
+	return StatuslineUpdated, have, writeSettingsBytes(path, next)
+}
+
+// addStatuslineRefreshInterval returns raw — the bytes of the statusLine
+// object as they stand in the file — with the refreshInterval key added, as
+// text: before the closing brace, after a comma when the object holds keys
+// already, on a line of its own indented like the first key when the object
+// is written across lines, as tight as the object is when it is not. The
+// result must parse as an object holding the key, or nothing is returned.
+func addStatuslineRefreshInterval(raw []byte, seconds int) ([]byte, error) {
+	key, _ := json.Marshal("refreshInterval")
+	value, _ := json.Marshal(seconds)
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		return nil, errors.New("statusLine 不是一个 JSON 对象，没有改动它")
+	}
+	inner := trimmed[1 : len(trimmed)-1]
+	// The blank runs inside the braces: before the first key and after the
+	// last one. They say how the object is written, so the added key matches.
+	open, close := leadingBlank(inner), trailingBlank(inner)
+	if len(bytes.TrimSpace(inner)) == 0 {
+		// An object with no keys at all (one that runs our line has at least
+		// a command, but the function stands on its own): one key, tight.
+		return []byte("{\"" + string(key) + "\":" + string(value) + "}"), nil
+	}
+	var entry string
+	switch {
+	case bytes.ContainsRune(inner, '\n'):
+		// Across lines: a line of the indent of the first key, closed the
+		// way the object closes.
+		indent := open[strings.LastIndex(open, "\n")+1:]
+		entry = ",\n" + indent + string(key) + ": " + string(value) + string(close)
+	case len(open) > 0 || len(close) > 0 || roomyColons(inner):
+		// One line with room in it: keep its spacing.
+		entry = ", " + string(key) + ": " + string(value) + string(close)
+	default:
+		entry = "," + string(key) + ":" + string(value)
+	}
+	out := append([]byte{'{'}, bytes.TrimRight(inner, " \t\r\n")...)
+	out = append(out, entry...)
+	out = append(out, '}')
+	var check map[string]json.RawMessage
+	if err := json.Unmarshal(out, &check); err != nil {
+		return nil, fmt.Errorf("加上 refreshInterval 之后 statusLine 不再是合法 JSON，没有改动它：%w", err)
+	}
+	if got := string(bytes.TrimSpace(check["refreshInterval"])); got != string(value) {
+		return nil, errors.New("加上 refreshInterval 没有成功，没有改动它")
+	}
+	return out, nil
+}
+
+// putStatuslineValue returns data with the value of the top-level statusLine
+// key — the bytes raw, as they stand in data — replaced by replacement: the
+// span of raw is found behind the key and its colon, and every byte around
+// it is kept as it is. The key name is checked to really be followed by the
+// value, so a "statusLine" inside a string of the file does not fool it.
+func putStatuslineValue(data, raw, replacement []byte) ([]byte, error) {
+	const name = `"statusLine"`
+	for from := 0; from < len(data); {
+		at := bytes.Index(data[from:], []byte(name))
+		if at < 0 {
+			break
+		}
+		at += from
+		i := at + len(name)
+		for i < len(data) && isJSONBlank(data[i]) {
+			i++
+		}
+		if i < len(data) && data[i] == ':' {
+			i++
+			for i < len(data) && isJSONBlank(data[i]) {
+				i++
+			}
+			if bytes.HasPrefix(data[i:], raw) {
+				out := append([]byte{}, data[:i]...)
+				out = append(out, replacement...)
+				out = append(out, data[i+len(raw):]...)
+				return out, nil
+			}
+		}
+		from = at + 1
+	}
+	return nil, errors.New("找不到 statusLine 的位置，没有改动它")
+}
+
+// isJSONBlank says whether b is the whitespace JSON allows between tokens.
+func isJSONBlank(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+// roomyColons says whether the object writes its colons with room behind
+// them ("key": value), the way an object written tight does not
+// ("key":value).
+func roomyColons(inner []byte) bool {
+	i := bytes.IndexByte(inner, ':')
+	return i >= 0 && i+1 < len(inner) && (inner[i+1] == ' ' || inner[i+1] == '\t')
+}
+
+// leadingBlank is the run of JSON whitespace at the head of b, and
+// trailingBlank the one at its tail.
+func leadingBlank(b []byte) string {
+	n := 0
+	for n < len(b) && isJSONBlank(b[n]) {
+		n++
+	}
+	return string(b[:n])
+}
+
+func trailingBlank(b []byte) string {
+	n := len(b)
+	for n > 0 && isJSONBlank(b[n-1]) {
+		n--
+	}
+	return string(b[n:])
 }
 
 // addTopLevelKey adds one key to the JSON object in data, as text: before the
