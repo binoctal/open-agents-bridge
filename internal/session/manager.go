@@ -669,6 +669,12 @@ func (m *Manager) getCLICommand(cliType string) (CLICommandSpec, error) {
 		"gemini": {
 			ACP: &ExecSpec{Command: "gemini-cli", Args: []string{"--acp"}},
 		},
+		"devin": {
+			// Devin CLI (devin.ai) ships a native ACP server as a subcommand.
+			// It is the user's own installed binary, found on PATH; a machine
+			// without it fails the session start loudly.
+			ACP: &ExecSpec{Command: "devin", Args: []string{"acp"}},
+		},
 		"opencode": {
 			// OpenCode (opencode.ai) ships a native ACP server as a subcommand
 			ACP: &ExecSpec{Command: "opencode", Args: []string{"acp"}},

@@ -15,6 +15,7 @@ import (
 	"github.com/binoctal/open-agents-bridge/internal/config"
 	"github.com/binoctal/open-agents-bridge/internal/delegation"
 	"github.com/binoctal/open-agents-bridge/internal/delegation/claudecode"
+	"github.com/binoctal/open-agents-bridge/internal/delegation/devin"
 	"github.com/binoctal/open-agents-bridge/internal/delegation/engine"
 	"github.com/binoctal/open-agents-bridge/internal/delegation/policy"
 	"github.com/binoctal/open-agents-bridge/internal/delegation/skill"
@@ -37,8 +38,9 @@ const modDelegation = "delegation"
 // saved settings name. Production reads it once, when the bridge is built; a
 // test puts a stand-in engine in its place.
 var delegationEngines = func() map[string]engine.Engine {
-	eng := claudecode.New(claudecode.WithAdapterManifest(agents.ClaudeAgentManifest()))
-	return map[string]engine.Engine{eng.ID(): eng}
+	cc := claudecode.New(claudecode.WithAdapterManifest(agents.ClaudeAgentManifest()))
+	dv := devin.New()
+	return map[string]engine.Engine{cc.ID(): cc, dv.ID(): dv}
 }
 
 // delegationEngineIDs is the capability-report form of delegationEngines:

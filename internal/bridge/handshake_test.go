@@ -38,7 +38,7 @@ func TestBuildCapabilityReportPinsTheWireFields(t *testing.T) {
 		"delegation_query": 1,
 		// The engines a delegation may run on, sorted ids — the web's
 		// engine dropdown reads this. v1 has exactly one.
-		"delegationEngines": []string{"claude-code"},
+		"delegationEngines": []string{"claude-code", "devin"},
 		"os":                runtime.GOOS,
 	}
 	if len(report) != len(want) {

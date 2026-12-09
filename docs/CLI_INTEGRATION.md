@@ -53,6 +53,7 @@ Provisioning); the command in its row is the fallback the declaration names.
 | `qwen` | `qwen-code --experimental-acp` | — |
 | `goose` | `goose acp` | — |
 | `gemini` | `gemini-cli --acp` | — |
+| `devin` | `devin acp` | — |
 | `opencode` | `opencode acp` | — |
 | `dsh` | `dsh --profile acp` | — |
 | `cline` | `cline` | — |
