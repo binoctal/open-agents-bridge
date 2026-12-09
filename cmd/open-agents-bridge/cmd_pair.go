@@ -322,8 +322,6 @@ type ErrorResponse struct {
 }
 
 func pairMachine(code string, keyPair *crypto.KeyPair) (*config.Config, error) {
-	apiURL := strings.TrimSuffix(pairServerURL, "/") + "/api/machines/pair/verify"
-
 	// 4b.1: the machine-bound signing key. Generated fresh per pairing so a
 	// re-pair also rotates the binding; the private half never leaves this
 	// host, the public half is bound server-side with the new token.
@@ -331,6 +329,15 @@ func pairMachine(code string, keyPair *crypto.KeyPair) (*config.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("machine key: %v", err)
 	}
+	return verifyPairCode(pairServerURL, code, machinePrivB64, machinePubB64, keyPair)
+}
+
+// verifyPairCode sends the pair/verify request for a machine key pair the
+// caller already holds. `pair` generates its pair right before the call;
+// `login` generates one up front so the same public key is registered in the
+// device authorization. Same endpoint, payload and parsing as the pair flow.
+func verifyPairCode(serverURL, code, machinePrivB64, machinePubB64 string, keyPair *crypto.KeyPair) (*config.Config, error) {
+	apiURL := strings.TrimSuffix(serverURL, "/") + "/api/machines/pair/verify"
 
 	body := map[string]string{
 		"pairCode":         code,

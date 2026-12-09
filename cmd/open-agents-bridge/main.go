@@ -73,6 +73,7 @@ func init() {
 	rootCmd.AddCommand(delegateCmd)
 	rootCmd.AddCommand(experimentReportCmd)
 	rootCmd.AddCommand(pairCmd)
+	rootCmd.AddCommand(loginCmd)
 	rootCmd.AddCommand(machinesCmd)
 	rootCmd.AddCommand(statusCmd)
 	rootCmd.AddCommand(serviceCmd)
