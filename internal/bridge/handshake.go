@@ -116,6 +116,11 @@ func buildCapabilityReport(version, probeResult, probeDetail string, e2ee bool) 
 		// engine; the key is what makes the web's engine dropdown real —
 		// a second engine appears here the day its launcher lands.
 		"delegationEngines": delegationEngineIDs(),
+		// delegation_query: this bridge answers delegation:query — the
+		// on-demand stats/spans/attention ask of ADR 0016 (version 1).
+		// The API gates the ask on this key, because an old bridge
+		// silently ignores unknown message types and the page would hang.
+		"delegation_query": 1,
 		// os: host operating system (runtime.GOOS) so the web machine
 		// insights can group by real platform instead of guessing from
 		// user-chosen machine names.

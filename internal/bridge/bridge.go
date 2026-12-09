@@ -263,14 +263,12 @@ type Bridge struct {
 	// could not be made or is not listening. See delegation.go.
 	delegation      *delegation.Manager
 	delegationEntry *delegation.Entry
-	// delegationStats uploads the numbers of ended rounds (ADR 0003).
+	// delegationStats works out the numbers of the rounds this machine ran
+	// (ADR 0003) when a delegation:query asks (ADR 0016); nothing uploads.
 	delegationStats *delegation.StatsReporter
-	// delegationSpans uploads the commander spans and the gate events
-	// (ADR 0011).
+	// delegationSpans works out the commander spans and the gate events
+	// (ADR 0011) when a delegation:query asks (ADR 0016); nothing uploads.
 	delegationSpans *delegation.SpansReporter
-	// delegationAttention reports the delegations that wait for a person
-	// (ADR 0009).
-	delegationAttention *delegation.AttentionReporter
 	// entrySkillAtStart keeps the delegate-entry skill in place once per
 	// start (syncEntrySkillAtStart); nil when the entry was not wired.
 	entrySkillAtStart func()
@@ -1450,6 +1448,13 @@ func (b *Bridge) handleMessage(msg Message) {
 		// where the platform lives (an intranet gateway the cloud cannot
 		// reach). Own goroutine for the same reason as delegation:command.
 		go b.handleDelegationProbeModels(msg)
+	case "delegation:query":
+		// ADR 0016: the web asks for the round stats, the commander spans
+		// or the attention list, and this machine answers over the WS —
+		// nothing is pushed on a timer anymore. Own goroutine for the same
+		// reason as delegation:command: the spans read every commander
+		// session record, and the read loop keeps serving everything else.
+		go b.handleDelegationQuery(msg)
 	default:
 		b.logDebug("[%s] Unknown message type: %s", logger.ModBridge, msg.Type)
 	}

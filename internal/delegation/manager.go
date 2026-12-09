@@ -121,12 +121,13 @@ type Options struct {
 	Decide     Decider
 	Hooks      HookDefence
 	// OnRoundEnd, when set, is told (on its own goroutine) that a round of
-	// the delegation ended and its record was written — the stats upload
-	// hangs off it.
+	// the delegation ended and its record was written. Nothing sets it
+	// today (the stats upload it once served is gone, ADR 0016); it stays
+	// for whoever wants to react to a round's end.
 	OnRoundEnd func(delegationID string)
 	// OnRoundStart, when set, is told (on its own goroutine) that a round
-	// of the delegation started and its open record was written — the stats
-	// upload sends it as running, so the web shows the stage under way.
+	// of the delegation started and its open record was written. Nothing
+	// sets it today either; kept for the same future use.
 	OnRoundStart func(delegationID string)
 	// ReworkLimit overrides DefaultReworkLimit when above zero.
 	ReworkLimit int

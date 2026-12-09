@@ -345,7 +345,8 @@ edit that repository's code.
 
 --reason-kind is one of small, discussion, user_asked, delegation_infra,
 other; --reason is one line of at most 500 characters. The reason text
-stays on this machine: only the kind is ever uploaded.
+stays on this machine: only the kind ever leaves it, and only when the
+platform asks (ADR 0016).
 
 The session is read from CLAUDE_CODE_SESSION_ID (set for every process
 Claude Code starts, MCP servers included); without one the decision is

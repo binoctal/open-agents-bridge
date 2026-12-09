@@ -2,6 +2,7 @@ package delegation
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,7 +12,8 @@ import (
 
 // The commander spans (ADR 0011): the usage of a commander's Claude Code
 // session records, summed over the closed stretch of a delegation or a
-// self-decision, uploaded as numbers only.
+// self-decision, answered as numbers only (ADR 0016: on demand, never
+// pushed).
 
 // writeTranscript writes one session record below a Claude Code
 // configuration directory, in the projects layout, and answers the
@@ -236,9 +238,10 @@ func spansJSON(v any) []byte {
 	return append(data, '\n')
 }
 
-// The report carries the spans and the gate events, in the shape the API
-// agreed on, with no free text anywhere in it.
-func TestSpansReportCarriesSpansAndGateEvents(t *testing.T) {
+// The snapshot carries the spans and the gate events, in the shape the old
+// POST body had, with no free text anywhere in it (ADR 0016: asked for, not
+// pushed).
+func TestSpansSnapshotCarriesSpansAndGateEvents(t *testing.T) {
 	store := NewStore(t.TempDir())
 	configDir := t.TempDir()
 	claudeDir := t.TempDir()
@@ -268,23 +271,20 @@ func TestSpansReportCarriesSpansAndGateEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	poster := &fakePoster{status: 200}
-	r := &SpansReporter{Store: store, ConfigDir: configDir, ClaudeConfigDir: claudeDir, Post: poster,
+	r := &SpansReporter{Store: store, ConfigDir: configDir, ClaudeConfigDir: claudeDir,
 		Now: func() time.Time { return spanAt(14, 0) }}
 	// The decision is still live: only the delegation span goes, with the
 	// gate events.
-	if err := r.Report(); err != nil {
+	snap, err := r.Snapshot()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(poster.bodies) != 1 || !strings.HasPrefix(poster.bodies[0], CommanderSpansPath+" ") {
-		t.Fatalf("posts = %v", poster.bodies)
+	body, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
 	}
-	body := strings.TrimPrefix(poster.bodies[0], CommanderSpansPath+" ")
-	var sent struct {
-		Spans      []CommanderSpan `json:"spans"`
-		GateEvents []GateEventRow  `json:"gateEvents"`
-	}
-	if err := json.Unmarshal([]byte(body), &sent); err != nil {
+	var sent SpansSnapshot
+	if err := json.Unmarshal(body, &sent); err != nil {
 		t.Fatalf("body %s: %v", body, err)
 	}
 	if len(sent.Spans) != 1 || sent.Spans[0].DelegationID != "dl-a1b2c3" {
@@ -294,17 +294,86 @@ func TestSpansReportCarriesSpansAndGateEvents(t *testing.T) {
 		t.Fatalf("gate events = %+v", sent.GateEvents)
 	}
 	for _, leak := range []string{"秘密说明文字", "/work/app", "sess-1"} {
-		if strings.Contains(body, leak) {
-			t.Fatalf("the report leaks %q: %s", leak, body)
+		if strings.Contains(string(body), leak) {
+			t.Fatalf("the snapshot leaks %q: %s", leak, body)
 		}
 	}
 
-	// Nothing to send sends nothing.
-	empty := &SpansReporter{Store: NewStore(t.TempDir()), ConfigDir: t.TempDir(), ClaudeConfigDir: t.TempDir(), Post: poster}
-	if err := empty.Report(); err != nil {
+	// An empty machine answers with empty lists, never nulls.
+	empty := &SpansReporter{Store: NewStore(t.TempDir()), ConfigDir: t.TempDir(), ClaudeConfigDir: t.TempDir()}
+	emptySnap, err := empty.Snapshot()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(poster.bodies) != 1 {
-		t.Fatalf("an empty report posted: %v", poster.bodies)
+	emptyBody, _ := json.Marshal(emptySnap)
+	if string(emptyBody) != `{"spans":[],"gateEvents":[]}` {
+		t.Fatalf("an empty machine answered %s", emptyBody)
+	}
+}
+
+// One answer is one WS frame, not the batches the uploads went in: past
+// MaxSpansPerPost rows — of spans or of gate events — the answer keeps the
+// newest and says so.
+func TestSpansSnapshotTruncatesToTheNewestRows(t *testing.T) {
+	store := NewStore(t.TempDir())
+	configDir := t.TempDir()
+	base := spanAt(9, 0)
+	for i := 0; i <= MaxSpansPerPost; i++ {
+		at := base.Add(time.Duration(i) * time.Minute)
+		merged := at.Add(time.Minute)
+		if err := store.Create(Delegation{ID: fmt.Sprintf("dl-q%05d", i), Name: "cap",
+			Project: "acme/app", CreatedAt: at, MergedAt: &merged}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := make([]GateEventRow, 0, MaxSpansPerPost+1)
+	for i := 0; i <= MaxSpansPerPost; i++ {
+		rows = append(rows, GateEventRow{Date: base.AddDate(0, 0, i).Format("2006-01-02"),
+			Project: "acme/app", UndeclaredEdits: 1})
+	}
+	data, err := marshalGateEventRows(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, gateEventsFile), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	r := &SpansReporter{Store: store, ConfigDir: configDir, ClaudeConfigDir: t.TempDir()}
+	snap, err := r.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Spans) != MaxSpansPerPost || len(snap.GateEvents) != MaxSpansPerPost {
+		t.Fatalf("spans = %d, gate events = %d, want the cap %d on both",
+			len(snap.Spans), len(snap.GateEvents), MaxSpansPerPost)
+	}
+	if !snap.Truncated {
+		t.Fatal("an answer over the cap must say truncated")
+	}
+	spansOf := map[string]bool{}
+	for _, s := range snap.Spans {
+		spansOf[s.DelegationID] = true
+	}
+	if spansOf["dl-q00000"] {
+		t.Fatal("the oldest span survived the cap")
+	}
+	for _, want := range []string{"dl-q00001", fmt.Sprintf("dl-q%05d", MaxSpansPerPost)} {
+		if !spansOf[want] {
+			t.Fatalf("the newest spans must survive the cap; %s missing", want)
+		}
+	}
+	dates := map[string]bool{}
+	for _, row := range snap.GateEvents {
+		dates[row.Date] = true
+	}
+	if dates[rows[0].Date] {
+		t.Fatal("the oldest gate events survived the cap")
+	}
+	if !dates[rows[MaxSpansPerPost].Date] {
+		t.Fatal("the newest gate events must survive the cap")
+	}
+	if body, _ := json.Marshal(snap); !strings.Contains(string(body), `"truncated":true`) {
+		t.Fatalf("the wire carries truncated: %s", body)
 	}
 }

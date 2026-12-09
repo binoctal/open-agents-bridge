@@ -2,25 +2,11 @@ package delegation
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
-
-type fakePoster struct {
-	mu     sync.Mutex
-	status int
-	bodies []string
-}
-
-func (f *fakePoster) PostWithStatusTimeout(path string, body any, _ time.Duration) ([]byte, int, error) {
-	data, _ := json.Marshal(body)
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.bodies = append(f.bodies, path+" "+string(data))
-	return []byte(`{}`), f.status, nil
-}
 
 func statsRig(t *testing.T) (*Store, Delegation) {
 	t.Helper()
@@ -95,35 +81,92 @@ func TestOldRecordUsageIsMarkedEstimated(t *testing.T) {
 	}
 }
 
-func TestReporterSyncsEndedRoundsAndBatches(t *testing.T) {
+// ADR 0016: nothing is uploaded anymore — RunStats works out the same rows
+// the old uploads carried, and the answer shape stays {runs: [...]}.
+func TestRunStatsCarriesEveryEndedAndOpenRound(t *testing.T) {
 	store, d := statsRig(t)
-	for n := 1; n <= MaxRunStatsPerPost+1; n++ {
+	for n := 1; n <= 3; n++ {
 		if err := store.SaveRun(Run{DelegationID: d.ID, Number: n, Role: RoleImplementer, Status: StatusCompleted, Finished: true}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// An open round is held back.
-	_ = store.SaveRun(Run{DelegationID: d.ID, Number: MaxRunStatsPerPost + 2, Role: RoleReviewer, Status: StatusRunning})
-	post := &fakePoster{status: 200}
-	r := &StatsReporter{Store: store, Post: post}
-	if err := r.Sync(d.ID); err != nil {
+	// A round under way travels too, as running — the old uploads sent it in
+	// a post of its own; one answer carries both kinds now.
+	start := time.Now().Add(-90 * time.Second)
+	if err := store.SaveRun(Run{DelegationID: d.ID, Number: 4, Role: RoleReviewer, Status: StatusRunning, StartedAt: &start, LimitMs: 600000}); err != nil {
 		t.Fatal(err)
 	}
-	if len(post.bodies) != 2 {
-		t.Fatalf("want 2 posts (cap %d), got %d", MaxRunStatsPerPost, len(post.bodies))
+	r := &StatsReporter{Store: store}
+	snap, err := r.RunStats()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.HasPrefix(post.bodies[0], RunStatsPath+" ") || strings.Contains(strings.Join(post.bodies, ""), `"status":"running"`) {
-		t.Fatalf("unexpected upload: %.200s", post.bodies[0])
+	if len(snap.Runs) != 4 {
+		t.Fatalf("stats = %d rows, want the 3 ended and the 1 running", len(snap.Runs))
+	}
+	body, _ := json.Marshal(snap)
+	for _, want := range []string{`"runs":[`, `"status":"completed"`, `"status":"running"`} {
+		if !strings.Contains(string(body), want) {
+			t.Fatalf("the answer body lost %s: %s", want, body)
+		}
+	}
+	// Under the cap the body stays the old POST shape: no truncated field.
+	if snap.Truncated || strings.Contains(string(body), "truncated") {
+		t.Fatalf("an answer under the cap must not say truncated: %s", body)
 	}
 }
 
-func TestReporterSaysWhenTheCloudRefuses(t *testing.T) {
+// An empty machine answers with an empty list, never a null.
+func TestRunStatsOfAnEmptyMachineIsEmpty(t *testing.T) {
+	r := &StatsReporter{Store: NewStore(t.TempDir())}
+	snap, err := r.RunStats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(snap)
+	if string(body) != `{"runs":[]}` {
+		t.Fatalf("body = %s, want an empty list", body)
+	}
+}
+
+// One answer is one WS frame, not the batches the uploads went in: past
+// MaxRunStatsPerPost rows the answer keeps the newest and says so.
+func TestRunStatsTruncatesToTheNewestRows(t *testing.T) {
 	store, d := statsRig(t)
-	_ = store.SaveRun(Run{DelegationID: d.ID, Number: 1, Role: RoleImplementer, Status: StatusFailed, Finished: true})
-	r := &StatsReporter{Store: store, Post: &fakePoster{status: 403}}
-	err := r.Backfill()
-	if se, ok := err.(*StatsError); !ok || se.Status != 403 {
-		t.Fatalf("want a StatsError 403, got %v", err)
+	base := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	for i := 0; i <= MaxRunStatsPerPost; i++ {
+		at := base.Add(time.Duration(i) * time.Minute)
+		run := Run{DelegationID: d.ID, Number: i + 1, Role: RoleImplementer, Status: StatusCompleted,
+			StartedAt: &at, EndedAt: &at, Finished: true, Model: fmt.Sprintf("m-%03d", i)}
+		if err := store.SaveRun(run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := &StatsReporter{Store: store}
+	snap, err := r.RunStats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Runs) != MaxRunStatsPerPost {
+		t.Fatalf("runs = %d, want the cap %d", len(snap.Runs), MaxRunStatsPerPost)
+	}
+	if !snap.Truncated {
+		t.Fatal("an answer over the cap must say truncated")
+	}
+	kept := map[string]bool{}
+	for _, st := range snap.Runs {
+		kept[st.Model] = true
+	}
+	if kept["m-000"] {
+		t.Fatal("the oldest round survived the cap")
+	}
+	for _, want := range []string{"m-001", fmt.Sprintf("m-%03d", MaxRunStatsPerPost)} {
+		if !kept[want] {
+			t.Fatalf("the newest rounds must survive the cap; %s missing: %+v", want, snap.Runs)
+		}
+	}
+	if body, _ := json.Marshal(snap); !strings.Contains(string(body), `"truncated":true`) {
+		t.Fatalf("the wire carries truncated: %s", body)
 	}
 }
 
@@ -142,7 +185,7 @@ func TestStatCarriesTheProjectAndOldRecordsGetOne(t *testing.T) {
 	t.Cleanup(func() { projectOf = old })
 	projectOf = func(repo string) string { return "from:" + repo }
 	d.Project, d.SourceRepo = "", "/src/web"
-	r := &StatsReporter{Store: store, Post: &fakePoster{status: 200}}
+	r := &StatsReporter{Store: store}
 	stats, _, err := r.statsOf(d)
 	if err != nil || len(stats) != 1 || stats[0].Project != "from:/src/web" {
 		t.Fatalf("old record must get a project from its source repo: %+v %v", stats, err)
@@ -182,9 +225,9 @@ func TestNormalizeTitleKeepsOneShortLine(t *testing.T) {
 	}
 }
 
-// A round under way goes up as running, in a post of its own after the ended
-// rounds: a cloud that refuses running rows costs the ended ones nothing.
-func TestSyncSendsTheRoundUnderWayApart(t *testing.T) {
+// A round under way is worked out as running: no end and no usage, the time
+// so far instead. An ended round never makes one.
+func TestStatOfOpenRunShapesTheRunningRow(t *testing.T) {
 	store, d := statsRig(t)
 	start := time.Now().Add(-90 * time.Second)
 	ended := Run{DelegationID: d.ID, Number: 1, Role: RoleImplementer, Status: StatusCompleted, StartedAt: &start, EndedAt: &start, Finished: true}
@@ -201,35 +244,4 @@ func TestSyncSendsTheRoundUnderWayApart(t *testing.T) {
 	if _, ok := StatOfOpenRun(d, ended, time.Now()); ok {
 		t.Fatal("an ended round made an open stat")
 	}
-
-	post := &fakePoster{status: 200}
-	r := &StatsReporter{Store: store, Post: post}
-	if err := r.Sync(d.ID); err != nil {
-		t.Fatal(err)
-	}
-	if len(post.bodies) != 2 || !strings.Contains(post.bodies[0], `"status":"completed"`) ||
-		!strings.Contains(post.bodies[1], `"status":"running"`) || strings.Contains(post.bodies[0], `"running"`) {
-		t.Fatalf("posts = %v", post.bodies)
-	}
-
-	// Only the running post refused: Sync still reports the ended rounds sent.
-	refuse := &refusingPoster{}
-	r = &StatsReporter{Store: store, Post: refuse}
-	if err := r.Sync(d.ID); err != nil {
-		t.Fatalf("a refused running row failed the sync: %v", err)
-	}
-	if refuse.calls != 2 {
-		t.Fatalf("calls = %d", refuse.calls)
-	}
-}
-
-type refusingPoster struct{ calls int }
-
-func (p *refusingPoster) PostWithStatusTimeout(_ string, body any, _ time.Duration) ([]byte, int, error) {
-	p.calls++
-	data, _ := json.Marshal(body)
-	if strings.Contains(string(data), `"status":"running"`) {
-		return []byte(`{"error":"bad status"}`), 400, nil
-	}
-	return []byte(`{}`), 200, nil
 }

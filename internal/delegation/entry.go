@@ -811,7 +811,7 @@ func (e *Entry) decide(req EntryRequest, out replyWriter) {
 	}
 	_ = out.result(DecideResult{Command: CmdDecide, Status: "ok",
 		ID: sd.ID, Repo: sd.Repo, Kind: sd.Kind, Session: sd.SessionID,
-		Next: "自决已登记：这个会话在 " + sd.Repo + " 里改代码不再拦。理由只留在这台机器上，上传只带 kind"})
+		Next: "自决已登记：这个会话在 " + sd.Repo + " 里改代码不再拦。理由只留在这台机器上，只有 kind 在平台询问时离开本机"})
 }
 
 // leaving is called when the command that asked for a round went away before

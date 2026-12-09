@@ -11,25 +11,25 @@ import (
 
 // The commander spans (ADR 0011): what a delegation and a self-decision cost
 // the person who commanded them, read from the commander's own Claude Code
-// session records and uploaded as numbers only. A span is one closed stretch
+// session records and answered as numbers only. A span is one closed stretch
 // of one commander's time — a delegation from its init to its merge or
 // archive, a self-decision from its record to the session's next word on how
 // work is done or to the session's end — with the usage of the assistant
 // replies inside it added up. No prompt, no answer, no reason text, no file
 // name or path ever leaves the machine: spans and gate events carry counts,
-// labels and times only.
-
-// CommanderSpansPath is the device-token route the spans go to.
-const CommanderSpansPath = "/api/bridge/delegation-commander-spans"
-
-// MaxSpansPerPost is the cap of spans in one upload; the API refuses more.
-const MaxSpansPerPost = 200
+// labels and times only. Nothing is pushed anywhere (ADR 0016): the web
+// asks, this side answers.
 
 // Kinds of a span.
 const (
 	SpanKindDelegation = "delegation"
 	SpanKindSelf       = "self"
 )
+
+// MaxSpansPerPost caps the spans — and the gate events — of one
+// delegation:query answer; it capped one upload before ADR 0016. Past it
+// the answer keeps the newest rows and says so with truncated.
+const MaxSpansPerPost = 200
 
 // Sources of a span's numbers.
 const (
@@ -281,9 +281,9 @@ func personTurn(content json.RawMessage) bool {
 	return false
 }
 
-// SpansReporter uploads the commander spans and the gate events (ADR 0011).
-// Like the round-stats reporter it upserts: every report sends every closed
-// span again, so a lost upload heals at the next one.
+// SpansReporter works out the commander spans and the gate events (ADR
+// 0011). Nothing is uploaded (ADR 0016): a delegation:query asks and
+// Snapshot answers, in the shape the old POST body had.
 type SpansReporter struct {
 	// Store reads the delegations and their runs.
 	Store *Store
@@ -293,9 +293,6 @@ type SpansReporter struct {
 	// ClaudeConfigDir is the Claude Code configuration directory
 	// (CLAUDE_CONFIG_DIR or ~/.claude); the session records live under it.
 	ClaudeConfigDir string
-	Post            StatPoster
-	// Ready, when set, must pass before the machine token leaves.
-	Ready func() error
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 	// Quiet is how long a session record must be silent before its last
@@ -465,59 +462,46 @@ func (r *SpansReporter) selfSpan(sd SelfDecision, all []Delegation, decided []Se
 	return s, true
 }
 
-// spansBody is what one upload carries.
-type spansBody struct {
+// SpansSnapshot is everything a delegation:query about spans is answered
+// with: the closed spans and the gate events, in the shape the old POST
+// body had — the API relays it to the web without storing it (ADR 0016) —
+// plus truncated when a cap dropped the oldest rows.
+type SpansSnapshot struct {
 	Spans      []CommanderSpan `json:"spans"`
 	GateEvents []GateEventRow  `json:"gateEvents"`
+	Truncated  bool            `json:"truncated,omitempty"`
 }
 
-// Report uploads every closed span and the gate events. A failure is left to
-// the next report: upserts make every report complete on its own.
-func (r *SpansReporter) Report() error {
-	if r.Post == nil {
-		return nil
-	}
+// Snapshot works out the closed spans and the gate events of this machine,
+// capped as one answer: at most MaxSpansPerPost of each, the newest kept.
+// The lists are never null, so an empty machine answers with empty lists.
+func (r *SpansReporter) Snapshot() (*SpansSnapshot, error) {
 	spans, err := r.Spans()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	events, err := GateEventRows(r.ConfigDir)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if len(spans) == 0 && len(events) == 0 {
-		return nil
-	}
-	if r.Ready != nil {
-		if err := r.Ready(); err != nil {
-			return err
-		}
+	if spans == nil {
+		spans = []CommanderSpan{}
 	}
 	if events == nil {
 		events = []GateEventRow{}
 	}
-	for start := 0; start < len(spans); start += MaxSpansPerPost {
-		end := min(start+MaxSpansPerPost, len(spans))
-		body, status, err := r.Post.PostWithStatusTimeout(CommanderSpansPath,
-			spansBody{Spans: spans[start:end], GateEvents: events}, StatsPostTimeout)
-		if err != nil && status == 0 {
-			return err
-		}
-		if status < 200 || status >= 300 {
-			return &StatsError{Status: status, Body: cutRunes(string(body), 200)}
-		}
+	truncated := false
+	if len(spans) > MaxSpansPerPost {
+		// Spans() sorted by start: the tail is the newest.
+		spans = spans[len(spans)-MaxSpansPerPost:]
+		truncated = true
 	}
-	if len(spans) == 0 {
-		// The gate events alone still go: the counts they carry are the
-		// report's other half.
-		body, status, err := r.Post.PostWithStatusTimeout(CommanderSpansPath,
-			spansBody{Spans: []CommanderSpan{}, GateEvents: events}, StatsPostTimeout)
-		if err != nil && status == 0 {
-			return err
-		}
-		if status < 200 || status >= 300 {
-			return &StatsError{Status: status, Body: cutRunes(string(body), 200)}
-		}
+	if len(events) > MaxSpansPerPost {
+		// The rows count as they happened; ordered by date, the tail is the
+		// newest.
+		sort.SliceStable(events, func(i, j int) bool { return events[i].Date < events[j].Date })
+		events = events[len(events)-MaxSpansPerPost:]
+		truncated = true
 	}
-	return nil
+	return &SpansSnapshot{Spans: spans, GateEvents: events, Truncated: truncated}, nil
 }

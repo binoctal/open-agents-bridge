@@ -570,8 +570,10 @@ type cloudBlindSpot struct {
 // cloudBlindHTTPAllow is the HTTP traffic a bridge makes with no session of
 // its own at all, next to the one request a round is allowed to make: the
 // config pull. Everything else counts as a report and fails the check — the
-// session report POST /api/bridge/sessions included. Each entry was seen in
-// a run or sits on a timer slower than the test; none of them carries session
+// session report POST /api/bridge/sessions included, and since ADR 0016 the
+// stats, spans and attention uploads too: the bridge no longer pushes them,
+// a round ending must not send anything. Each entry was seen in a run or
+// sits on a timer slower than the test; none of them carries session
 // content, and the forbidden strings are checked in every path, query and
 // body whether the kind is allowed or not.
 var cloudBlindHTTPAllow = map[string]string{
@@ -582,7 +584,6 @@ var cloudBlindHTTPAllow = map[string]string{
 	"GET /api/bridge/command-alert-rules":                  "rule sync",
 	"GET /api/bridge/sessions":                             "session restore after a connect",
 	"POST /api/machines/" + replayMachineID + "/heartbeat": "liveness ping with an empty body, every 30s",
-	"POST " + delegation.RunStatsPath:                      "the stats channel (ADR 0003): numbers and labels of ended rounds, checked by statsBodyLeak",
 }
 
 // statsRunFields are the only fields a round stat may carry; anything else in
@@ -668,11 +669,6 @@ func (s *replaySink) assertCloudBlind(t *testing.T, phase string, spot cloudBlin
 	for _, rec := range s.httpSnapshot()[spot.http:] {
 		var carries []string
 		body := rec.Body
-		if httpAllowKey(rec) == "POST "+delegation.RunStatsPath {
-			var problems []string
-			problems, body = statsBodyLeak(rec.Body)
-			carries = append(carries, problems...)
-		}
 		for _, secret := range spot.forbidden {
 			if strings.Contains(body, secret) || strings.Contains(rec.Path, secret) {
 				carries = append(carries, secret)
@@ -830,9 +826,13 @@ func TestDelegationOffTheWire(t *testing.T) {
 	}
 	time.Sleep(offWireSettle)
 	spot = sink.assertCloudBlind(t, "round 1 (执行者跑完一轮后云端一无所知)", spot)
-	// ...except the numbers of the round, on the stats channel.
-	if n := sink.countHTTP("POST " + delegation.RunStatsPath); n == 0 {
-		t.Errorf("round 1 ended but its stats were never uploaded")
+	// ADR 0016: not even the numbers of the round — a round ending no longer
+	// uploads anything; the stats are answered when the web asks.
+	for _, rec := range sink.httpSnapshot() {
+		path, _, _ := strings.Cut(rec.Path, "?")
+		if strings.HasPrefix(path, "/api/bridge/delegation-") && path != delegation.ConfigPath {
+			t.Errorf("round 1 ended and the bridge still reported to %s (ADR 0016)", rec.Path)
+		}
 	}
 
 	// The cloud goes away and comes back: nothing is re-sent.

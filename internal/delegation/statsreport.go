@@ -2,31 +2,30 @@ package delegation
 
 import (
 	"encoding/json"
-	"fmt"
-	"sync"
+	"sort"
 	"time"
 	"unicode/utf8"
 
 	"github.com/binoctal/open-agents-bridge/internal/delegation/workspace"
 )
 
-// The stats channel (ADR 0003): the one outlet of a delegation to the cloud.
-// It carries numbers and labels of rounds that ended — never a prompt, an
-// answer, a reason, a file name or a command — so the web can show what
-// delegation costs and how often it works. A delegated session itself still
+// The stats channel (ADR 0003, ADR 0016): the numbers and labels of rounds
+// that ended — never a prompt, an answer, a reason, a file name or a command
+// — worked out on this machine and answered where the web asks from; the
+// bridge no longer pushes them anywhere. A delegated session itself still
 // has no outlet; this reads the round records the bridge already wrote.
 
-// RunStatsPath is the device-token route the round stats go to.
-const RunStatsPath = "/api/bridge/delegation-runs"
-
-// ExperimentsPath is the device-token route experiment results go to.
+// ExperimentsPath is the device-token route experiment results go to (the
+// `experiment-report` command, run by hand).
 const ExperimentsPath = "/api/bridge/delegation-experiments"
 
-// MaxRunStatsPerPost is the cap of one upload; the API refuses more.
-const MaxRunStatsPerPost = 200
-
-// StatsPostTimeout bounds one upload.
+// StatsPostTimeout bounds one experiment-report upload of the command line.
 var StatsPostTimeout = 15 * time.Second
+
+// MaxRunStatsPerPost caps the rows of one delegation:query answer — it
+// capped one upload before ADR 0016. Past it the answer keeps the newest
+// rows (by start time) and says so with truncated.
+const MaxRunStatsPerPost = 200
 
 // Caps of the free-text labels; the API enforces the same.
 const (
@@ -34,11 +33,6 @@ const (
 	maxStatModel   = 128
 	maxStatProject = 128
 )
-
-// StatPoster is the part of the cloud client an upload needs.
-type StatPoster interface {
-	PostWithStatusTimeout(path string, body any, timeout time.Duration) ([]byte, int, error)
-}
 
 // RunStat is one ended round as the stats channel carries it.
 type RunStat struct {
@@ -204,75 +198,54 @@ func StatOfOpenRun(d Delegation, run Run, now time.Time) (RunStat, bool) {
 	}, true
 }
 
-// StatsReporter uploads the stats of ended rounds. The API upserts on
-// (machine, delegation, run), so sending a round twice is harmless: every
-// sync sends all ended rounds of the delegation, and a start of the bridge
-// sends all of them — that is what makes a lost upload heal itself.
+// StatsReporter works out the stats of the rounds this machine ran. Nothing
+// leaves the machine on its own (ADR 0016): the bridge answers a
+// delegation:query with what this computes, and the caller decides what
+// happens to the numbers.
 type StatsReporter struct {
 	Store *Store
-	Post  StatPoster
-	// Ready, when set, must pass before the machine token leaves (the
-	// server's identity is proved).
-	Ready func() error
-
-	mu sync.Mutex // one upload at a time
 }
 
-// StatsError is an upload the cloud did not take.
-type StatsError struct {
-	Status int
-	Body   string
+// RunStatsSnapshot is the data of one stats ask: the rows of the rounds in
+// the shape the old POST body had — {runs: [...]} — plus truncated when the
+// cap dropped the oldest rows.
+type RunStatsSnapshot struct {
+	Runs      []RunStat `json:"runs"`
+	Truncated bool      `json:"truncated,omitempty"`
 }
 
-func (e *StatsError) Error() string {
-	return fmt.Sprintf("stats upload answered HTTP %d", e.Status)
-}
-
-// Sync uploads the rounds of one delegation: the ended ones, then the one
-// under way. The record is read under the upload lock, so of two syncs the
-// later one sends the later state.
-func (r *StatsReporter) Sync(id string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	d, err := r.Store.Load(id)
-	if err != nil {
-		return err
-	}
-	ended, open, err := r.statsOf(d)
-	if err != nil {
-		return err
-	}
-	return r.sendBoth(ended, open)
-}
-
-// sendBoth sends the ended rounds, then the open ones apart: a cloud from
-// before running rows refuses the whole post, and that must not cost the
-// ended rounds their upload. A refused open row is not an error.
-func (r *StatsReporter) sendBoth(ended, open []RunStat) error {
-	err := r.send(ended)
-	_ = r.send(open) // the round's end or the next start sends it again
-	return err
-}
-
-// Backfill uploads the ended rounds of every delegation on this machine.
-func (r *StatsReporter) Backfill() error {
+// RunStats works out the stats of every delegation on this machine — the
+// ended rounds and the ones under way — as the answer a delegation:query
+// carries: the same rows the old uploads sent, asked for now instead of
+// pushed. One answer holds at most MaxRunStatsPerPost rows, the newest by
+// start time. A record that cannot be read is left out; the rest still go.
+func (r *StatsReporter) RunStats() (*RunStatsSnapshot, error) {
 	// List stops at a record it cannot read; what it read before still goes.
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	list, err := r.Store.List()
 	if err != nil && len(list) == 0 {
-		return err
+		return nil, err
 	}
-	var ended, open []RunStat
+	var out []RunStat
 	for _, d := range list {
-		e, o, err := r.statsOf(d)
+		ended, open, err := r.statsOf(d)
 		if err != nil {
 			continue
 		}
-		ended = append(ended, e...)
-		open = append(open, o...)
+		out = append(out, ended...)
+		out = append(out, open...)
 	}
-	return r.sendBoth(ended, open)
+	if out == nil {
+		out = []RunStat{} // "runs": [] clears; null would be a non-answer
+	}
+	if len(out) > MaxRunStatsPerPost {
+		// The uploads went in batches; one WS answer cannot: keep the
+		// newest rows and say that the oldest were dropped. The starts are
+		// UTC RFC3339Nano, so their strings compare chronologically.
+		sort.SliceStable(out, func(i, j int) bool { return out[i].StartedAt < out[j].StartedAt })
+		out = out[len(out)-MaxRunStatsPerPost:]
+		return &RunStatsSnapshot{Runs: out, Truncated: true}, nil
+	}
+	return &RunStatsSnapshot{Runs: out}, nil
 }
 
 // projectOf names the project of a source repository; tests replace it.
@@ -311,30 +284,6 @@ func (r *StatsReporter) statsOf(d Delegation) (ended, open []RunStat, err error)
 		}
 	}
 	return ended, open, nil
-}
-
-func (r *StatsReporter) send(stats []RunStat) error {
-	if len(stats) == 0 {
-		return nil
-	}
-	if r.Ready != nil {
-		if err := r.Ready(); err != nil {
-			return err
-		}
-	}
-	// The caller holds r.mu: one upload at a time.
-	for start := 0; start < len(stats); start += MaxRunStatsPerPost {
-		end := min(start+MaxRunStatsPerPost, len(stats))
-		body, status, err := r.Post.PostWithStatusTimeout(RunStatsPath,
-			map[string]any{"runs": stats[start:end]}, StatsPostTimeout)
-		if err != nil && status == 0 {
-			return err
-		}
-		if status < 200 || status >= 300 {
-			return &StatsError{Status: status, Body: cutRunes(string(body), 200)}
-		}
-	}
-	return nil
 }
 
 // ExperimentReport is what `experiment-report --file` sends: the results of

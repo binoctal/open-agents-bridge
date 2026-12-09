@@ -40,7 +40,8 @@ type SelfDecision struct {
 	SessionID string `json:"sessionId"`
 	// Repo is the absolute root of the repository the decision is for.
 	Repo string `json:"repo"`
-	// Kind is one of SelfDecisionKinds; the only part that is ever uploaded.
+	// Kind is one of SelfDecisionKinds; the only part that leaves the
+	// machine, and only when the platform asks (ADR 0016).
 	Kind string `json:"kind"`
 	// Reason is the one-line explanation. Local only.
 	Reason string    `json:"reason,omitempty"`

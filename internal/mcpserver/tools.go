@@ -68,7 +68,7 @@ var propSchemas = map[string]map[string]any{
 	"commit_message": {"type": "string", "description": "提交信息"},
 	"force":          {"type": "boolean", "description": "工作区里还有没提交或没合回的工作也删（会丢掉这些工作）"},
 	"reason_kind":    {"type": "string", "enum": delegation.SelfDecisionKinds, "description": "为什么自己做：small 事小、discussion 只是讨论、user_asked 用户点名要你做、delegation_infra 委托基础设施本身、other 其他"},
-	"reason":         {"type": "string", "description": "一句话说明为什么自己做（只留在这台机器上，上传只带类别）"},
+	"reason":         {"type": "string", "description": "一句话说明为什么自己做（只留在这台机器上，只有类别在平台询问时离开本机）"},
 	"user_said":      {"type": "string", "description": "用户在对话里同意继续的原话，照抄，随解锁记下"},
 	"all":            {"type": "boolean", "description": "连已归档的委托也列出来"},
 }

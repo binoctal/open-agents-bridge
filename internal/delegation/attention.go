@@ -3,15 +3,15 @@ package delegation
 import (
 	"sort"
 	"strings"
-	"sync"
 	"time"
 )
 
 // The attention list (ADR 0009): the delegations of this machine that wait
-// for a person, with one reason each. It goes to the cloud so the web's
-// "needs me" list shows them even when this bridge is offline. Like the
-// stats channel it carries the id, the title, the reason and since when —
-// never a question, a judgment, a command or a file name.
+// for a person, with one reason each. The web's "needs me" list asks for it
+// over the WS and this side answers (ADR 0016) — the list no longer goes to
+// the cloud on its own. Like the stats channel it carries the id, the title,
+// the reason and since when — never a question, a judgment, a command or a
+// file name.
 
 // The reasons, in the order the first one that holds is taken.
 const (
@@ -21,10 +21,7 @@ const (
 	AttentionUnverifiable = "unverifiable"
 )
 
-// AttentionPath is the device-token route the list goes to.
-const AttentionPath = "/api/bridge/delegation-attention"
-
-// MaxAttentionItems is the cap of one report; the API refuses more.
+// MaxAttentionItems is the cap of one answer; the API refuses more.
 const MaxAttentionItems = 200
 
 // AttentionItem is one delegation that waits for a person.
@@ -110,9 +107,20 @@ func attentionTitle(d Delegation) string {
 	return cutRunes(d.Name, maxStatName)
 }
 
-// Attention lists the delegations of this machine that wait for a person.
-// A record that cannot be read is left out; the rest still go.
-func (m *Manager) Attention() ([]AttentionItem, error) {
+// AttentionSnapshot is the data of one attention ask: the list in the shape
+// the old POST body had — {items: [...]} — plus truncated when the cap
+// dropped the oldest rows.
+type AttentionSnapshot struct {
+	Items     []AttentionItem `json:"items"`
+	Truncated bool            `json:"truncated,omitempty"`
+}
+
+// Attention lists the delegations of this machine that wait for a person, as
+// the answer a delegation:query carries: the same items the old uploads sent,
+// asked for now instead of pushed. One answer holds at most MaxAttentionItems
+// items, the newest by since. A record that cannot be read is left out; the
+// rest still go.
+func (m *Manager) Attention() (*AttentionSnapshot, error) {
 	list, err := m.opt.Store.List()
 	if err != nil && len(list) == 0 {
 		return nil, err
@@ -132,58 +140,13 @@ func (m *Manager) Attention() ([]AttentionItem, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].DelegationID < out[j].DelegationID })
 	if len(out) > MaxAttentionItems {
-		out = out[:MaxAttentionItems]
+		// One WS answer is one frame, so past the cap the newest stay — by
+		// since, the list's own time — and the answer says the oldest were
+		// dropped. The values are UTC RFC3339, so their strings compare
+		// chronologically; equal times keep the id order above.
+		sort.SliceStable(out, func(i, j int) bool { return out[i].Since < out[j].Since })
+		out = out[len(out)-MaxAttentionItems:]
+		return &AttentionSnapshot{Items: out, Truncated: true}, nil
 	}
-	return out, nil
-}
-
-// AttentionReporter sends the attention list when it changed since the last
-// report the cloud took.
-type AttentionReporter struct {
-	List  func() ([]AttentionItem, error)
-	Post  StatPoster
-	Ready func() error
-
-	mu   sync.Mutex
-	sent string
-	have bool
-}
-
-// Report sends the list unless the cloud already has this one.
-func (r *AttentionReporter) Report() error {
-	items, err := r.List()
-	if err != nil {
-		return err
-	}
-	if items == nil {
-		items = []AttentionItem{} // "items": [] clears; null would be refused
-	}
-	sig := attentionSignature(items)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.have && sig == r.sent {
-		return nil
-	}
-	if r.Ready != nil {
-		if err := r.Ready(); err != nil {
-			return err
-		}
-	}
-	body, status, err := r.Post.PostWithStatusTimeout(AttentionPath, map[string]any{"items": items}, StatsPostTimeout)
-	if err != nil && status == 0 {
-		return err
-	}
-	if status < 200 || status >= 300 {
-		return &StatsError{Status: status, Body: cutRunes(string(body), 200)}
-	}
-	r.sent, r.have = sig, true
-	return nil
-}
-
-func attentionSignature(items []AttentionItem) string {
-	var b strings.Builder
-	for _, it := range items {
-		b.WriteString(it.DelegationID + "|" + it.Reason + "|" + it.Since + "|" + it.Title + "\n")
-	}
-	return b.String()
+	return &AttentionSnapshot{Items: out}, nil
 }

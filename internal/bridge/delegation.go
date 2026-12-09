@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -107,34 +108,15 @@ func (b *Bridge) wireDelegation() {
 	}
 
 	store := delegation.NewStore(configDir)
-	if b.apiClient != nil {
-		b.delegationStats = &delegation.StatsReporter{
-			Store: store,
-			Post:  b.apiClient,
-			Ready: func() error { return serverproof.Ensure(b.config.ServerURL, nil) },
-		}
-		// The commander spans (ADR 0011) read the Claude Code session
-		// records; without a place to read them from, spans say missing.
-		claudeDir, _ := skill.ClaudeConfigDir()
-		b.delegationSpans = &delegation.SpansReporter{
-			Store:           store,
-			ConfigDir:       configDir,
-			ClaudeConfigDir: claudeDir,
-			Post:            b.apiClient,
-			Ready:           func() error { return serverproof.Ensure(b.config.ServerURL, nil) },
-		}
-	}
 	mgr, err := delegation.NewManager(delegation.Options{
-		OnRoundEnd:   b.syncDelegationStats,
-		OnRoundStart: b.syncDelegationStats,
-		Store:        store,
-		Sessions:     b.sessions,
-		Engines:      engines,
-		PullConfig:   pullConfig,
-		ProcessEnv:   processEnv,
-		Decide:       delegationPolicy{},
-		Hooks:        delegationPolicy{},
-		ToolHook:     toolHookCommand(configDir, b.config.MachineID),
+		Store:      store,
+		Sessions:   b.sessions,
+		Engines:    engines,
+		PullConfig: pullConfig,
+		ProcessEnv: processEnv,
+		Decide:     delegationPolicy{},
+		Hooks:      delegationPolicy{},
+		ToolHook:   toolHookCommand(configDir, b.config.MachineID),
 
 		MaxConcurrentRounds: b.config.MaxConcurrentRounds(),
 	})
@@ -143,12 +125,16 @@ func (b *Bridge) wireDelegation() {
 		return
 	}
 	b.delegation = mgr
-	if b.apiClient != nil {
-		b.delegationAttention = &delegation.AttentionReporter{
-			List:  mgr.Attention,
-			Post:  b.apiClient,
-			Ready: func() error { return serverproof.Ensure(b.config.ServerURL, nil) },
-		}
+	// The numbers a delegation:query asks for are worked out on demand and
+	// answered over the WS (ADR 0016); nothing here uploads on its own.
+	b.delegationStats = &delegation.StatsReporter{Store: store}
+	// The commander spans (ADR 0011) read the Claude Code session records;
+	// without a place to read them from, spans say missing.
+	claudeDir, _ := skill.ClaudeConfigDir()
+	b.delegationSpans = &delegation.SpansReporter{
+		Store:           store,
+		ConfigDir:       configDir,
+		ClaudeConfigDir: claudeDir,
 	}
 
 	entry, err := delegation.NewEntry(delegation.EntryOptions{
@@ -223,30 +209,15 @@ func syncEntrySkillAtStart(bridgeDir string, pull func(context.Context, string) 
 
 // startDelegation starts the local side: the manager first, then the entry.
 // Neither may keep the bridge from its cloud side, so a failure is logged
-// and the start goes on.
+// and the start goes on. Nothing here reports to the cloud (ADR 0016): the
+// stats, the spans and the attention list stay on this machine until a
+// delegation:query asks for them.
 func (b *Bridge) startDelegation() {
 	if b.delegation == nil {
 		return
 	}
 	if err := b.delegation.Start(); err != nil {
 		b.logWarn("[%s] Could not mark what an earlier bridge left behind: %v", modDelegation, err)
-	}
-	// Send the stats of every ended round once per start: a round whose
-	// upload was lost (offline, an older cloud) heals here. Upserted.
-	if b.delegationStats != nil {
-		go func() {
-			if err := b.delegationStats.Backfill(); err != nil {
-				logger.Debug("[%s] Round stats were not uploaded: %v", modDelegation, err)
-			}
-		}()
-	}
-	// The commander spans of every closed delegation and self-decision go
-	// the same way (ADR 0011): upserted, so a start heals a lost upload.
-	if b.delegationSpans != nil {
-		go b.reportDelegationSpans()
-	}
-	if b.delegationAttention != nil {
-		go b.attentionLoop()
 	}
 	if b.entrySkillAtStart != nil {
 		go b.entrySkillAtStart()
@@ -276,18 +247,107 @@ func (b *Bridge) stopDelegation() {
 	}
 }
 
-// syncDelegationStats uploads the stats of the ended rounds of one
-// delegation (numbers and labels only — ADR 0003). A failure is left to the
-// next round's sync or the next start.
-func (b *Bridge) syncDelegationStats(delegationID string) {
-	b.reportDelegationAttention()
-	if b.delegationStats == nil {
+// The kinds a delegation:query may ask for (ADR 0016): the round stats
+// (ADR 0003), the commander spans and the gate counts (ADR 0011), and the
+// attention list (ADR 0009) — all worked out here, on demand.
+const (
+	delegationQueryStats     = "stats"
+	delegationQuerySpans     = "spans"
+	delegationQueryAttention = "attention"
+)
+
+// delegationQueryResult is the answer to one delegation:query: the
+// correlationId and the kind of the ask, whether it could be answered, an
+// error code when it could not, and the data — the same body the old POST
+// carried, so the API can relay it unchanged (ADR 0016).
+type delegationQueryResult struct {
+	CorrelationID string `json:"correlationId"`
+	Kind          string `json:"kind"`
+	OK            bool   `json:"ok"`
+	Error         string `json:"error,omitempty"`
+	Data          any    `json:"data,omitempty"`
+}
+
+// handleDelegationQuery serves one delegation:query the server relayed for
+// the web (ADR 0016): the bridge no longer uploads run stats, commander
+// spans or the attention list — it works them out here and answers over the
+// WS, with the numbers and labels the old uploads carried and nothing else.
+// Own goroutine (see the dispatch case): the spans read every commander
+// session record on the machine, which can take a while, and the read loop
+// keeps serving everything else meanwhile.
+func (b *Bridge) handleDelegationQuery(msg Message) {
+	payload, _ := msg.Payload.(map[string]interface{})
+	if payload == nil {
+		b.logWarn("[%s] A delegation:query arrived without a payload", modDelegation)
 		return
 	}
-	if err := b.delegationStats.Sync(delegationID); err != nil {
-		logger.Debug("[%s] Round stats of %s were not uploaded: %v", modDelegation, delegationID, err)
+	correlationID, _ := payload["correlationId"].(string)
+	kind, _ := payload["kind"].(string)
+
+	result := delegationQueryResult{CorrelationID: correlationID, Kind: kind}
+	switch {
+	case correlationID == "":
+		// Wire-level trouble only: the API always sends a correlation id.
+		result.Error = "INTERNAL: a query needs a correlationId"
+	case b.delegation == nil:
+		// The delegation side is off for this run: no numbers from this
+		// machine, said as an answer instead of a silence.
+		result.Error = "no_delegation"
+	default:
+		data, err := b.delegationQueryData(kind)
+		switch {
+		case errors.Is(err, errUnknownQueryKind):
+			result.Error = "unknown_kind"
+		case err != nil:
+			logger.Debug("[%s] A delegation:query of %s could not be worked out: %v", modDelegation, kind, err)
+			result.Error = "internal"
+		default:
+			result.OK, result.Data = true, data
+		}
+	}
+	if err := b.sendMessage(Message{
+		Type:      "delegation:query_result",
+		Payload:   result,
+		Timestamp: time.Now().UnixMilli(),
+	}); err != nil {
+		b.logWarn("[%s] The answer to delegation:query %s could not be sent: %v",
+			modDelegation, correlationID, err)
 	}
 }
+
+// errUnknownQueryKind is the answer to a kind this bridge does not know:
+// version skew between the web and this machine, said as ok:false instead
+// of a dropped frame.
+var errUnknownQueryKind = errors.New("unknown query kind")
+
+// delegationQueryData works out the data of one kind: the exact body the
+// old POST to the cloud carried (numbers and labels only — ADR 0003/0011).
+func (b *Bridge) delegationQueryData(kind string) (any, error) {
+	switch kind {
+	case delegationQueryStats:
+		if b.delegationStats == nil {
+			return nil, errNoReporter
+		}
+		// The snapshot carries the {runs: [...]} body the old POST had,
+		// capped at MaxRunStatsPerPost rows with truncated set past it.
+		return b.delegationStats.RunStats()
+	case delegationQuerySpans:
+		if b.delegationSpans == nil {
+			return nil, errNoReporter
+		}
+		return b.delegationSpans.Snapshot()
+	case delegationQueryAttention:
+		// The snapshot carries the {items: [...]} body the old POST had,
+		// capped at MaxAttentionItems with truncated set past it.
+		return b.delegation.Attention()
+	default:
+		return nil, errUnknownQueryKind
+	}
+}
+
+// errNoReporter stands in when the wiring could not build the piece a kind
+// is answered from.
+var errNoReporter = errors.New("the reporter is not wired")
 
 // handToDelegation is the only outlet of a local-only session. It says
 // whether the message was one: then the message went to the delegation
@@ -542,50 +602,4 @@ func toolHookCommand(configDir, machineID string) func(delegationID, role string
 // shellQuote quotes a word for sh.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-// attentionInterval is how often the attention list is worked out again: a
-// pause, an unlock or a merge changes it without a round ending.
-var attentionInterval = 60 * time.Second
-
-// attentionLoop reports the delegations that wait for a person (ADR 0009)
-// at start and then every attentionInterval, until the bridge stops. The
-// commander spans (ADR 0011) ride the same tick: a merge or an archive closes
-// a span between rounds, and a closed span reports here.
-func (b *Bridge) attentionLoop() {
-	b.reportDelegationAttention()
-	b.reportDelegationSpans()
-	t := time.NewTicker(attentionInterval)
-	defer t.Stop()
-	for {
-		select {
-		case <-b.done:
-			return
-		case <-t.C:
-			b.reportDelegationAttention()
-			b.reportDelegationSpans()
-		}
-	}
-}
-
-// reportDelegationSpans sends the closed commander spans and the gate events.
-// A failure is left to the next tick.
-func (b *Bridge) reportDelegationSpans() {
-	if b.delegationSpans == nil {
-		return
-	}
-	if err := b.delegationSpans.Report(); err != nil {
-		logger.Debug("[%s] Commander spans were not uploaded: %v", modDelegation, err)
-	}
-}
-
-// reportDelegationAttention sends the attention list when it changed. A
-// failure is left to the next tick.
-func (b *Bridge) reportDelegationAttention() {
-	if b.delegationAttention == nil {
-		return
-	}
-	if err := b.delegationAttention.Report(); err != nil {
-		logger.Debug("[%s] The attention list was not uploaded: %v", modDelegation, err)
-	}
 }

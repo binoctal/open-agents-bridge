@@ -1,7 +1,7 @@
 package delegation
 
 import (
-	"strings"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -74,6 +74,51 @@ func TestAttentionGateBlockedComesFirst(t *testing.T) {
 	}
 }
 
+// One answer is one WS frame: past the cap the newest items stay — by since,
+// the list's own time — and the answer says the oldest were dropped, the way
+// the stats and spans answers do.
+func TestAttentionKeepsTheNewestPastTheCap(t *testing.T) {
+	store := NewStore(t.TempDir())
+	base := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	for i := 0; i <= MaxAttentionItems; i++ {
+		id := fmt.Sprintf("dl-at%04d", i)
+		end := base.Add(time.Duration(i) * time.Minute)
+		if err := store.Create(Delegation{ID: id, Name: "cap", CreatedAt: end.Add(-time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		run := Run{DelegationID: id, Number: 1, Role: RoleImplementer,
+			Status: StatusCompleted, Finished: true, EndedAt: &end,
+			Escalations: []Escalation{{ID: "Q1"}}}
+		if err := store.SaveRun(run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := &Manager{opt: Options{Store: store}}
+
+	snap, err := m.Attention()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Items) != MaxAttentionItems {
+		t.Fatalf("items = %d, want the cap %d", len(snap.Items), MaxAttentionItems)
+	}
+	if !snap.Truncated {
+		t.Fatal("an answer over the cap must carry truncated")
+	}
+	seen := map[string]bool{}
+	for _, item := range snap.Items {
+		seen[item.DelegationID] = true
+	}
+	if seen["dl-at0000"] {
+		t.Fatalf("the oldest item survived the cap: %+v", snap.Items)
+	}
+	for _, want := range []string{"dl-at0001", fmt.Sprintf("dl-at%04d", MaxAttentionItems)} {
+		if !seen[want] {
+			t.Fatalf("the newest items must survive the cap; %s missing", want)
+		}
+	}
+}
+
 func TestAttentionMergedAndArchived(t *testing.T) {
 	escalated := endedRun(1, RoleImplementer, 3)
 	escalated.Escalations = []Escalation{{ID: "Q1"}}
@@ -89,50 +134,5 @@ func TestAttentionMergedAndArchived(t *testing.T) {
 	d.ArchivedAt = attnTime(10)
 	if _, ok := attentionOf(d, []Run{escalated, later}, DefaultReworkLimit); ok {
 		t.Fatal("an archived delegation never waits")
-	}
-}
-
-type fakeAttnPoster struct {
-	posts  int
-	status int
-	path   string
-}
-
-func (f *fakeAttnPoster) PostWithStatusTimeout(path string, body any, _ time.Duration) ([]byte, int, error) {
-	f.posts++
-	f.path = path
-	return nil, f.status, nil
-}
-
-func TestAttentionReporterSendsOnlyChanges(t *testing.T) {
-	items := []AttentionItem{}
-	post := &fakeAttnPoster{status: 200}
-	r := &AttentionReporter{List: func() ([]AttentionItem, error) { return items, nil }, Post: post}
-
-	// The empty list goes once, so the cloud drops rows of an earlier run.
-	for i := 0; i < 2; i++ {
-		if err := r.Report(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if post.posts != 1 || post.path != AttentionPath {
-		t.Fatalf("posts=%d path=%s, want 1 to %s", post.posts, post.path, AttentionPath)
-	}
-	items = []AttentionItem{{DelegationID: "dl-a", Reason: AttentionEscalation, Since: "x"}}
-	_ = r.Report()
-	_ = r.Report()
-	if post.posts != 2 {
-		t.Fatalf("posts=%d, want 2", post.posts)
-	}
-	// A refused upload is sent again next time.
-	items = nil
-	post.status = 503
-	if err := r.Report(); err == nil || !strings.Contains(err.Error(), "503") {
-		t.Fatalf("err=%v", err)
-	}
-	post.status = 200
-	_ = r.Report()
-	if post.posts != 4 {
-		t.Fatalf("posts=%d, want 4", post.posts)
 	}
 }
