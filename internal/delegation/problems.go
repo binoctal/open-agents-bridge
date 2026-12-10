@@ -13,20 +13,23 @@ import (
 
 // Problem kinds.
 const (
-	ProblemQuotaPaused    = "quota_paused"           // the engine's usage budget ran out
-	ProblemQuotaWait      = "quota_wait"             // waited for another round's budget pause
-	ProblemMachineFull    = "machine_full"           // queued because the machine ran its cap of rounds
-	ProblemVerifyLockWait = "verify_lock_wait"       // waited for the project's verify command
-	ProblemEnvFailure     = "env_failure"            // the verify command failed on the machine, not the code
-	ProblemEngineRead     = "engine_read_error"      // reading the engine's output failed
-	ProblemOversizedLine  = "oversized_line_dropped" // an engine line over the cap was dropped
-	ProblemCommandsDenied = "commands_denied"        // the local policy refused commands
-	ProblemToolErrors     = "tool_errors"            // tool calls that failed
-	ProblemTimedOut       = "timed_out"              // the round hit its time limit
-	ProblemStalled        = "stalled"                // the model stopped answering
-	ProblemFailed         = "failed"                 // the round failed for another reason
-	ProblemBridgeStopped  = "bridge_stopped"         // the bridge stopped during the round
-	ProblemContextHigh    = "context_high"           // the round filled most of the context window
+	ProblemQuotaPaused      = "quota_paused"           // the engine's usage budget ran out
+	ProblemQuotaWait        = "quota_wait"             // waited for another round's budget pause
+	ProblemMachineFull      = "machine_full"           // queued because the machine ran its cap of rounds
+	ProblemVerifyLockWait   = "verify_lock_wait"       // waited for the project's verify command
+	ProblemEnvFailure       = "env_failure"            // the verify command failed on the machine, not the code
+	ProblemEngineRead       = "engine_read_error"      // reading the engine's output failed
+	ProblemOversizedLine    = "oversized_line_dropped" // an engine line over the cap was dropped
+	ProblemCommandsDenied   = "commands_denied"        // the local policy refused commands
+	ProblemToolErrors       = "tool_errors"            // tool calls that failed
+	ProblemTimedOut         = "timed_out"              // the round hit its time limit
+	ProblemStalled          = "stalled"                // the model stopped answering
+	ProblemFailed           = "failed"                 // the round failed for another reason
+	ProblemBridgeStopped    = "bridge_stopped"         // the bridge stopped during the round
+	ProblemContextHigh      = "context_high"           // the round filled most of the context window
+	ProblemRegistryTampered = "registry_tampered"      // the locked-decisions registry or its snapshot did not hold
+	ProblemGuardModified    = "guard_modified"         // a block decision's guard changed
+	ProblemLockedTouched    = "locked_touched"         // a locked decision was touched without a guard violation
 )
 
 // Problem is one entry of a round's problems.
@@ -69,6 +72,14 @@ type roundFacts struct {
 	bridgeStopped  bool
 	contextUsed    int
 	contextSize    int
+	// The locked-decisions evidence, already rendered for the user by the
+	// round-end check; the counts are those of the decisions or files behind it.
+	registryTampered      string
+	registryTamperedCount int
+	guardModified         string
+	guardModifiedCount    int
+	lockedTouched         string
+	lockedTouchedCount    int
 }
 
 // problemsOf lists the problems of a round, in a fixed order: waits first,
@@ -127,6 +138,15 @@ func problemsOf(f roundFacts) []Problem {
 	if f.failedCount > 0 {
 		out = append(out, Problem{Kind: ProblemToolErrors, Count: f.failedCount,
 			Detail: fmt.Sprintf("%d 次工具调用失败：%s", f.failedCount, samplesOf(f.failedTools, f.failedCount))})
+	}
+	if f.registryTampered != "" {
+		out = append(out, Problem{Kind: ProblemRegistryTampered, Count: f.registryTamperedCount, Detail: f.registryTampered})
+	}
+	if f.guardModified != "" {
+		out = append(out, Problem{Kind: ProblemGuardModified, Count: f.guardModifiedCount, Detail: f.guardModified})
+	}
+	if f.lockedTouched != "" {
+		out = append(out, Problem{Kind: ProblemLockedTouched, Count: f.lockedTouchedCount, Detail: f.lockedTouched})
 	}
 	switch f.status {
 	case StatusTimedOut:

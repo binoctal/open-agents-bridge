@@ -1240,6 +1240,7 @@ func (m *Manager) resultOf(run Run) Result {
 		VerdictNote:             run.VerdictNote,
 		Escalations:             run.Escalations,
 		TestsTouched:            run.TestsTouched,
+		LockedTouched:           run.LockedTouched,
 		LoopSignals:             run.LoopSignals,
 		CardChanged:             run.CardChanged,
 		Reason:                  run.Reason,

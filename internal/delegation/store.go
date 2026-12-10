@@ -70,19 +70,24 @@ type Event struct {
 // <配置目录>/delegations. Nothing here is ever sent anywhere, and nothing is
 // ever cleaned up by the bridge.
 type Store struct {
-	root string
-	mu   sync.Mutex
+	root      string
+	configDir string
+	mu        sync.Mutex
 	// hide replaces credential values before anything reaches a file.
 	hide *Redactor
 }
 
 // NewStore returns the store of a config directory.
 func NewStore(configDir string) *Store {
-	return &Store{root: filepath.Join(configDir, "delegations")}
+	return &Store{root: filepath.Join(configDir, "delegations"), configDir: configDir}
 }
 
 // Root is where the records live.
 func (s *Store) Root() string { return s.root }
+
+// ConfigDir is the bridge's private configuration directory the store was
+// made from. The locked-decisions integrity snapshots live there too.
+func (s *Store) ConfigDir() string { return s.configDir }
 
 // Dir is the record directory of one delegation.
 func (s *Store) Dir(id string) string { return filepath.Join(s.root, id) }

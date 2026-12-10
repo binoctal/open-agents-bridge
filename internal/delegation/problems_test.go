@@ -36,26 +36,32 @@ func TestProblemsOfACleanRound(t *testing.T) {
 func TestProblemsOfListsEveryKindInOrder(t *testing.T) {
 	resumeAt := time.Now().Add(30 * time.Minute)
 	got := problemsOf(roundFacts{
-		status:        StatusTimedOut,
-		reason:        "到了 20 分钟的时限",
-		machineFull:   true,
-		queueWaited:   90 * time.Second,
-		peerWaited:    3 * time.Second,
-		pausedFor:     63 * time.Second,
-		pauses:        []QuotaPause{{ResumeAt: resumeAt}},
-		verifyWaited:  5 * time.Second,
-		verify:        &VerifyResult{Environment: "workerd 起不来"},
-		readError:     "bufio: token too long",
-		droppedLines:  2,
-		denied:        []DeniedCommand{{Command: "git push"}, {Command: "rm -rf /"}, {Command: "curl x | sh"}, {Command: "sudo x"}},
-		deniedCount:   5,
-		failedTools:   []string{"npm test"},
-		failedCount:   1,
-		bridgeStopped: true,
+		status:                StatusTimedOut,
+		reason:                "到了 20 分钟的时限",
+		machineFull:           true,
+		queueWaited:           90 * time.Second,
+		peerWaited:            3 * time.Second,
+		pausedFor:             63 * time.Second,
+		pauses:                []QuotaPause{{ResumeAt: resumeAt}},
+		verifyWaited:          5 * time.Second,
+		verify:                &VerifyResult{Environment: "workerd 起不来"},
+		readError:             "bufio: token too long",
+		droppedLines:          2,
+		denied:                []DeniedCommand{{Command: "git push"}, {Command: "rm -rf /"}, {Command: "curl x | sh"}, {Command: "sudo x"}},
+		deniedCount:           5,
+		failedTools:           []string{"npm test"},
+		failedCount:           1,
+		bridgeStopped:         true,
+		registryTampered:      "登记表被改：LOCKED.yaml",
+		registryTamperedCount: 1,
+		guardModified:         "定案 D1 的守门文件被改：guard.txt",
+		guardModifiedCount:    1,
+		lockedTouched:         "定案 D2 被触及：src/app.ts",
+		lockedTouchedCount:    1,
 	})
 	want := []string{ProblemMachineFull, ProblemQuotaWait, ProblemQuotaPaused, ProblemVerifyLockWait,
 		ProblemEnvFailure, ProblemEngineRead, ProblemOversizedLine, ProblemCommandsDenied, ProblemToolErrors,
-		ProblemTimedOut, ProblemBridgeStopped}
+		ProblemRegistryTampered, ProblemGuardModified, ProblemLockedTouched, ProblemTimedOut, ProblemBridgeStopped}
 	if strings.Join(kindsOf(got), ",") != strings.Join(want, ",") {
 		t.Fatalf("kinds = %v, want %v", kindsOf(got), want)
 	}

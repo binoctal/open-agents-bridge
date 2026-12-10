@@ -487,6 +487,20 @@ func (d Delegation) ChangedFiles() ([]string, error) {
 // TestTouch is a test file the delegation touched (workspace.TestChange).
 type TestTouch = workspace.TestChange
 
+// LockedTouch is the evidence that one active locked decision was touched in
+// an implementer round (ADR 0018). Files are relative to the delegation's
+// main worktree. Unlocked is false until lock-release exists; Indirect marks
+// evidence that came through a guard's snapshot, package manifest or test
+// configuration rather than the guard file itself.
+type LockedTouch struct {
+	ID       string   `json:"id"`
+	Decision string   `json:"decision"`
+	Files    []string `json:"files"`
+	Mode     string   `json:"mode"`
+	Unlocked bool     `json:"unlocked"`
+	Indirect bool     `json:"indirect"`
+}
+
 // TestChanges lists the test files of every worktree that differ from the
 // delegation's base commits.
 func (d Delegation) TestChanges() ([]TestTouch, error) {
@@ -561,9 +575,10 @@ type Run struct {
 	// the verdict (AcceptanceOf).
 	Criteria    []Criterion `json:"criteria,omitempty"`
 	VerdictNote string      `json:"verdictNote,omitempty"`
-	// Escalations and TestsTouched: see Result.
-	Escalations  []Escalation `json:"escalations,omitempty"`
-	TestsTouched []TestTouch  `json:"testsTouched,omitempty"`
+	// Escalations, TestsTouched and LockedTouched: see Result.
+	Escalations   []Escalation  `json:"escalations,omitempty"`
+	TestsTouched  []TestTouch   `json:"testsTouched,omitempty"`
+	LockedTouched []LockedTouch `json:"lockedTouched,omitempty"`
 	// LoopSignals: see Result.
 	LoopSignals []LoopSignal `json:"loopSignals,omitempty"`
 	// CardChanged: see Result.
@@ -627,6 +642,9 @@ type Result struct {
 	// TestsTouched lists test files the delegation changed, deleted or
 	// weakened against its base commit (implementer rounds only).
 	TestsTouched []TestTouch `json:"testsTouched,omitempty"`
+	// LockedTouched lists the active locked decisions whose paths, guards,
+	// indirect guards or pinned literals the round touched (ADR 0018).
+	LockedTouched []LockedTouch `json:"lockedTouched,omitempty"`
 	// LoopSignals are the patterns of the round that looked like going in
 	// circles (loopsignals.go); evidence, the round's status stays its own.
 	LoopSignals []LoopSignal `json:"loopSignals,omitempty"`

@@ -220,6 +220,13 @@ type runner struct {
 	before string
 	// verify is the verify command's run after the round, nil when none ran.
 	verify *VerifyResult
+	// lockedRepos is the round-start state of every locked-decisions
+	// registry; the remaining locked fields are the round-end evidence.
+	lockedRepos           []lockedRepoState
+	lockedTouched         []LockedTouch
+	lockedRegistryDetails []string
+	lockedGuardDetails    []string
+	lockedTouchDetails    []string
 	// loops counts the task session's tool calls for loop signals.
 	loops *loopTracker
 	// cardChanged: what of the card changed since the last round (recordCard).
@@ -373,6 +380,7 @@ func (r *runner) prepare() {
 		r.raise(StatusFailed, "读不到委托记录："+err.Error())
 	}
 	r.d = d
+	r.prepareLocked()
 	r.stream.workspace = d.Workspace
 	r.loops = newLoopTracker(r.req.Explore || r.req.Readback, d.Workspace)
 	r.hooks = filepath.Join(r.m.opt.Store.Dir(d.ID), hooksDirName)
@@ -1334,6 +1342,7 @@ func (r *runner) end(status, reason string) {
 	// The verify command's time counts toward the round (ADR 0005); its
 	// wait for the project's verify slot is after the time limit (ADR 0012).
 	r.runVerify(status)
+	r.checkLocked(status)
 	now := time.Now()
 	if !r.headed {
 		r.stream.Header(r.req.DelegationID, r.n, orEmpty(r.row.Model, unknownModel), r.limit)
@@ -1560,6 +1569,7 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		Explore:               r.req.Explore,
 		Readback:              r.req.Readback,
 		Verify:                r.verify,
+		LockedTouched:         r.lockedTouched,
 		Record:                r.m.opt.Store.RunPath(r.d.ID, r.n, r.req.Role),
 		ElapsedMs:             now.Sub(r.started).Milliseconds(),
 	}
@@ -1644,6 +1654,7 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		Explore:               r.req.Explore,
 		Readback:              r.req.Readback,
 		Verify:                r.verify,
+		LockedTouched:         r.lockedTouched,
 		Session:               kind,
 		Model:                 r.modelNow,
 		ConfiguredModel:       r.row.Model,
@@ -1685,20 +1696,26 @@ func (r *runner) facts(status, reason string, res Result) roundFacts {
 	full := r.j.fullWait
 	r.m.mu.Unlock()
 	f := roundFacts{
-		status:        status,
-		reason:        reason,
-		pauses:        r.pauses,
-		pausedFor:     r.pausedFor,
-		peerWaited:    r.peerWaited,
-		machineFull:   full,
-		verifyWaited:  r.verifyWaited,
-		verify:        r.verify,
-		readError:     r.readError,
-		denied:        res.CommandsDenied,
-		deniedCount:   res.CommandsDeniedCount,
-		bridgeStopped: r.stopNoted,
-		contextUsed:   r.usage.ContextUsed,
-		contextSize:   r.usage.ContextSize,
+		status:                status,
+		reason:                reason,
+		pauses:                r.pauses,
+		pausedFor:             r.pausedFor,
+		peerWaited:            r.peerWaited,
+		machineFull:           full,
+		verifyWaited:          r.verifyWaited,
+		verify:                r.verify,
+		readError:             r.readError,
+		denied:                res.CommandsDenied,
+		deniedCount:           res.CommandsDeniedCount,
+		bridgeStopped:         r.stopNoted,
+		contextUsed:           r.usage.ContextUsed,
+		contextSize:           r.usage.ContextSize,
+		registryTampered:      strings.Join(r.lockedRegistryDetails, "；"),
+		registryTamperedCount: len(r.lockedRegistryDetails),
+		guardModified:         strings.Join(r.lockedGuardDetails, "；"),
+		guardModifiedCount:    len(r.lockedGuardDetails),
+		lockedTouched:         strings.Join(r.lockedTouchDetails, "；"),
+		lockedTouchedCount:    len(r.lockedTouchDetails),
 	}
 	if !r.started.IsZero() {
 		f.queueWaited = r.started.Sub(r.j.created)
