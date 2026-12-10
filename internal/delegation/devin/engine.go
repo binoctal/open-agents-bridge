@@ -43,10 +43,13 @@ var tainted = []string{envModel, envPermissionMode}
 type Engine struct {
 	// runModels lists the models of this machine's login. Tests replace it.
 	runModels func(ctx context.Context) ([]byte, error)
+	// runSelectable lists the models a `devin acp` session can be set to. When
+	// set it is the list's source; the zero Engine falls back to runModels.
+	runSelectable func(ctx context.Context) ([]string, error)
 }
 
 // New returns the engine.
-func New() *Engine { return &Engine{} }
+func New() *Engine { return &Engine{runSelectable: probeACPModels} }
 
 var (
 	_ engine.Engine       = (*Engine)(nil)
@@ -180,7 +183,7 @@ func (e *Engine) IsOfficialHost(host string) bool {
 }
 
 // ListModels lists the models of this machine's Devin login. The profile and
-// the transport are not used: the list comes from `devin models list`.
+// the transport are not used: the list is the model option of a `devin acp` session.
 func (e *Engine) ListModels(ctx context.Context, _ engine.Profile, _ http.RoundTripper) ([]string, error) {
 	return e.listModels(ctx)
 }

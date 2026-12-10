@@ -3,6 +3,7 @@ package devin
 import (
 	"context"
 	"errors"
+	"os"
 	"reflect"
 	"testing"
 
@@ -179,4 +180,44 @@ func TestNativeTools(t *testing.T) {
 	if !(&Engine{}).NativeTools() {
 		t.Fatal("devin must run its own tools")
 	}
+}
+
+func TestListModelsUsesTheSessionsSelectableSet(t *testing.T) {
+	e := &Engine{runSelectable: func(context.Context) ([]string, error) { return []string{"swe-2-1-medium", "swe-2-high"}, nil }}
+	got, err := e.ListModels(context.Background(), engine.Profile{}, nil)
+	if err != nil || len(got) != 2 || got[1] != "swe-2-high" {
+		t.Fatalf("got %v, %v", got, err)
+	}
+}
+
+func TestParseModelOption(t *testing.T) {
+	reply := map[string]any{"result": map[string]any{"configOptions": []any{
+		map[string]any{"id": "mode", "options": []any{map[string]any{"value": "plan"}}},
+		map[string]any{"id": "model", "options": []any{
+			map[string]any{"value": "adaptive"}, map[string]any{"value": "swe-2-1-medium"}, map[string]any{"value": "adaptive"}}},
+	}}}
+	got, err := parseModelOption(reply)
+	if err != nil || len(got) != 2 || got[0] != "adaptive" || got[1] != "swe-2-1-medium" {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	if _, err := parseModelOption(map[string]any{"result": map[string]any{}}); err == nil {
+		t.Fatal("a session without the option must be an error")
+	}
+}
+
+// Live check against the installed devin; set OA_LIVE_DEVIN=1 to run it.
+func TestProbeACPModelsLive(t *testing.T) {
+	if os.Getenv("OA_LIVE_DEVIN") == "" {
+		t.Skip("set OA_LIVE_DEVIN=1")
+	}
+	got, err := probeACPModels(context.Background())
+	if err != nil || len(got) < 10 {
+		t.Fatalf("got %d models, err %v", len(got), err)
+	}
+	for _, m := range got {
+		if m == "swe-2-1-max" {
+			t.Fatal("swe-2-1-max is not selectable in an acp session on this login")
+		}
+	}
+	t.Logf("%d models", len(got))
 }
