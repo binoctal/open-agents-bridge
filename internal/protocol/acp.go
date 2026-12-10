@@ -1185,11 +1185,26 @@ func (a *ACPAdapter) handleMessage(msg map[string]interface{}) {
 					a.noteAuthStatus(msg)
 				}
 				logger.Debug("[%s] Ignoring method: %s", logger.ModACP, method)
+			} else if isExtensionNotification(msg, method) {
+				// Vendor extensions such as Devin's _cognition.ai/output.
+				logger.Debug("[%s] Ignoring extension notification: %s", logger.ModACP, method)
 			} else {
 				logger.Warn("[%s] Unknown method: %s", logger.ModACP, method)
 			}
 		}
 	}
+}
+
+// isExtensionNotification reports whether msg is a vendor extension
+// notification: ACP reserves method names starting with "_" for extensions and
+// says an agent or client may ignore the ones it does not know. A frame with an
+// id is a request that expects a reply, so it never counts.
+func isExtensionNotification(msg map[string]interface{}, method string) bool {
+	if !strings.HasPrefix(method, "_") {
+		return false
+	}
+	id, hasID := msg["id"]
+	return !hasID || id == nil
 }
 
 // handleSessionUpdate processes session/update notifications
