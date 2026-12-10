@@ -655,3 +655,14 @@ func TestAdapterConfigDelegatedDefaultsOff(t *testing.T) {
 		t.Fatal("no terminal environment means the bridge process environment")
 	}
 }
+
+func TestClientCapabilitiesNativeTools(t *testing.T) {
+	a := &ACPAdapter{}
+	if _, ok := a.clientCapabilities()["fs"]; !ok {
+		t.Fatal("default adapter must offer fs")
+	}
+	a.nativeTools = true
+	if len(a.clientCapabilities()) != 0 {
+		t.Fatalf("native tools must offer no capabilities, got %v", a.clientCapabilities())
+	}
+}

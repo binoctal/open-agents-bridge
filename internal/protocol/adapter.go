@@ -62,6 +62,11 @@ type AdapterConfig struct {
 	// through the client stay inside the work directory, and a mode switch away
 	// from ACPModeID is reported as a failure.
 	Delegated bool
+	// NativeTools, on a delegated session, advertises no client capabilities
+	// (no fs, no terminal) at initialize: the engine edits files and runs
+	// commands with its own tools inside the work directory, under its own
+	// pinned permission mode, and asks the client only for what falls outside.
+	NativeTools bool
 	// StartupSettings, when set, is sent with session/new as the engine's
 	// startup settings layer (_meta.claudeCode.options.settings), which
 	// outranks the settings files the engine reads. It never carries a

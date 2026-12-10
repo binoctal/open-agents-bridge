@@ -174,3 +174,9 @@ func TestListModelsFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeTools(t *testing.T) {
+	if !(&Engine{}).NativeTools() {
+		t.Fatal("devin must run its own tools")
+	}
+}

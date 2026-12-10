@@ -249,3 +249,9 @@ func envName(kv string) string {
 	}
 	return kv
 }
+
+// NativeTools: devin acp routes edits and shell commands through the client
+// when the client offers fs and terminal, and the delegated session refuses
+// both. Offering neither makes it use its own tools in the workspace, under
+// the accept-edits mode the session is pinned to.
+func (e *Engine) NativeTools() bool { return true }

@@ -113,3 +113,28 @@ func TestDelegatedNonCommandDenialCarriesOnlyTheOption(t *testing.T) {
 		t.Errorf("the reason reached the engine: %s", raw)
 	}
 }
+
+// devin acp names a shell command only in the toolCall's own _meta; the
+// request must reach the policy as an execute call carrying that command.
+func TestPermissionRequestReadsDevinEditableCommand(t *testing.T) {
+	a, msgs, _ := newDelegatedAdapter(t, true, "default")
+
+	a.handleMessage(permissionFrame(
+		map[string]interface{}{
+			"toolCallId": "exec:0#abc",
+			"_meta": map[string]interface{}{
+				"cognition.ai/editableCommand": "npm test",
+				"cognition.ai/permissionRule":  "Exec(npm test)",
+			},
+		},
+		[]interface{}{
+			map[string]interface{}{"optionId": "allow_once", "name": "Allow", "kind": "allow_once"},
+		}))
+	req := (<-msgs).Content.(PermissionRequest)
+	if req.Kind != "execute" {
+		t.Fatalf("kind = %q, want execute", req.Kind)
+	}
+	if got, _ := req.ToolInput["command"].(string); got != "npm test" {
+		t.Fatalf("command = %q, want npm test", got)
+	}
+}

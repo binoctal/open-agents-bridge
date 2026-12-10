@@ -755,6 +755,7 @@ func (r *runner) spec(id string) (session.DelegatedSessionSpec, error) {
 			Source:    r.launchSource(),
 		}),
 		TerminalEnv: terminalEnv,
+		NativeTools: nativeToolsOf(r.eng),
 	}, nil
 }
 
@@ -1830,4 +1831,11 @@ func (r *runner) gitDirs() []string {
 		dirs = append(dirs, dir)
 	}
 	return dirs
+}
+
+// nativeToolsOf reports whether the engine edits and runs commands with its
+// own tools, so the session offers it no client file or terminal access.
+func nativeToolsOf(e engine.Engine) bool {
+	n, ok := e.(interface{ NativeTools() bool })
+	return ok && n.NativeTools()
 }

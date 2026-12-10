@@ -242,6 +242,8 @@ type ACPAdapter struct {
 	// delegated marks a local-only session (AdapterConfig.Delegated): every
 	// permission decision is made by local policy, whatever the mode.
 	delegated bool
+	// nativeTools: no client capabilities are advertised (AdapterConfig.NativeTools).
+	nativeTools bool
 	// terminalEnv is the base environment for terminal/create commands
 	// (AdapterConfig.TerminalEnv). Nil means the bridge process environment.
 	terminalEnv []string
@@ -379,6 +381,7 @@ func (a *ACPAdapter) Connect(config AdapterConfig) error {
 	a.desiredModeID = config.ACPModeID
 	a.startupSettings = config.StartupSettings
 	a.delegated = config.Delegated
+	a.nativeTools = config.Delegated && config.NativeTools
 	a.terminalEnv = config.TerminalEnv
 	if config.Delegated && a.sessionMark == "" {
 		// Every process the session starts inherits the mark (launchEnv).
@@ -760,13 +763,7 @@ func (a *ACPAdapter) initialize() error {
 				"title":   "Open Agents Bridge",
 				"version": "1.0.0",
 			},
-			"clientCapabilities": map[string]interface{}{
-				"fs": map[string]interface{}{
-					"readTextFile":  true,
-					"writeTextFile": true,
-				},
-				"terminal": true,
-			},
+			"clientCapabilities": a.clientCapabilities(),
 		},
 	}
 
@@ -1474,6 +1471,18 @@ func (a *ACPAdapter) handlePermissionRequest(msg map[string]interface{}) {
 		}
 	}
 	locations := toolCallPaths(toolCall["locations"])
+
+	// devin acp names a shell command only in its own _meta: no kind, no
+	// rawInput, no title. Without this the policy sees an unnamed call.
+	if meta, ok := toolCall["_meta"].(map[string]interface{}); ok && kind == "" && len(rawInput) == 0 {
+		if cmd, _ := meta["cognition.ai/editableCommand"].(string); strings.TrimSpace(cmd) != "" {
+			kind = "execute"
+			rawInput = map[string]interface{}{"command": cmd}
+			if title == "" {
+				title = cmd
+			}
+		}
+	}
 
 	// Options - array of objects with optionId, name and kind
 	optionsRaw, _ := params["options"].([]interface{})
@@ -2935,4 +2944,20 @@ func (a *ACPAdapter) setSessionID(id string) {
 	a.sessionMu.Lock()
 	a.sessionID = id
 	a.sessionMu.Unlock()
+}
+
+// clientCapabilities is what the bridge offers the engine at initialize: file
+// access and terminals through the client, unless the delegated engine runs
+// its own tools.
+func (a *ACPAdapter) clientCapabilities() map[string]interface{} {
+	if a.nativeTools {
+		return map[string]interface{}{}
+	}
+	return map[string]interface{}{
+		"fs": map[string]interface{}{
+			"readTextFile":  true,
+			"writeTextFile": true,
+		},
+		"terminal": true,
+	}
 }

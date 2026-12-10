@@ -34,6 +34,9 @@ type DelegatedSessionSpec struct {
 	// start (ACP session/new _meta), outranking its settings files. Nil
 	// sends nothing.
 	StartupSettings map[string]any
+	// NativeTools: the engine uses its own file and shell tools (see
+	// AdapterConfig.NativeTools).
+	NativeTools bool
 }
 
 // delegatedSpec is the internal form carried through createSession.
@@ -44,6 +47,7 @@ type delegatedSpec struct {
 	env          map[string]string
 	terminalEnv  []string
 	startup      map[string]any
+	nativeTools  bool
 }
 
 // StartDelegatedSession creates a local-only session, parallel to
@@ -81,6 +85,7 @@ func (m *Manager) StartDelegatedSession(spec DelegatedSessionSpec) (*Session, er
 		env:          spec.Env,
 		terminalEnv:  spec.TerminalEnv,
 		startup:      spec.StartupSettings,
+		nativeTools:  spec.NativeTools,
 	})
 }
 
@@ -92,6 +97,7 @@ func applyDelegated(config *protocol.AdapterConfig, local *delegatedSpec) {
 	config.ACPModeID = local.engineModeID
 	config.TerminalEnv = local.terminalEnv
 	config.Delegated = true
+	config.NativeTools = local.nativeTools
 	config.StartupSettings = local.startup
 	if config.CustomEnv == nil {
 		config.CustomEnv = map[string]string{}
