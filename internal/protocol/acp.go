@@ -199,6 +199,8 @@ type ACPAdapter struct {
 	// turn; the watchdog grants them a longer idle budget.
 	activeTools   map[string]time.Time // tool_call id -> first seen
 	activeToolsMu sync.Mutex
+	unknownMu     sync.Mutex
+	unknownSeen   map[string]struct{} // methods already warned about as unknown requests
 	// permMode is the session's bridge-level permission mode, frozen at
 	// Connect. Modes without explicit auto-approval gate terminal/create
 	// commands on a user permission round-trip — the ACP agent delegates
@@ -1185,26 +1187,41 @@ func (a *ACPAdapter) handleMessage(msg map[string]interface{}) {
 					a.noteAuthStatus(msg)
 				}
 				logger.Debug("[%s] Ignoring method: %s", logger.ModACP, method)
-			} else if isExtensionNotification(msg, method) {
-				// Vendor extensions such as Devin's _cognition.ai/output.
-				logger.Debug("[%s] Ignoring extension notification: %s", logger.ModACP, method)
-			} else {
+			} else if isNotification(msg) {
+				// No id means nobody waits for an answer, so not knowing the
+				// method breaks nothing (vendor extensions such as Devin's
+				// _cognition.ai/output arrive this way).
+				logger.Debug("[%s] Ignoring notification: %s", logger.ModACP, method)
+			} else if a.firstUnknownRequest(method) {
 				logger.Warn("[%s] Unknown method: %s", logger.ModACP, method)
+			} else {
+				logger.Debug("[%s] Unknown method again: %s", logger.ModACP, method)
 			}
 		}
 	}
 }
 
-// isExtensionNotification reports whether msg is a vendor extension
-// notification: ACP reserves method names starting with "_" for extensions and
-// says an agent or client may ignore the ones it does not know. A frame with an
-// id is a request that expects a reply, so it never counts.
-func isExtensionNotification(msg map[string]interface{}, method string) bool {
-	if !strings.HasPrefix(method, "_") {
-		return false
-	}
+// isNotification reports whether msg is a JSON-RPC notification: a frame with
+// no id expects no reply. A frame with an id is a request somebody is waiting
+// on, so not knowing it is worth a warning.
+func isNotification(msg map[string]interface{}) bool {
 	id, hasID := msg["id"]
 	return !hasID || id == nil
+}
+
+// firstUnknownRequest reports true the first time a method is seen as an
+// unknown request, so a chatty agent warns once per method, not per frame.
+func (a *ACPAdapter) firstUnknownRequest(method string) bool {
+	a.unknownMu.Lock()
+	defer a.unknownMu.Unlock()
+	if a.unknownSeen == nil {
+		a.unknownSeen = make(map[string]struct{})
+	}
+	if _, ok := a.unknownSeen[method]; ok {
+		return false
+	}
+	a.unknownSeen[method] = struct{}{}
+	return true
 }
 
 // handleSessionUpdate processes session/update notifications
