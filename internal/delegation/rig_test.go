@@ -350,6 +350,9 @@ func wellFormed(req Request) string {
 // asked is what a role's round sends for a bare test message, after the
 // rig wrapped it.
 func asked(role, message string) string {
+	if role == RoleImplementer {
+		return ImplementerNote + wellFormed(Request{Role: role, Message: message})
+	}
 	return wellFormed(Request{Role: role, Message: message})
 }
 

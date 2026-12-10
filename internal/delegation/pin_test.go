@@ -37,7 +37,7 @@ func TestRoundFollowsTheLiveCard(t *testing.T) {
 	res := r.wait(r.submit(RoleImplementer, "做事"))
 	assertStatus(t, res, StatusCompleted)
 	prompts := r.prompts(RoleImplementer)
-	if len(prompts) == 0 || !strings.Contains(prompts[0], "页面上新改的模板：做事") {
+	if len(prompts) == 0 || !strings.Contains(prompts[0], "页面上新改的模板："+ImplementerNote) {
 		t.Fatalf("prompts = %q; want the live template", prompts)
 	}
 	if !slices.Contains(res.CardChanged, "任务模板改了") {
@@ -69,7 +69,7 @@ func TestRoundWithoutAPinUsesTheLiveCard(t *testing.T) {
 
 	res := r.wait(r.submit(RoleImplementer, "做事"))
 	assertStatus(t, res, StatusCompleted)
-	if prompts := r.prompts(RoleImplementer); len(prompts) == 0 || !strings.Contains(prompts[0], "现在的模板：做事") {
+	if prompts := r.prompts(RoleImplementer); len(prompts) == 0 || !strings.Contains(prompts[0], "现在的模板："+ImplementerNote) {
 		t.Fatalf("prompts = %q; want the live template", prompts)
 	}
 	if len(res.CardChanged) != 0 {

@@ -178,3 +178,23 @@ func TestTimedOutRoundReportsTheProblem(t *testing.T) {
 		t.Errorf("problems = %s, reason %q", toJSON(t, res.Problems), res.Reason)
 	}
 }
+
+func TestContextHighIsReportedFromSeventyPercent(t *testing.T) {
+	has := func(used, size int) bool {
+		for _, p := range problemsOf(roundFacts{status: StatusCompleted, contextUsed: used, contextSize: size}) {
+			if p.Kind == ProblemContextHigh {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(180000, 256000) || !has(179200, 256000) {
+		t.Error("70% or more of a known window must be reported")
+	}
+	if has(100000, 256000) {
+		t.Error("under 70% must not be reported")
+	}
+	if has(900000, 0) {
+		t.Error("an unknown window must not be reported")
+	}
+}

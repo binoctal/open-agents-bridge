@@ -425,6 +425,8 @@ func (r *runner) prepare() {
 		message = ExploreNote + message
 	case r.req.Readback:
 		message = ReadbackNote + message
+	case r.req.Role == RoleImplementer:
+		message = ImplementerNote + message
 	case r.req.Role == RoleAcceptor:
 		// The evidence of the verify command comes from the bridge, not from
 		// the commander's copy of it (ADR 0007).
@@ -1695,6 +1697,8 @@ func (r *runner) facts(status, reason string, res Result) roundFacts {
 		denied:        res.CommandsDenied,
 		deniedCount:   res.CommandsDeniedCount,
 		bridgeStopped: r.stopNoted,
+		contextUsed:   r.usage.ContextUsed,
+		contextSize:   r.usage.ContextSize,
 	}
 	if !r.started.IsZero() {
 		f.queueWaited = r.started.Sub(r.j.created)

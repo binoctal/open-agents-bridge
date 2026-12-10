@@ -26,6 +26,7 @@ const (
 	ProblemStalled        = "stalled"                // the model stopped answering
 	ProblemFailed         = "failed"                 // the round failed for another reason
 	ProblemBridgeStopped  = "bridge_stopped"         // the bridge stopped during the round
+	ProblemContextHigh    = "context_high"           // the round filled most of the context window
 )
 
 // Problem is one entry of a round's problems.
@@ -38,6 +39,10 @@ type Problem struct {
 	// WaitedMs is how long the round waited, for a wait.
 	WaitedMs int64 `json:"waitedMs,omitempty"`
 }
+
+// ContextHighPercent is the share of the window from which a round is
+// reported as having filled it (ADR 0017).
+const ContextHighPercent = 70
 
 // problemWaitFloor is the shortest wait worth a report.
 const problemWaitFloor = 2 * time.Second
@@ -62,6 +67,8 @@ type roundFacts struct {
 	failedTools    []string
 	failedCount    int
 	bridgeStopped  bool
+	contextUsed    int
+	contextSize    int
 }
 
 // problemsOf lists the problems of a round, in a fixed order: waits first,
@@ -131,6 +138,10 @@ func problemsOf(f roundFacts) []Problem {
 		if f.readError == "" {
 			out = append(out, Problem{Kind: ProblemFailed, Detail: orEmpty(oneLine(f.reason), "这一轮失败了")})
 		}
+	}
+	if f.contextSize > 0 && f.contextUsed*100 >= f.contextSize*ContextHighPercent {
+		out = append(out, Problem{Kind: ProblemContextHigh,
+			Detail: fmt.Sprintf("上下文已用 %d%%（%dK/%dK）：下一轮用 fresh 开新会话，或把任务拆小、点名文件和函数", f.contextUsed*100/f.contextSize, f.contextUsed/1000, f.contextSize/1000)})
 	}
 	if f.bridgeStopped {
 		out = append(out, Problem{Kind: ProblemBridgeStopped,
