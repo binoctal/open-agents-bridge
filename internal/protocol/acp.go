@@ -2737,7 +2737,8 @@ func (a *ACPAdapter) trackTool(id, status string) {
 		}
 		if _, ok := a.activeTools[id]; !ok {
 			a.activeTools[id] = time.Now()
-			logger.Info("[%s] tool_call %s started status=%s", logger.ModACP, id, status)
+			// Debug: the finish line carries the elapsed time, so one INFO line per call.
+			logger.Debug("[%s] tool_call %s started status=%s", logger.ModACP, id, status)
 		}
 	}
 }
