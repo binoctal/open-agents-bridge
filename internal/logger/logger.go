@@ -15,8 +15,12 @@ import (
 
 const (
 	MaxSize    = 10 * 1024 * 1024 // 10MB
-	MaxBackups = 7
-	MaxPayload = 200 // Max characters for payload truncation
+	MaxPayload = 200              // Max characters for payload truncation
+)
+
+const (
+	retentionMaxAge        = 30 * 24 * time.Hour
+	retentionMaxTotalBytes = 200 * 1024 * 1024
 )
 
 // Log levels
@@ -73,6 +77,13 @@ type Logger struct {
 	mu           sync.Mutex
 }
 
+type logFile struct {
+	name    string
+	size    int64
+	modTime time.Time
+	current bool
+}
+
 // New creates a new rotating logger
 func New() (*Logger, error) {
 	dir := getLogDir()
@@ -88,6 +99,8 @@ func New() (*Logger, error) {
 	// Detect if stderr points to the same file as the log file
 	// (common when bridge is started with stderr redirected to the log)
 	l.skipConsole = sameFile(os.Stderr, l.file)
+
+	l.warnRetention()
 
 	globalLogger = l
 	return l, nil
@@ -232,28 +245,107 @@ func (l *Logger) rotate() {
 	l.openFile()
 }
 
-func (l *Logger) cleanup() {
-	entries, _ := os.ReadDir(l.dir)
-	var logs []string
+func (l *Logger) cleanup() []string {
+	return overLimit(l.logFiles(), time.Now(), retentionMaxAge, retentionMaxTotalBytes)
+}
+
+func (l *Logger) logFiles() []logFile {
+	entries, err := os.ReadDir(l.dir)
+	if err != nil {
+		return nil
+	}
+
+	var logs []logFile
 	for _, e := range entries {
-		if filepath.Ext(e.Name()) == ".log" {
-			logs = append(logs, filepath.Join(l.dir, e.Name()))
+		name := e.Name()
+		if e.IsDir() || !strings.HasPrefix(name, "bridge-") || filepath.Ext(name) != ".log" {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		logs = append(logs, logFile{
+			name:    name,
+			size:    info.Size(),
+			modTime: info.ModTime(),
+			current: filepath.Join(l.dir, name) == l.path,
+		})
+	}
+	return logs
+}
+
+func overLimit(files []logFile, now time.Time, maxAge time.Duration, maxTotal int64) []string {
+	over := make(map[string]bool)
+	cutoff := now.Add(-maxAge)
+	for _, f := range files {
+		if !f.current && f.modTime.Before(cutoff) {
+			over[f.name] = true
 		}
 	}
 
-	if len(logs) <= MaxBackups {
+	sorted := append([]logFile(nil), files...)
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].modTime.Equal(sorted[j].modTime) {
+			return sorted[i].name < sorted[j].name
+		}
+		return sorted[i].modTime.After(sorted[j].modTime)
+	})
+
+	var total int64
+	exceeded := false
+	for _, f := range sorted {
+		if exceeded {
+			if !f.current {
+				over[f.name] = true
+			}
+			continue
+		}
+		total += f.size
+		if total > maxTotal {
+			exceeded = true
+			if !f.current {
+				over[f.name] = true
+			}
+		}
+	}
+
+	var result []string
+	for name := range over {
+		result = append(result, name)
+	}
+	sort.Strings(result)
+	return result
+}
+
+func (l *Logger) warnRetention() {
+	files := l.logFiles()
+	over := overLimit(files, time.Now(), retentionMaxAge, retentionMaxTotalBytes)
+	if len(over) == 0 {
 		return
 	}
 
-	sort.Slice(logs, func(i, j int) bool {
-		fi, _ := os.Stat(logs[i])
-		fj, _ := os.Stat(logs[j])
-		return fi.ModTime().Before(fj.ModTime())
-	})
-
-	for i := 0; i < len(logs)-MaxBackups; i++ {
-		os.Remove(logs[i])
+	overSet := make(map[string]bool, len(over))
+	for _, name := range over {
+		overSet[name] = true
 	}
+
+	var oldestName string
+	var oldestTime time.Time
+	var total int64
+	for _, f := range files {
+		if !overSet[f.name] {
+			continue
+		}
+		total += f.size
+		if oldestName == "" || f.modTime.Before(oldestTime) {
+			oldestName = f.name
+			oldestTime = f.modTime
+		}
+	}
+
+	totalMB := float64(total) / (1024 * 1024)
+	l.log(LevelWarn, "[bridge] log retention: %d files over limit (oldest %s, total %.1fMB); nothing deleted, remove manually or raise the limit", len(over), oldestName, totalMB)
 }
 
 // Writer returns an io.Writer for use with log.SetOutput.
