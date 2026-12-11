@@ -214,6 +214,20 @@ func TestStartAndSendHandTheRoundOver(t *testing.T) {
 	}
 }
 
+// delegate_init passes the group to the command line call.
+func TestInitToolCarriesTheGroup(t *testing.T) {
+	s := newSession(t, ok)
+	tr := s.tool(1, "delegate_init", map[string]any{"group": "日志改进"})
+	if tr.IsError {
+		t.Fatalf("init = %+v", tr)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.calls) != 1 || s.calls[0].Command != delegation.CmdInit || s.calls[0].Group != "日志改进" {
+		t.Fatalf("calls = %+v", s.calls)
+	}
+}
+
 // Each tool takes its own arguments only, and its required ones.
 func TestToolsRefuseArgumentsTheyDoNotTake(t *testing.T) {
 	s := newSession(t, ok)

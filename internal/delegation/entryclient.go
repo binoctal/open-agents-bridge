@@ -123,6 +123,7 @@ type Call struct {
 	Repo    string
 	Name    string
 	Title   string
+	Group   string
 	// Machine is what -d named, "" when nothing did.
 	Machine string
 	// ReasonKind and Reason are decide's --reason-kind and --reason (ADR
@@ -193,6 +194,7 @@ func (c *Client) Run(call Call) error {
 		Repo:          call.Repo,
 		Name:          call.Name,
 		Title:         call.Title,
+		Group:         call.Group,
 		Cwd:           dir,
 		VerifyCommand: call.VerifyCommand,
 		NoVerify:      call.NoVerify,

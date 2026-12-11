@@ -152,6 +152,30 @@ func TestServeRemoteRefusesWhatTheLocalEntryRefuses(t *testing.T) {
 	}
 }
 
+// A remote init carries the group into the same entry request the local
+// command makes: the record and the answer have it normalized.
+func TestServeRemoteInitCarriesTheGroup(t *testing.T) {
+	er := newEntryRig(t)
+	er.installCommand("true")
+	cmd := remoteCommand(CmdInit, "req-init", "")
+	cmd.Args.Repo = er.repo
+	cmd.Args.Name = "web"
+	cmd.Args.Group = "  日志\n改进  "
+	cmd.Args.NoVerify = true
+	reply := remoteCall(t, er.entry, cmd)
+	if !reply.OK {
+		t.Fatalf("remote init was refused: %s", reply.Refusal)
+	}
+	var res InitResult
+	decode(t, reply.Data, &res)
+	if res.Status != "ok" || res.Group != "日志 改进" {
+		t.Fatalf("remote init = %+v; want the group on one line", res)
+	}
+	if d, err := er.store.Load(res.DelegationID); err != nil || d.Group != res.Group {
+		t.Fatalf("record = %+v, %v; want the group saved", d, err)
+	}
+}
+
 // A round commanded online is taken at once — the answer says where it
 // sits, never how it ended — and carries its source, the cloud session and
 // the grant, in its acceptance, its record, its snapshot row and its

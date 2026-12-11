@@ -229,7 +229,7 @@ func TestDelegateCommandsTakeOnlyTheirOwnFlags(t *testing.T) {
 		"archive":    {"force", "help", "id", "machine"},
 		"cancel":     {"help", "id", "machine"},
 		"decide":     {"help", "machine", "reason", "reason-kind", "repo", "self"},
-		"init":       {"help", "id", "machine", "name", "no-verify-cmd", "only", "readback", "refresh", "repo", "title", "verify-cmd"},
+		"init":       {"group", "help", "id", "machine", "name", "no-verify-cmd", "only", "readback", "refresh", "repo", "title", "verify-cmd"},
 		"criteria":   {"help", "id", "json", "machine"},
 		"list":       {"all", "help", "json", "line", "machine"},
 		"log":        {"follow", "help", "id", "machine", "run"},
@@ -601,11 +601,11 @@ func TestDelegateTalksToTheBridgeOfTheMachine(t *testing.T) {
 		t.Fatalf("status: exit code %d, output:\n%s%s", code, c.out.String(), c.errs.String())
 	}
 	// `init` hears the id of the delegation before its result.
-	if code := c.run(t, "delegate", "init", "-d", testMachineName, "--verify-cmd", "go test ./..."); code != delegation.ExitOK {
+	if code := c.run(t, "delegate", "init", "-d", testMachineName, "--verify-cmd", "go test ./...", "--group", "日志改进"); code != delegation.ExitOK {
 		t.Fatalf("init: exit code %d, output:\n%s%s", code, c.out.String(), c.errs.String())
 	}
-	if asked = b.asked(t); asked[len(asked)-1].VerifyCommand != "go test ./..." {
-		t.Errorf("init asked %+v, want the verify command passed on", asked[len(asked)-1])
+	if asked = b.asked(t); asked[len(asked)-1].VerifyCommand != "go test ./..." || asked[len(asked)-1].Group != "日志改进" {
+		t.Errorf("init asked %+v, want the verify command and group passed on", asked[len(asked)-1])
 	}
 	if lines = c.lines(t); len(lines) != 2 || lines[0] != "delegation_id="+testDelegation || !strings.Contains(lines[1], `"command":"init"`) {
 		t.Errorf("init printed %q", lines)

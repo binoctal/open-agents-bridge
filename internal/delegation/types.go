@@ -288,6 +288,15 @@ func NormalizeTitle(title string) string {
 	return cutRunes(strings.Join(strings.Fields(title), " "), TitleMaxRunes)
 }
 
+// GroupMaxRunes is the longest group a delegation keeps; a longer one is cut.
+const GroupMaxRunes = 20
+
+// NormalizeGroup is a group as a delegation keeps it: one line, trimmed, at
+// most GroupMaxRunes.
+func NormalizeGroup(group string) string {
+	return cutRunes(strings.Join(strings.Fields(group), " "), GroupMaxRunes)
+}
+
 // Schema is the layout version of the records on disk.
 const Schema = 1
 
@@ -299,7 +308,10 @@ type Delegation struct {
 	// Title is what people read the delegation by (12-04): one line the
 	// commander takes from its proposal, at most TitleMaxRunes; empty on
 	// records made without one, which are read by Name.
-	Title      string `json:"title,omitempty"`
+	Title string `json:"title,omitempty"`
+	// Group is the thing the delegation belongs to (12-11): one line of at
+	// most GroupMaxRunes; empty on records made without one.
+	Group      string `json:"group,omitempty"`
 	RepoKey    string `json:"repoKey"`
 	SourceRepo string `json:"sourceRepo"`
 	// Project names the source repository on the stats channel

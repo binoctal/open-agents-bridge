@@ -356,6 +356,26 @@ func TestClientEndsWithOneWhenTheRoundIsRefused(t *testing.T) {
 	}
 }
 
+// init carries the group the command line parsed into the entry request.
+func TestClientInitCarriesTheGroup(t *testing.T) {
+	er := newEntryRig(t)
+	cc := newClient(t, er)
+	var sent EntryRequest
+	cc.pipeTo(t, func(request string) string {
+		if err := json.Unmarshal([]byte(request), &sent); err != nil {
+			t.Errorf("the request is not JSON: %v", err)
+		}
+		return `{"type":"delegation","delegationId":"dl-a1b2c3"}` + "\n" +
+			`{"type":"result","result":{"command":"init","status":"ok"}}` + "\n"
+	})
+	if err := cc.Run(Call{Command: CmdInit, Group: "日志改进"}); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	if sent.Command != CmdInit || sent.Group != "日志改进" {
+		t.Fatalf("the request was %+v, want the group passed on", sent)
+	}
+}
+
 // How a command ends follows its result: showing what was recorded is a
 // success whatever the round came to, following one to its end is not.
 func TestClientEndsByTheResult(t *testing.T) {

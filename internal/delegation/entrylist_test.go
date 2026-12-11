@@ -138,6 +138,103 @@ func TestListShowsTheProjectsDelegations(t *testing.T) {
 	}
 }
 
+// list groups the delegations by what they belong to: the JSON carries the
+// totals of every group, and the text has one section a group with a state
+// word on every delegation.
+func TestListGroupsDelegationsByTheirGroup(t *testing.T) {
+	er := newEntryRig(t)
+	now := time.Now()
+	setRecord := func(id, title, group string, merged bool) {
+		t.Helper()
+		d, err := er.store.Load(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.Title, d.Group = title, group
+		if merged {
+			d.MergedAt = &now
+		}
+		if err := er.store.Save(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mergedOne := er.id
+	mergedTwo := er.delegation("merged-two")
+	cancelledID := er.delegation("cancelled-one")
+	runningID := er.delegation("running-one")
+	setRecord(mergedOne, "合并一", "日志改进", true)
+	setRecord(mergedTwo, "合并二", "日志改进", true)
+	setRecord(cancelledID, "取消的", "修复登录", false)
+	setRecord(runningID, "在跑的", "", false)
+	if err := er.store.SaveRun(testRun(cancelledID, 1, RoleImplementer, StatusCancelled)); err != nil {
+		t.Fatal(err)
+	}
+
+	er.plan(RoleImplementer, script("慢", "sleep 60000"))
+	tk := er.submit(RoleImplementer, "慢 干活", func(req *Request) { req.DelegationID = runningID })
+	er.waitFor("the round runs", func() bool { return er.m.Running(runningID) != 0 })
+	defer func() {
+		er.m.Cancel(runningID)
+		er.wait(tk)
+	}()
+
+	res := askList(t, er, er.repo, false)
+	if len(res.Delegations) != 4 {
+		t.Fatalf("delegations = %+v, want 4", res.Delegations)
+	}
+	groups := map[string]ListGroup{}
+	for _, group := range res.Groups {
+		groups[group.Name] = group
+	}
+	for name, want := range map[string]ListGroup{
+		"日志改进": {Name: "日志改进", Total: 2, Merged: 2},
+		"修复登录": {Name: "修复登录", Total: 1, Cancelled: 1},
+		"未分组":  {Name: "未分组", Total: 1, Running: 1},
+	} {
+		if got := groups[name]; got != want {
+			t.Errorf("group %s = %+v, want %+v", name, got, want)
+		}
+	}
+	byID := map[string]ListedProject{}
+	for _, lp := range res.Delegations {
+		byID[lp.DelegationID] = lp
+	}
+	for id, want := range map[string]string{mergedOne: "日志改进", mergedTwo: "日志改进", cancelledID: "修复登录", runningID: ""} {
+		if got := byID[id].Group; got != want {
+			t.Errorf("%s group = %q, want %q", id, got, want)
+		}
+	}
+	for _, want := range []string{
+		"归属：日志改进（2 个，已合并 2，在跑 0）",
+		"归属：修复登录（1 个，已合并 0，在跑 0）",
+		"归属：未分组（1 个，已合并 0，在跑 1）",
+		mergedOne + "  合并一  状态：已合并（待归档）",
+		mergedTwo + "  合并二  状态：已合并（待归档）",
+		cancelledID + "  取消的  状态：已取消",
+		runningID + "  在跑的  状态：在跑",
+	} {
+		if !strings.Contains(res.Text, want) {
+			t.Errorf("the text lacks %q:\n%s", want, res.Text)
+		}
+	}
+}
+
+func TestListStatusWords(t *testing.T) {
+	now := time.Now()
+	merged := ListedProject{MergedAt: &now}
+	if got := listStatus(merged); got != "已合并（待归档）" {
+		t.Errorf("merged unarchived = %q", got)
+	}
+	merged.ArchivedAt = &now
+	if got := listStatus(merged); got != "已合并" {
+		t.Errorf("merged archived = %q", got)
+	}
+	waiting := ListedProject{State: ListStateIdle, Stages: []ListStage{{Run: 1, Status: StatusCompleted}}}
+	if got := listStatus(waiting); got != "等指挥者" {
+		t.Errorf("waiting = %q", got)
+	}
+}
+
 // The round under way is the live stage, with its time, and makes the
 // delegation active in the line.
 func TestListShowsTheRoundUnderWay(t *testing.T) {

@@ -416,7 +416,7 @@ func TestEntryInitRefusesWhatItCannotServe(t *testing.T) {
 		if err != nil {
 			t.Fatalf("no reply: %v", err)
 		}
-		if reply.Type != ReplyError || reply.Error != ErrCodeBadRequest || !strings.Contains(reply.Message, "带 --id 重跑时不接 --repo、--name、--title 和 --readback") {
+		if reply.Type != ReplyError || reply.Error != ErrCodeBadRequest || !strings.Contains(reply.Message, "带 --id 重跑时不接 --repo、--name、--title、--group 和 --readback") {
 			t.Fatalf("reply = %+v; want a bad request", reply)
 		}
 		if got := workspaces(t, er); got != made {
@@ -516,6 +516,36 @@ func TestEntryInitSavesTheTitle(t *testing.T) {
 	_, res, _ = readInit(t, dialEntry(t, er.entry), untitled)
 	if res.Status != "ok" || res.Title != "" {
 		t.Fatalf("init without a title = %+v; want none", res)
+	}
+}
+
+// A delegation carries the thing it belongs to: init saves it on one line of
+// at most 20 characters, answers with it, and init --id answers with the one
+// it has.
+func TestEntryInitSavesTheGroup(t *testing.T) {
+	er := newEntryRig(t)
+	er.installCommand("mkdir -p node_modules")
+	req := initRequest("req-1", er.repo, "web", "")
+	req.Group = "  日志\n改进  第一期  "
+	_, res, raw := readInit(t, dialEntry(t, er.entry), req)
+	if res.Status != "ok" || res.Group != "日志 改进 第一期" {
+		t.Fatalf("init = %+v; want the group on one line", res)
+	}
+	if !strings.Contains(raw, `"group":"日志 改进 第一期"`) {
+		t.Fatalf("the result JSON does not carry the group: %s", raw)
+	}
+	if d, err := er.store.Load(res.DelegationID); err != nil || d.Group != res.Group {
+		t.Fatalf("record = %+v, %v; want the group saved", d, err)
+	}
+	_, again, _ := readInit(t, dialEntry(t, er.entry), request(CmdInit, "req-2", res.DelegationID))
+	if again.Status != "ok" || again.Group != res.Group {
+		t.Fatalf("init --id = %+v; want the saved group", again)
+	}
+
+	ungrouped := initRequest("req-3", er.repo, "api", "")
+	_, res, _ = readInit(t, dialEntry(t, er.entry), ungrouped)
+	if res.Status != "ok" || res.Group != "" {
+		t.Fatalf("init without a group = %+v; want none", res)
 	}
 }
 
