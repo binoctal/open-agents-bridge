@@ -300,6 +300,15 @@ func NormalizeGroup(group string) string {
 // Schema is the layout version of the records on disk.
 const Schema = 1
 
+// LockRelease is one locked decision released for this delegation alone
+// (ADR 0018): UserSaid is the person's words as the commander wrote them
+// down, At when the release was recorded.
+type LockRelease struct {
+	ID       string    `json:"id"`
+	UserSaid string    `json:"userSaid"`
+	At       time.Time `json:"at"`
+}
+
 // Delegation is the record of one delegation: delegations/<id>/delegation.json.
 type Delegation struct {
 	Schema int    `json:"schema"`
@@ -343,6 +352,10 @@ type Delegation struct {
 	// Unlocks are the releases of the rework gate, oldest first; only a
 	// person on the web makes one (gate.go).
 	Unlocks []Unlock `json:"unlocks,omitempty"`
+	// LockReleases are the locked decisions released for this delegation
+	// alone (ADR 0018), newest entries appended; releasing the same id again
+	// replaces its earlier entry.
+	LockReleases []LockRelease `json:"lockReleases,omitempty"`
 	// ArchivedAt is when the delegation was archived (ADR 0006): its
 	// worktrees are gone, its branches and records stay, and it takes no
 	// more rounds.
@@ -501,9 +514,9 @@ type TestTouch = workspace.TestChange
 
 // LockedTouch is the evidence that one active locked decision was touched in
 // an implementer round (ADR 0018). Files are relative to the delegation's
-// main worktree. Unlocked is false until lock-release exists; Indirect marks
-// evidence that came through a guard's snapshot, package manifest or test
-// configuration rather than the guard file itself.
+// main worktree. Unlocked marks a decision released for this delegation;
+// Indirect marks evidence that came through a guard's snapshot, package
+// manifest or test configuration rather than the guard file itself.
 type LockedTouch struct {
 	ID       string   `json:"id"`
 	Decision string   `json:"decision"`

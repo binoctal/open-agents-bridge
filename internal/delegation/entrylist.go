@@ -59,6 +59,9 @@ type ListedProject struct {
 	Stages []ListStage `json:"stages"`
 	// Problems are those of the round under way, or else of the latest one.
 	Problems []Problem `json:"problems"`
+	// LockReleases are the locked decisions released for this delegation
+	// (ADR 0018).
+	LockReleases []LockRelease `json:"lockReleases,omitempty"`
 	// Note says what the round under way waits for, when it waits.
 	Note string `json:"note,omitempty"`
 }
@@ -168,7 +171,7 @@ func within(dir, root string) bool {
 func (e *Entry) listed(d Delegation) ListedProject {
 	lp := ListedProject{
 		DelegationID: d.ID, Title: d.Title, Group: d.Group, Name: d.Name, CreatedAt: d.CreatedAt,
-		ArchivedAt: d.ArchivedAt, MergedAt: d.MergedAt,
+		ArchivedAt: d.ArchivedAt, MergedAt: d.MergedAt, LockReleases: d.LockReleases,
 		Stages: []ListStage{}, Problems: []Problem{},
 	}
 	runs, _ := e.opt.Records.Runs(d.ID)
@@ -406,6 +409,16 @@ func summarizeGroups(delegations []ListedProject) []ListGroup {
 	return groups
 }
 
+// lockReleasesText is the one visible line of a delegation's releases. The
+// user's words are shortened for the list; the record keeps them whole.
+func lockReleasesText(releases []LockRelease) string {
+	parts := make([]string, 0, len(releases))
+	for _, release := range releases {
+		parts = append(parts, release.ID+"「"+truncateRunes(release.UserSaid, 30)+"」")
+	}
+	return strings.Join(parts, "、")
+}
+
 // listText is the stage view of a project, for a person.
 func listText(res ListResult) string {
 	var b strings.Builder
@@ -435,6 +448,9 @@ func listText(res ListResult) string {
 				continue
 			}
 			fmt.Fprintf(&b, "%s  %s  状态：%s\n  %s\n", lp.DelegationID, listTitle(lp), listStatus(lp), stagesText(lp))
+			if len(lp.LockReleases) > 0 {
+				fmt.Fprintf(&b, "  已解除定案：%s\n", lockReleasesText(lp.LockReleases))
+			}
 			if lp.Note != "" {
 				fmt.Fprintf(&b, "  等待：%s\n", lp.Note)
 			}

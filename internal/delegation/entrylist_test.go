@@ -219,6 +219,35 @@ func TestListGroupsDelegationsByTheirGroup(t *testing.T) {
 	}
 }
 
+// A delegation with released decisions shows them in the list, in the JSON
+// whole and in the text shortened to one visible line.
+func TestListShowsLockReleases(t *testing.T) {
+	er := newEntryRig(t)
+	d, err := er.store.Load(er.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	words := strings.Repeat("原", 31) + "话"
+	at := time.Now()
+	d.LockReleases = []LockRelease{{ID: "D1", UserSaid: words, At: at}}
+	if err := er.store.Save(d); err != nil {
+		t.Fatal(err)
+	}
+
+	res := askList(t, er, er.repo, false)
+	if len(res.Delegations) != 1 {
+		t.Fatalf("delegations = %+v", res.Delegations)
+	}
+	lp := res.Delegations[0]
+	if len(lp.LockReleases) != 1 || lp.LockReleases[0].ID != "D1" || lp.LockReleases[0].UserSaid != words {
+		t.Fatalf("json lockReleases = %+v", lp.LockReleases)
+	}
+	short := strings.Repeat("原", 30) + "…"
+	if !strings.Contains(res.Text, "  已解除定案：D1「"+short+"」") || strings.Contains(res.Text, words) {
+		t.Fatalf("text does not show the shortened release:\n%s", res.Text)
+	}
+}
+
 func TestListStatusWords(t *testing.T) {
 	now := time.Now()
 	merged := ListedProject{MergedAt: &now}

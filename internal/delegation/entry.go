@@ -49,6 +49,10 @@ const (
 	// (remote.go), or locally once the person said in the conversation to go
 	// on, with their words (--user-said).
 	CmdUnlock = "unlock"
+	// CmdLockRelease releases entries of the locked-decisions registry for
+	// one delegation alone, after the person approved changing them
+	// (ADR 0018); it is not the rework gate's unlock.
+	CmdLockRelease = "lock-release"
 	// CmdArchive removes the worktrees of a delegation and keeps its
 	// branches and records; CmdPrune archives every delegation that can go
 	// without losing work (ADR 0006).
@@ -71,7 +75,7 @@ const (
 )
 
 // EntryCommands lists the commands in the order the help shows them.
-var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdWait, CmdStatus, CmdList, CmdCriteria, CmdLog, CmdCancel, CmdUnlock, CmdDecide, CmdOpen, CmdMerge, CmdArchive, CmdPrune, CmdRegroup}
+var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdWait, CmdStatus, CmdList, CmdCriteria, CmdLog, CmdCancel, CmdUnlock, CmdLockRelease, CmdDecide, CmdOpen, CmdMerge, CmdArchive, CmdPrune, CmdRegroup}
 
 // Codes of an error reply. UNSUPPORTED means the command and the bridge do
 // not speak the same protocol.
@@ -168,9 +172,11 @@ type EntryRequest struct {
 	// spans report speak of the commander session (ADR 0011).
 	SessionID string `json:"sessionId,omitempty"`
 	// ReasonKind and Reason are the --reason-kind and --reason of decide;
-	// Reason is also unlock's --user-said.
+	// Reason is also unlock's and lock-release's --user-said. Decision is
+	// lock-release's comma-separated --decision list.
 	ReasonKind string `json:"reasonKind,omitempty"`
 	Reason     string `json:"reason,omitempty"`
+	Decision   string `json:"decision,omitempty"`
 }
 
 // problem says why a request cannot be served, with the code of the error
@@ -224,6 +230,15 @@ func (r EntryRequest) problem() (code, message string) {
 			return badID()
 		case strings.TrimSpace(r.Reason) == "":
 			return ErrCodeBadRequest, ErrUnlockUserSaid.Error()
+		}
+	case CmdLockRelease:
+		switch {
+		case !ValidID(r.DelegationID):
+			return badID()
+		default:
+			if message := lockReleaseProblem(r.Decision, r.Reason); message != "" {
+				return ErrCodeBadRequest, message
+			}
 		}
 	case CmdLog:
 		switch {
@@ -747,6 +762,8 @@ func (e *Entry) dispatch(ctx context.Context, req EntryRequest, out replyWriter,
 		e.cancel(req, out)
 	case CmdUnlock:
 		e.unlock(req, out)
+	case CmdLockRelease:
+		e.lockRelease(req, out)
 	case CmdInit:
 		e.init(ctx, req, out)
 	case CmdOpen:

@@ -309,6 +309,13 @@ the user said, in the conversation, to go on: --user-said carries their
 words, kept with the unlock. The failures so far stop counting. The user can
 also unlock it on the web.`,
 			"machine", "id", "user-said"),
+		delegateCommand("lock-release --id <id> --decision <D1[,D2]> --user-said \"<text>\"",
+			"Release locked decisions for one delegation, as the user approved",
+			`Releases entries of the locked-decisions registry for one delegation
+alone (ADR 0018). Run it only after the user approved changing those
+decisions: --user-said carries their words, kept with the release and shown
+in delegate list. This is not the rework gate's unlock.`,
+			"machine", "id", "decision", "user-said"),
 		delegateCommand("open [--id <id>] [-- <argument>...]",
 			"Start a main session the way the commander's row says",
 			`Starts a Claude Code main session in this directory, with the
@@ -770,7 +777,7 @@ type delegateFlags struct {
 	force, yes, self                                     bool
 	all, asJSON, asLine                                  bool
 	only, commitMessage                                  string
-	reasonKind, reason, userSaid                         string
+	reasonKind, reason, userSaid, decision               string
 	run                                                  int
 }
 
@@ -831,7 +838,13 @@ func (f *delegateFlags) define(cmd *cobra.Command, name string) {
 	case "line":
 		flags.BoolVar(&f.asLine, "line", false, "Print one line for a status bar")
 	case "user-said":
-		flags.StringVar(&f.userSaid, "user-said", "", "The user's words saying to go on (kept with the unlock)")
+		description := "The user's words saying to go on (kept with the unlock)"
+		if strings.HasPrefix(cmd.Use, "lock-release ") {
+			description = "The user's words approving the locked-decision change (kept with the release)"
+		}
+		flags.StringVar(&f.userSaid, "user-said", "", description)
+	case "decision":
+		flags.StringVar(&f.decision, "decision", "", "Locked decision ids to release, separated by commas (e.g. D1,D2)")
 	case "reason":
 		flags.StringVar(&f.reason, "reason", "", "One line saying why this session does the work itself (kept on this machine)")
 	}
@@ -859,6 +872,7 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 	call.Only, call.CommitMessage = f.only, f.commitMessage
 	call.Force, call.Confirm = f.force, f.yes
 	call.ReasonKind, call.Reason = f.reasonKind, f.reason
+	call.Decision = f.decision
 	call.All = f.all
 	switch {
 	case f.asJSON:
@@ -909,6 +923,16 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 			return f.usage(cmd, "--id is required: the id printed by delegate init")
 		case strings.TrimSpace(f.userSaid) == "":
 			return f.usage(cmd, "--user-said is required: the user's words saying to go on")
+		}
+		call.Reason = f.userSaid
+	case delegation.CmdLockRelease:
+		switch {
+		case f.id == "":
+			return f.usage(cmd, "--id is required: the id printed by delegate init")
+		case strings.TrimSpace(f.decision) == "":
+			return f.usage(cmd, "--decision is required: locked decision ids, separated by commas")
+		case strings.TrimSpace(f.userSaid) == "":
+			return f.usage(cmd, "--user-said is required: the user's words approving the locked-decision change")
 		}
 		call.Reason = f.userSaid
 	case delegation.CmdDecide:

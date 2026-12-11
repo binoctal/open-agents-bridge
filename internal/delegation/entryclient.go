@@ -128,9 +128,11 @@ type Call struct {
 	Machine string
 	// ReasonKind and Reason are decide's --reason-kind and --reason (ADR
 	// 0011). The reason text stays on this machine; only the kind is ever
-	// reported.
+	// reported. Reason is also unlock's and lock-release's user-said text;
+	// Decision is lock-release's comma-separated decision list.
 	ReasonKind string
 	Reason     string
+	Decision   string
 	// Args are the words after -- of `delegate open`.
 	Args []string
 	// All is list's --all. View is how list prints: ViewText (the default),
@@ -206,6 +208,7 @@ func (c *Client) Run(call Call) error {
 		All:           call.All,
 		ReasonKind:    call.ReasonKind,
 		Reason:        call.Reason,
+		Decision:      call.Decision,
 	}
 	// The platform the command's environment points at is the one the main
 	// session inherited: the bridge cannot see it, the command tells it.

@@ -58,6 +58,7 @@ description: 和用户谈定了一项要改代码的需求、准备动手之前�
 - 需求有歧义，或执行者交回 `escalations`；
 - 返工到上限、或 bridge 报 `needs_human`；
 - 要加、改完成标准。第一轮实现之后标准就冻结了，之后写【完成标准】一律先跑 `open-agents-bridge delegate criteria --id <编号>`，整段原样贴进去再标作废或新增，不凭记忆重写。
+- 定案守门报 `guard_modified`：不要让委托悄悄推翻已定案。先问用户；用户明确批准变更后，用 `open-agents-bridge delegate lock-release --id <编号> --decision <D1[,D2]> --user-said "<用户原话>"` 解除这个委托对这些条目的锁定，原话照抄。它不是返工闸门 `unlock`。
 
 其余时候不用等用户：按节奏发下一轮，每轮结束照 `delegate-task` 的格式向用户汇报。
 

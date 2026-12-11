@@ -178,7 +178,7 @@ func TestInitializeAnswersTheClientsVersionAndTools(t *testing.T) {
 			}
 		}
 	}
-	want := "delegate_list delegate_status delegate_init delegate_regroup delegate_start delegate_send delegate_wait delegate_criteria delegate_cancel delegate_unlock delegate_merge delegate_archive delegate_decide"
+	want := "delegate_list delegate_status delegate_init delegate_regroup delegate_start delegate_send delegate_wait delegate_criteria delegate_cancel delegate_unlock delegate_lock_release delegate_merge delegate_archive delegate_decide"
 	if strings.Join(names, " ") != want {
 		t.Fatalf("tools = %v", names)
 	}
@@ -240,6 +240,7 @@ func TestToolsRefuseArgumentsTheyDoNotTake(t *testing.T) {
 		{"delegate_send", map[string]any{"id": "dl-a1b2c3", "message": "m"}, "缺少参数：role"},
 		{"delegate_merge", map[string]any{"id": "dl-a1b2c3"}, "缺少参数：commit_message"},
 		{"delegate_unlock", map[string]any{"id": "dl-a1b2c3"}, "缺少参数：user_said"},
+		{"delegate_lock_release", map[string]any{"id": "dl-a1b2c3", "user_said": "可以改"}, "缺少参数：decision"},
 		{"delegate_status", map[string]any{"bogus": 1}, "参数读不懂"},
 	} {
 		tr := s.tool(i+1, c.tool, c.args)
@@ -282,6 +283,25 @@ func TestRegroupTool(t *testing.T) {
 	}
 	if tr := s.tool(3, "delegate_regroup", map[string]any{"id": "dl-a1b2c3"}); !tr.IsError || !strings.Contains(tr.Content[0].Text, "缺少参数：group") {
 		t.Fatalf("regroup without a group = %+v", tr)
+	}
+}
+
+// delegate_lock_release turns into the lock-release command with the id, the
+// comma-separated decision list and the user's words as given.
+func TestLockReleaseTool(t *testing.T) {
+	s := newSession(t, ok)
+	tr := s.tool(1, "delegate_lock_release", map[string]any{"id": "dl-a1b2c3", "decision": "D1,D2", "user_said": "用户说可以改"})
+	if tr.IsError {
+		t.Fatalf("lock-release = %+v", tr)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.calls) != 1 {
+		t.Fatalf("calls = %+v", s.calls)
+	}
+	call := s.calls[0]
+	if call.Command != delegation.CmdLockRelease || call.DelegationID != "dl-a1b2c3" || call.Decision != "D1,D2" || call.Reason != "用户说可以改" {
+		t.Fatalf("call = %+v", call)
 	}
 }
 

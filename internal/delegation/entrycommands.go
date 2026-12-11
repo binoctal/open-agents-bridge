@@ -3,7 +3,11 @@ package delegation
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sort"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // How long `delegate log --follow` waits for a round that has not begun, and
@@ -419,6 +423,178 @@ func (e *Entry) unlock(req EntryRequest, out replyWriter) {
 	}
 	_ = out.result(res)
 	e.opt.Logf("委托 %s 收到对话里的解锁（%s）", req.DelegationID, res.Status)
+}
+
+// maxLockReleaseUserSaidRunes bounds the user's words kept with a release.
+const maxLockReleaseUserSaidRunes = 500
+
+func validLockReleaseDecisionID(id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, c := range []byte(id) {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// parseLockReleaseDecisions reads --decision: comma-separated ids, trimmed
+// and deduplicated in the order they first appear.
+func parseLockReleaseDecisions(text string) ([]string, error) {
+	if strings.TrimSpace(text) == "" {
+		return nil, errors.New("lock-release 必须带定案编号：--decision D1[,D2]")
+	}
+	seen := map[string]bool{}
+	var ids []string
+	for _, piece := range strings.Split(text, ",") {
+		id := strings.TrimSpace(piece)
+		if !validLockReleaseDecisionID(id) {
+			return nil, fmt.Errorf("定案编号「%s」只能含字母、数字、下划线和连字符", id)
+		}
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+func lockReleaseUserSaid(text string) (string, error) {
+	userSaid := strings.TrimSpace(text)
+	if userSaid == "" {
+		return "", errors.New("lock-release 必须带用户原话：--user-said \"<用户原话>\"")
+	}
+	if utf8.RuneCountInString(userSaid) > maxLockReleaseUserSaidRunes {
+		return "", fmt.Errorf("用户原话超过 %d 字", maxLockReleaseUserSaidRunes)
+	}
+	return userSaid, nil
+}
+
+// lockReleaseProblem is the command-line shape check of lock-release; empty
+// means well-formed.
+func lockReleaseProblem(decision, userSaid string) string {
+	if _, err := parseLockReleaseDecisions(decision); err != nil {
+		return err.Error()
+	}
+	if _, err := lockReleaseUserSaid(userSaid); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+// lockReleaseRegistry reads every source checkout's registry and collects the
+// ids a release may name: active entries only, across every repository of the
+// delegation. Any registry that cannot be read or parsed is a problem: without
+// it the command cannot prove what it is releasing.
+func lockReleaseRegistry(d Delegation) (available map[string]bool, problems []string) {
+	available = map[string]bool{}
+	for _, repo := range lockedReposOf(d) {
+		readLockedRepo(&repo)
+		if repo.readErr != nil {
+			problems = append(problems, repo.readErr.Error())
+			continue
+		}
+		if repo.loadErr != nil {
+			problems = append(problems, repo.loadErr.Error())
+			continue
+		}
+		if repo.reg == nil {
+			problems = append(problems, fmt.Sprintf("登记表读不到：%s", repo.registry))
+			continue
+		}
+		for _, decision := range repo.reg.Decisions {
+			if !decision.Retired && decision.ID != "" {
+				available[decision.ID] = true
+			}
+		}
+	}
+	return available, problems
+}
+
+func sortedLockReleaseIDs(ids map[string]bool) []string {
+	out := make([]string, 0, len(ids))
+	for id := range ids {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// LockReleaseResult is the answer of `delegate lock-release`: the decision ids
+// the delegation record now carries a release for.
+type LockReleaseResult struct {
+	Command      string   `json:"command"`
+	DelegationID string   `json:"delegationId"`
+	Status       string   `json:"status"`
+	Released     []string `json:"released"`
+	Reason       string   `json:"reason,omitempty"`
+}
+
+// lockRelease records the person's approval to change locked decisions for
+// this delegation alone. The registry entries themselves stay untouched.
+func (e *Entry) lockRelease(req EntryRequest, out replyWriter) {
+	res := LockReleaseResult{Command: CmdLockRelease, DelegationID: req.DelegationID, Status: "ok", Released: []string{}}
+	ids, err := parseLockReleaseDecisions(req.Decision)
+	if err == nil {
+		req.Reason, err = lockReleaseUserSaid(req.Reason)
+	}
+	if err != nil {
+		res.Status, res.Reason = StatusFailed, err.Error()
+		_ = out.result(res)
+		return
+	}
+	d, err := e.opt.Records.Load(req.DelegationID)
+	if err != nil {
+		res.Status, res.Reason = StatusFailed, err.Error()
+		_ = out.result(res)
+		return
+	}
+	available, problems := lockReleaseRegistry(d)
+	switch {
+	case len(problems) > 0:
+		res.Status, res.Reason = StatusFailed, strings.Join(problems, "；")
+	default:
+		var missing []string
+		for _, id := range ids {
+			if !available[id] {
+				missing = append(missing, id)
+			}
+		}
+		if len(missing) > 0 {
+			current := sortedLockReleaseIDs(available)
+			if len(current) == 0 {
+				current = []string{"（无）"}
+			}
+			res.Status, res.Reason = StatusFailed, fmt.Sprintf("定案编号不在有效登记表里：%s；当前可解除：%s", strings.Join(missing, "、"), strings.Join(current, "、"))
+		}
+	}
+	if res.Reason == "" {
+		now := time.Now()
+		for _, id := range ids {
+			release := LockRelease{ID: id, UserSaid: req.Reason, At: now}
+			replaced := false
+			for i := range d.LockReleases {
+				if d.LockReleases[i].ID == id {
+					d.LockReleases[i] = release
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				d.LockReleases = append(d.LockReleases, release)
+			}
+		}
+		if err := e.opt.Records.Save(d); err != nil {
+			res.Status, res.Reason = StatusFailed, "委托记录写不下来："+err.Error()
+		} else {
+			res.Released = ids
+		}
+	}
+	_ = out.result(res)
+	e.opt.Logf("委托 %s 解除定案（%s）", req.DelegationID, res.Status)
 }
 
 // RegroupResult is the answer of `delegate regroup`: the group the record

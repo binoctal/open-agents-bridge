@@ -62,10 +62,12 @@ func TestRemoteCommandProblem(t *testing.T) {
 			cmd.Args.Message = "做点事"
 		case CmdSend:
 			cmd.Args.Role, cmd.Args.Message = RoleImplementer, "做点事"
+		case CmdLockRelease:
+			cmd.Args.Decision, cmd.Args.UserSaid = "D1", "用户说可以改"
 		}
 		return cmd
 	}
-	for _, command := range []string{CmdInit, CmdStart, CmdSend, CmdStatus, CmdLog, CmdCancel, CmdRegroup} {
+	for _, command := range []string{CmdInit, CmdStart, CmdSend, CmdStatus, CmdLog, CmdCancel, CmdRegroup, CmdLockRelease} {
 		if code, message := wellFormed(command).problem(); code != "" {
 			t.Errorf("%s: a well-formed remote command was refused: %s %s", command, code, message)
 		}
@@ -130,6 +132,7 @@ func TestServeRemoteRefusesWhatTheLocalEntryRefuses(t *testing.T) {
 		{"an id that is not one", remoteCommand(CmdStart, "req-3", "nope"), "委托编号格式不对"},
 		{"start without a task", remoteCommand(CmdStart, "req-4", er.id), "任务内容是空的"},
 		{"send without a role", send(), "send 必须带角色"},
+		{"lock-release without a decision", remoteCommand(CmdLockRelease, "req-lock-release-missing", er.id), "--decision"},
 		{"no requestId", func() RemoteCommand {
 			c := remoteCommand(CmdStatus, "req-5", er.id)
 			c.RequestID = ""
@@ -193,6 +196,33 @@ func TestServeRemoteRegroup(t *testing.T) {
 	}
 	if d, err := er.store.Load(er.id); err != nil || d.Group != res.Group {
 		t.Fatalf("record = %+v, %v; want the group saved", d, err)
+	}
+}
+
+// A remote lock-release reaches the same handler the local entry serves: the
+// answer lists the released ids and the record carries the user's words.
+func TestServeRemoteLockRelease(t *testing.T) {
+	er := newEntryRig(t)
+	writeRegistryIn(t, er.repo, `decisions:
+  - id: D1
+    decision: 守门文件不许改
+    guards: ["guard.txt"]
+    mode: block
+`)
+	cmd := remoteCommand(CmdLockRelease, "req-lock-release", er.id)
+	cmd.Args.Decision = "D1"
+	cmd.Args.UserSaid = "用户说守门可以改"
+	reply := remoteCall(t, er.entry, cmd)
+	if !reply.OK {
+		t.Fatalf("remote lock-release was refused: %s", reply.Refusal)
+	}
+	var res LockReleaseResult
+	decode(t, reply.Data, &res)
+	if res.Status != "ok" || len(res.Released) != 1 || res.Released[0] != "D1" {
+		t.Fatalf("remote lock-release = %+v", res)
+	}
+	if d, err := er.store.Load(er.id); err != nil || len(d.LockReleases) != 1 || d.LockReleases[0].UserSaid != "用户说守门可以改" {
+		t.Fatalf("record = %+v, %v; want the release saved", d.LockReleases, err)
 	}
 }
 

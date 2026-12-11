@@ -757,3 +757,155 @@ func TestClientDetachedStartEndsOnTheAcceptance(t *testing.T) {
 		t.Fatalf("the request was detach=%v keepRunning=%v", sent.Detach, sent.KeepRunning)
 	}
 }
+
+// lock-release records each existing registry id once, with the user's words
+// and the time; releasing the same id again replaces the old entry instead of
+// adding another one.
+func TestClientLockReleaseRecordsAndReplaces(t *testing.T) {
+	er := newEntryRig(t)
+	writeRegistryIn(t, er.repo, `decisions:
+  - id: D1
+    decision: 宽度固定
+    guards: ["guard-one.test.ts"]
+    mode: block
+  - id: D2
+    decision: 颜色固定
+    guards: ["guard-two.test.ts"]
+    mode: block
+`)
+	cc := newClient(t, er)
+	call := Call{Command: CmdLockRelease, DelegationID: er.id, Decision: " D1, D2 ,D1 ", Reason: "  用户说宽度可以改成 64  "}
+	if err := cc.Run(call); err != nil {
+		t.Fatalf("lock-release: %v", err)
+	}
+	var res LockReleaseResult
+	decode(t, json.RawMessage(lastOf(t, cc.outLines())), &res)
+	if res.Status != "ok" || strings.Join(res.Released, ",") != "D1,D2" {
+		t.Fatalf("lock-release result = %+v", res)
+	}
+	d, err := er.store.Load(er.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.LockReleases) != 2 || d.LockReleases[0].ID != "D1" || d.LockReleases[1].ID != "D2" {
+		t.Fatalf("lockReleases = %+v", d.LockReleases)
+	}
+	if d.LockReleases[0].UserSaid != "用户说宽度可以改成 64" || d.LockReleases[0].At.IsZero() {
+		t.Fatalf("first release = %+v", d.LockReleases[0])
+	}
+
+	cc = newClient(t, er)
+	call.Decision, call.Reason = "D1", "用户改口说宽度用 80"
+	if err := cc.Run(call); err != nil {
+		t.Fatalf("lock-release again: %v", err)
+	}
+	d, err = er.store.Load(er.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.LockReleases) != 2 || d.LockReleases[0].ID != "D1" || d.LockReleases[0].UserSaid != "用户改口说宽度用 80" {
+		t.Fatalf("after replacement lockReleases = %+v", d.LockReleases)
+	}
+}
+
+// Missing decisions, empty user words, overlong words and malformed ids are
+// wrong command lines: exit 2 with the reason, before anything reaches the
+// bridge.
+func TestClientLockReleaseUsageErrors(t *testing.T) {
+	er := newEntryRig(t)
+	writeRegistryIn(t, er.repo, `decisions:
+  - id: D1
+    decision: 宽度固定
+    guards: ["guard-one.test.ts"]
+    mode: block
+`)
+	for _, c := range []struct {
+		name     string
+		decision string
+		userSaid string
+		want     string
+	}{
+		{"missing decision", "", "用户说可以改", "--decision"},
+		{"empty user words", "D1", "  \t ", "--user-said"},
+		{"user words too long", "D1", strings.Repeat("字", 501), "500"},
+		{"malformed decision", "D1,D/2", "用户说可以改", "字母、数字、下划线和连字符"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cc := newClient(t, er)
+			err := cc.Run(Call{Command: CmdLockRelease, DelegationID: er.id, Decision: c.decision, Reason: c.userSaid})
+			if exit := exitOf(t, err); exit.Code != ExitUsage {
+				t.Fatalf("exit = %d %q, want %d", exit.Code, exit.Message, ExitUsage)
+			}
+			var failure Failure
+			decode(t, json.RawMessage(lastOf(t, cc.outLines())), &failure)
+			if failure.Command != CmdLockRelease || failure.Status != StatusFailed || !strings.Contains(failure.Reason, c.want) {
+				t.Fatalf("failure = %+v, want reason saying %q", failure, c.want)
+			}
+		})
+	}
+}
+
+func TestClientLockReleaseMissingDelegation(t *testing.T) {
+	er := newEntryRig(t)
+	cc := newClient(t, er)
+	err := cc.Run(Call{Command: CmdLockRelease, DelegationID: "dl-zzzzzz", Decision: "D1", Reason: "用户说可以改"})
+	if exit := exitOf(t, err); exit.Code != ExitFailed {
+		t.Fatalf("exit = %d, want %d", exit.Code, ExitFailed)
+	}
+	var failure Failure
+	decode(t, json.RawMessage(lastOf(t, cc.outLines())), &failure)
+	if failure.Command != CmdLockRelease || failure.Status != StatusFailed || !strings.Contains(failure.Reason, "委托记录不存在") {
+		t.Fatalf("failure = %+v", failure)
+	}
+}
+
+// Only ids present in an active registry entry may be released. A retired
+// entry does not count, and the refusal says what can be released now.
+func TestClientLockReleaseUnknownDecisionAndRetired(t *testing.T) {
+	er := newEntryRig(t)
+	writeRegistryIn(t, er.repo, `decisions:
+  - id: D1
+    decision: 宽度固定
+    guards: ["guard-one.test.ts"]
+    mode: block
+  - id: D2
+    decision: 旧定案
+    guards: ["guard-two.test.ts"]
+    mode: block
+    retired: true
+`)
+	for _, id := range []string{"D9", "D2"} {
+		cc := newClient(t, er)
+		err := cc.Run(Call{Command: CmdLockRelease, DelegationID: er.id, Decision: id, Reason: "用户说可以改"})
+		if exit := exitOf(t, err); exit.Code != ExitFailed {
+			t.Fatalf("%s: exit = %d, want %d", id, exit.Code, ExitFailed)
+		}
+		var failure Failure
+		decode(t, json.RawMessage(lastOf(t, cc.outLines())), &failure)
+		if !strings.Contains(failure.Reason, "定案编号不在有效登记表里") || !strings.Contains(failure.Reason, "当前可解除：D1") {
+			t.Fatalf("%s: failure = %+v", id, failure)
+		}
+	}
+	if d, err := er.store.Load(er.id); err != nil || len(d.LockReleases) != 0 {
+		t.Fatalf("a refused release changed the record: %+v, %v", d.LockReleases, err)
+	}
+}
+
+// A registry that cannot be read proves nothing, so the release is refused
+// and the reason says where reading failed.
+func TestClientLockReleaseUnknownUnreadableRegistry(t *testing.T) {
+	er := newEntryRig(t)
+	if err := os.MkdirAll(filepath.Join(er.repo, "docs", "decisions", "LOCKED.yaml"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cc := newClient(t, er)
+	err := cc.Run(Call{Command: CmdLockRelease, DelegationID: er.id, Decision: "D1", Reason: "用户说可以改"})
+	if exit := exitOf(t, err); exit.Code != ExitFailed {
+		t.Fatalf("exit = %d, want %d", exit.Code, ExitFailed)
+	}
+	var failure Failure
+	decode(t, json.RawMessage(lastOf(t, cc.outLines())), &failure)
+	if !strings.Contains(failure.Reason, "登记表读不到") || !strings.Contains(failure.Reason, "LOCKED.yaml") {
+		t.Fatalf("failure = %+v", failure)
+	}
+}

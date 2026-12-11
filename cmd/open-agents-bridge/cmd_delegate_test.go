@@ -202,7 +202,7 @@ func TestDelegateHelpListsItsCommands(t *testing.T) {
 			listed = append(listed, fields[0])
 		}
 	}
-	want := []string{"archive", "cancel", "criteria", "decide", "init", "list", "log", "merge", "open", "prune", "regroup", "send", "setup", "start", "status", "statusline", "unlock", "wait"}
+	want := []string{"archive", "cancel", "criteria", "decide", "init", "list", "lock-release", "log", "merge", "open", "prune", "regroup", "send", "setup", "start", "status", "statusline", "unlock", "wait"}
 	if strings.Join(listed, " ") != strings.Join(want, " ") {
 		t.Fatalf("the help lists %q, not %q:\n%s", listed, want, c.out.String())
 	}
@@ -226,24 +226,25 @@ func TestDelegateHelpListsItsCommands(t *testing.T) {
 func TestDelegateCommandsTakeOnlyTheirOwnFlags(t *testing.T) {
 	c := newCLI(t)
 	want := map[string][]string{
-		"archive":    {"force", "help", "id", "machine"},
-		"cancel":     {"help", "id", "machine"},
-		"decide":     {"help", "machine", "reason", "reason-kind", "repo", "self"},
-		"init":       {"group", "help", "id", "machine", "name", "no-verify-cmd", "only", "readback", "refresh", "repo", "title", "verify-cmd"},
-		"criteria":   {"help", "id", "json", "machine"},
-		"list":       {"all", "help", "json", "line", "machine"},
-		"log":        {"follow", "help", "id", "machine", "run"},
-		"merge":      {"commit-message", "help", "id", "machine"},
-		"open":       {"help", "id", "machine"},
-		"prune":      {"help", "machine", "yes"},
-		"regroup":    {"group", "help", "id", "machine"},
-		"send":       {"explore", "fresh", "help", "id", "keep-running", "machine", "message", "readback", "role"},
-		"setup":      {"help", "off", "repo"},
-		"start":      {"explore", "help", "id", "keep-running", "machine", "message", "readback"},
-		"status":     {"help", "id", "machine"},
-		"statusline": {"help", "install", "machine"},
-		"unlock":     {"help", "id", "machine", "user-said"},
-		"wait":       {"help", "id", "machine"},
+		"archive":      {"force", "help", "id", "machine"},
+		"cancel":       {"help", "id", "machine"},
+		"decide":       {"help", "machine", "reason", "reason-kind", "repo", "self"},
+		"init":         {"group", "help", "id", "machine", "name", "no-verify-cmd", "only", "readback", "refresh", "repo", "title", "verify-cmd"},
+		"criteria":     {"help", "id", "json", "machine"},
+		"list":         {"all", "help", "json", "line", "machine"},
+		"lock-release": {"decision", "help", "id", "machine", "user-said"},
+		"log":          {"follow", "help", "id", "machine", "run"},
+		"merge":        {"commit-message", "help", "id", "machine"},
+		"open":         {"help", "id", "machine"},
+		"prune":        {"help", "machine", "yes"},
+		"regroup":      {"group", "help", "id", "machine"},
+		"send":         {"explore", "fresh", "help", "id", "keep-running", "machine", "message", "readback", "role"},
+		"setup":        {"help", "off", "repo"},
+		"start":        {"explore", "help", "id", "keep-running", "machine", "message", "readback"},
+		"status":       {"help", "id", "machine"},
+		"statusline":   {"help", "install", "machine"},
+		"unlock":       {"help", "id", "machine", "user-said"},
+		"wait":         {"help", "id", "machine"},
 	}
 	commands := delegateCommands(t)
 	if len(commands) != len(want) {
@@ -405,6 +406,8 @@ func TestDelegateSaysWhatIsWrongWithTheCommandLine(t *testing.T) {
 		{args: []string{"delegate", "send", "--id", testDelegation, "--message", "-"}, reason: "--role is required: implementer, reviewer or acceptor"},
 		{args: []string{"delegate", "log"}, reason: "--id is required: the id printed by delegate init"},
 		{args: []string{"delegate", "cancel"}, reason: "--id is required: the id printed by delegate init"},
+		{args: []string{"delegate", "lock-release", "--id", testDelegation, "--user-said", "可以改"}, reason: "--decision is required: locked decision ids, separated by commas"},
+		{args: []string{"delegate", "lock-release", "--id", testDelegation, "--decision", "D1"}, reason: "--user-said is required: the user's words approving the locked-decision change"},
 		{args: []string{"delegate", "send", "--id", testDelegation, "--role", "reviewer", "--model", "big", "--message", "-"}, reason: "unknown flag: --model"},
 		{args: []string{"delegate", "send", "--id", testDelegation, "--role", "reviewer", "--profile", "pc", "--message", "-"}, reason: "unknown flag: --profile"},
 		{args: []string{"delegate", "start", "--id", testDelegation, "--role", "implementer", "--message", "-"}, reason: "unknown flag: --role"},
@@ -659,6 +662,26 @@ func TestDelegateRegroupReachesTheBridge(t *testing.T) {
 	}
 	if got := len(b.asked(t)); got != 0 {
 		t.Fatalf("a wrong command line reached the bridge: %d requests", got)
+	}
+}
+
+// `delegate lock-release` passes the delegation, comma-separated decisions and
+// the user's words to the bridge, then prints the bridge's result unchanged.
+func TestDelegateLockReleaseReachesTheBridge(t *testing.T) {
+	c := newCLI(t)
+	b := listenFakeBridge(t, c, func(req delegation.EntryRequest) []string {
+		return []string{`{"type":"result","result":{"command":"lock-release","delegationId":"` + req.DelegationID + `","status":"ok","released":["` + req.Decision + `"],"userSaid":"` + req.Reason + `"}}`}
+	})
+	if code := c.run(t, "delegate", "lock-release", "-d", testMachineName, "--id", testDelegation, "--decision", "D1,D2", "--user-said", "用户说可以改"); code != delegation.ExitOK {
+		t.Fatalf("lock-release: exit code %d, output:\n%s%s", code, c.out.String(), c.errs.String())
+	}
+	asked := b.asked(t)
+	if len(asked) != 1 {
+		t.Fatalf("the bridge was asked %+v", asked)
+	}
+	got := asked[0]
+	if got.Command != delegation.CmdLockRelease || got.DelegationID != testDelegation || got.Decision != "D1,D2" || got.Reason != "用户说可以改" {
+		t.Fatalf("request = %+v", got)
 	}
 }
 

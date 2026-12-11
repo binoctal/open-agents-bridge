@@ -81,7 +81,7 @@ description: 把编码工作委托出去时使用（open-agents-bridge delegate 
 - 测试一项先写结果里 `verify` 的命令和退出码——那是 bridge 在这一轮之后自己跑的验证命令，比执行者的自述可信；再补执行者答复里报告的验证。两样都没有，就写“没有报告”。`verify` 失败时，下一步是带着它的输出尾部让执行者返工，不要进验收。`verify.outcome` 是 `refused` 时验证命令被命令规则拦下、根本没跑：不是测试失败，也不代表通过，不要让执行者返工，照 `problem` 的提示用 `init --id <编号> --verify-cmd` 改成相对工作区的命令，汇报里写“验证命令没有运行”。这一轮不是“完成”的，照实写状态和原因。
 - 执行者结果带 `escalations`（它没有自己猜、交给你定的问题）时，逐条转告用户（编号、问题、选项），等用户定了再发下一轮；这一轮不算返工失败。
 - 执行者结果带 `testsTouched`（委托改过的测试文件）时，把每个文件的 `change`、删掉的测试 `removed` 和新增的跳过数 `skips` 告诉用户；有 `removed` 或 `skips` 的，在验收说明里写上，请验收者核对是不是削弱了测试。
-- 结果的 `problems`（这一轮遇到的问题：额度暂停、排队、等验证锁、机器环境失败、引擎输出读不了或超长被丢、上下文用满、命令被拒、工具调用失败、定案登记表被改或读不了、定案守门文件被改、定案路径被触及、超时、卡死、bridge 停止）非空时，在报告里单列一行「遇到的问题」，逐条写 `detail`（有 `count` 写次数、有 `waitedMs` 写等了多久），不要省略。等待类（`machine_full`、`quota_wait`、`verify_lock_wait`）只是告知；`quota_paused` 告诉用户预计几点恢复；`env_failure` 是机器的问题、不算执行者的错，先请用户处理环境；`commands_denied` 在下一轮说明里改写成不会被拒的做法；`context_high` 照上面「窗口小」拆分或 `--fresh`，并告诉用户；`registry_tampered`、`guard_modified`、`locked_touched` 逐条照 `detail` 告诉用户，`guard_modified` 与 `registry_tampered` 未处理前不要进验收；`bridge_stopped` 等用户重启 bridge 后重发这一轮。
+- 结果的 `problems`（这一轮遇到的问题：额度暂停、排队、等验证锁、机器环境失败、引擎输出读不了或超长被丢、上下文用满、命令被拒、工具调用失败、定案登记表被改或读不了、定案守门文件被改、定案路径被触及、超时、卡死、bridge 停止）非空时，在报告里单列一行「遇到的问题」，逐条写 `detail`（有 `count` 写次数、有 `waitedMs` 写等了多久），不要省略。等待类（`machine_full`、`quota_wait`、`verify_lock_wait`）只是告知；`quota_paused` 告诉用户预计几点恢复；`env_failure` 是机器的问题、不算执行者的错，先请用户处理环境；`commands_denied` 在下一轮说明里改写成不会被拒的做法；`context_high` 照上面「窗口小」拆分或 `--fresh`，并告诉用户；`registry_tampered`、`guard_modified`、`locked_touched` 逐条照 `detail` 告诉用户，`guard_modified` 与 `registry_tampered` 未处理前不要进验收。`guard_modified` 的唯一正常出口是先问用户；用户明确批准变更定案后，用 `delegate lock-release --id <id> --decision <D1[,D2]> --user-said "<用户原话>"` 解除这个委托对这些条目的锁定（原话照抄，不是返工闸门 `unlock`）。解除后的触及仍记入 `lockedTouched` 并标 `unlocked: true`，不再算 `guard_modified`；`bridge_stopped` 等用户重启 bridge 后重发这一轮。
 - 结果带 `cardChanged`（用户在委托页改了成员配置，这一轮已经按新的跑）时，逐条原样告诉用户。
 - 结果带 `loopSignals`（疑似绕圈：同一文件改动以来反复读、同一命令反复跑、长时间没有改动）时，逐条告诉用户 `kind`、`target`、`count`；下一轮的消息里点明它在原地打转、换个方向，信号重复出现时改用 `--fresh` 开新会话重发。
 - 评审和验收的轮次以结论收尾：评审写必改几条、建议几条；验收写 MET、NOT_MET、UNVERIFIABLE 各几条和结论（结果里有 `criteria` 就按它数，没有再读答复正文）；结果带 `verdictNote` 时把它原样告诉用户。有 UNVERIFIABLE 的，逐条告诉用户为什么判断不了，由用户决定接不接受；NOT_MET 的编号带给执行者返工。
@@ -127,6 +127,7 @@ v1 写 Claude Code 的做法，以及被用户授权线上指挥时云端会话�
 | `init … --only <名字,…>` | 项目有子模块或兄弟仓库时默认每个仓库各开一个工作树（结果里的 `repos`，路径相对主工作区，如 `../shared`）；只要其中几个时用 `--only` |
 | `init --id <编号> [--refresh]` | 对已有的工作区重跑装依赖（主仓库和每个兄弟仓库）和装 skill：装依赖失败之后，或用户改了装依赖的命令之后（兄弟仓库的命令在委托页逐个填，没填按锁文件识别）；带 `--verify-cmd` 或 `--no-verify-cmd` 时同时改掉验证命令。结果的 `card`/`cardNote` 说明用的是哪一套成员配置，`cardNote` 原样转告用户；成员配置不用 `--refresh` 换：每一轮都按委托页现在的配置跑。`--refresh` 只是重新复制源仓库的 `settings.local.json` |
 | `regroup --id <编号> --group "<归属>"` | 改已有委托的归属（20 字以内，一行）；`--group ""` 清空。只改归属，不动标题、轮次、合并或归档状态 |
+| `lock-release --id <编号> --decision <D1[,D2]> --user-said "<用户原话>"` | 用户明确批准变更已定案后，解除这个委托对这些定案条目的锁定；原话照抄并落盘，只对这个委托生效，不是返工闸门 `unlock` |
 | `start --id <编号> --message - [--explore \| --readback]` | 第一轮：把任务书发给执行者；带 `--explore` 是调研轮，带 `--readback` 是复述轮 |
 | `send --id <编号> --role <角色> --message -` | 之后的每一轮；角色是 `implementer`、`reviewer`、`acceptor` 之一 |
 | `status --id <编号>` | 随时查这个委托：在跑的轮次、最近的事件、改动的文件、被拒的命令。不影响在跑的那一轮 |
@@ -193,6 +194,7 @@ curl -sS -X POST "$API_BASE_URL/api/delegations/command" \
 | `log` | `{delegationId, run?}` | 那一轮的状态、答复、改动文件、被拒命令、验收判定，外加最后几十行事件 |
 | `cancel` | `{delegationId}` | 取消在跑或排队的那一轮 |
 | `regroup` | `{delegationId, group}` | 改这个委托的归属；`group` 为空字符串时清空 |
+| `lock-release` | `{delegationId, decision, userSaid}` | 用户明确批准变更定案后解除这个委托对这些条目的锁定；`decision` 逗号分隔，`userSaid` 照抄用户原话 |
 
 `open` 没有线上形式——它开的是用户电脑上的终端。
 

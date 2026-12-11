@@ -39,6 +39,7 @@ type Arguments struct {
 	ReasonKind    string `json:"reason_kind,omitempty"`
 	Reason        string `json:"reason,omitempty"`
 	UserSaid      string `json:"user_said,omitempty"`
+	Decision      string `json:"decision,omitempty"`
 	All           bool   `json:"all,omitempty"`
 	groupGiven    bool
 }
@@ -93,7 +94,8 @@ var propSchemas = map[string]map[string]any{
 	"force":          {"type": "boolean", "description": "工作区里还有没提交或没合回的工作也删（会丢掉这些工作）"},
 	"reason_kind":    {"type": "string", "enum": delegation.SelfDecisionKinds, "description": "为什么自己做：small 事小、discussion 只是讨论、user_asked 用户点名要你做、delegation_infra 委托基础设施本身、other 其他"},
 	"reason":         {"type": "string", "description": "一句话说明为什么自己做（只留在这台机器上，只有类别在平台询问时离开本机）"},
-	"user_said":      {"type": "string", "description": "用户在对话里同意继续的原话，照抄，随解锁记下"},
+	"user_said":      {"type": "string", "description": "用户在对话里同意继续或变更定案的原话，照抄记下"},
+	"decision":       {"type": "string", "description": "要解除的定案编号，逗号分隔，如 D1,D2"},
 	"all":            {"type": "boolean", "description": "连已归档的委托也列出来"},
 }
 
@@ -128,6 +130,9 @@ var tools = []tool{
 	{name: "delegate_unlock", command: delegation.CmdUnlock,
 		description: "解开返工闸门（连续检查不过、状态 needs_human 后执行者轮被拒）。只在用户在对话里明确说继续之后用，user_said 照抄用户原话；用户没开口不许调。",
 		props:       []string{"id", "user_said", "machine"}, required: []string{"id", "user_said"}},
+	{name: "delegate_lock_release", command: delegation.CmdLockRelease,
+		description: "解除这个委托对已定案条目的锁定（不是返工闸门 unlock）：用户明确拍板变更定案后用，decision 是编号（逗号分隔），user_said 照抄用户原话。只对这一个委托生效，list 里可见。",
+		props:       []string{"id", "decision", "user_said", "machine"}, required: []string{"id", "decision", "user_said"}},
 	{name: "delegate_merge", command: delegation.CmdMerge,
 		description: "把各轮的改动在委托的每个仓库里提交到委托分支（先子模块、后主仓库）；不动源仓库，结果里写着怎样合回去。",
 		props:       []string{"id", "commit_message", "machine"}, required: []string{"id", "commit_message"}},
@@ -179,7 +184,7 @@ func (t tool) call(a Arguments) (delegation.Call, string, string) {
 		"no_verify_cmd": a.NoVerify, "refresh": a.Refresh, "only": a.Only != "",
 		"commit_message": a.CommitMessage != "", "force": a.Force,
 		"reason_kind": a.ReasonKind != "", "reason": a.Reason != "", "user_said": a.UserSaid != "",
-		"all": a.All,
+		"decision": a.Decision != "", "all": a.All,
 	}
 	takes := map[string]bool{}
 	for _, p := range t.props {
@@ -219,10 +224,11 @@ func (t tool) call(a Arguments) (delegation.Call, string, string) {
 		Force:         a.Force,
 		ReasonKind:    a.ReasonKind,
 		Reason:        a.Reason,
+		Decision:      a.Decision,
 		Machine:       a.Machine,
 		All:           a.All,
 	}
-	if t.command == delegation.CmdUnlock {
+	if t.command == delegation.CmdUnlock || t.command == delegation.CmdLockRelease {
 		call.Reason = a.UserSaid
 	}
 	if t.command == delegation.CmdList {
