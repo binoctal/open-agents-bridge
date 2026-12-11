@@ -104,7 +104,7 @@ func (c RemoteCommand) problem() (code, message string) {
 		return ErrCodeBadRequest, "远端命令缺少 correlationId"
 	}
 	switch c.Command {
-	case CmdInit, CmdStart, CmdSend, CmdStatus, CmdLog, CmdCancel:
+	case CmdInit, CmdStart, CmdSend, CmdStatus, CmdLog, CmdCancel, CmdRegroup:
 	case CmdUnlock:
 		// Only a person releases the rework gate: the cockpit sends it with
 		// the user's own token, no session and no grant behind it. A
@@ -138,7 +138,7 @@ func (c RemoteCommand) problem() (code, message string) {
 	// are the web cockpit's too — it pulls readiness and snapshots with the
 	// user's own token, and no session or grant stands behind that pull.
 	switch c.Command {
-	case CmdInit, CmdStart, CmdSend, CmdCancel:
+	case CmdInit, CmdStart, CmdSend, CmdCancel, CmdRegroup:
 		if c.Source.SessionID == "" {
 			return ErrCodeBadRequest, "远端命令缺少来源会话（source.sessionId）"
 		}
@@ -223,7 +223,7 @@ func (e *Entry) ServeRemote(ctx context.Context, payload []byte) RemoteReply {
 	switch cmd.Command {
 	case CmdStart, CmdSend:
 		return e.remoteSubmit(cmd, src, req)
-	case CmdInit, CmdStatus, CmdLog, CmdCancel:
+	case CmdInit, CmdStatus, CmdLog, CmdCancel, CmdRegroup:
 		reply := RemoteReply{CorrelationID: cmd.CorrelationID, OK: true}
 		out := &captureWriter{}
 		switch cmd.Command {
@@ -237,6 +237,8 @@ func (e *Entry) ServeRemote(ctx context.Context, payload []byte) RemoteReply {
 			buf.close()
 		case CmdCancel:
 			e.cancel(req, out)
+		case CmdRegroup:
+			e.regroup(req, out)
 		}
 		if out.failed != "" {
 			reply.OK, reply.Refusal = false, out.failed

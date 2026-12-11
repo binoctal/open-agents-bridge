@@ -220,6 +220,12 @@ siblings to make worktrees of, separated by commas.
 the main session confirmed (a task with five or more criteria waits for one
 anyway).`,
 			"machine", "repo", "name", "title", "group", "readback", "id", "verify-cmd", "no-verify-cmd", "refresh", "only"),
+		delegateCommand("regroup --id <id> --group <group>",
+			"Change the group of an existing delegation",
+			`Changes the group of an existing delegation, normalized to one line
+of at most 20 characters. --group "" clears it. Nothing else of the record
+changes: not its title, rounds, merge state or archive state.`,
+			"machine", "id", "group"),
 		delegateCommand("start --id <id> --message <file>",
 			"Start the first round: the task goes to the implementer",
 			`Starts the first round of a delegation: the task goes to the
@@ -889,6 +895,13 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 	case delegation.CmdLog, delegation.CmdCancel, delegation.CmdArchive, delegation.CmdWait, delegation.CmdCriteria:
 		if f.id == "" {
 			return f.usage(cmd, "--id is required: the id printed by delegate init")
+		}
+	case delegation.CmdRegroup:
+		switch {
+		case f.id == "":
+			return f.usage(cmd, "--id is required: the id printed by delegate init")
+		case !cmd.Flags().Changed("group"):
+			return f.usage(cmd, "--group is required: a group name, or \"\" to clear it")
 		}
 	case delegation.CmdUnlock:
 		switch {

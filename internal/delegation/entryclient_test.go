@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The command line side (`open-agents-bridge delegate …`) against the real
@@ -373,6 +374,63 @@ func TestClientInitCarriesTheGroup(t *testing.T) {
 	}
 	if sent.Command != CmdInit || sent.Group != "日志改进" {
 		t.Fatalf("the request was %+v, want the group passed on", sent)
+	}
+}
+
+// regroup rewrites the group alone: the record read back has it normalized,
+// an empty one clears it, and the title and the merge and archive state are
+// byte for byte what they were. A delegation that does not exist fails the
+// command with a non-zero exit.
+func TestClientRegroupChangesOnlyTheGroup(t *testing.T) {
+	er := newEntryRig(t)
+	cc := newClient(t, er)
+	merged := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	archived := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	before, err := er.store.Load(er.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before.Title = "原有标题"
+	before.MergedAt = &merged
+	before.ArchivedAt = &archived
+	if err := er.store.Save(before); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cc.Run(Call{Command: CmdRegroup, DelegationID: er.id, Group: "  日志\n改进  第一期  "}); err != nil {
+		t.Fatalf("regroup: %v", err)
+	}
+	var res RegroupResult
+	decode(t, json.RawMessage(lastOf(t, cc.outLines())), &res)
+	if res.Status != "ok" || res.Group != "日志 改进 第一期" {
+		t.Fatalf("regroup result = %+v", res)
+	}
+	assertOnlyGroupChanged := func(wantGroup string) {
+		t.Helper()
+		got, err := er.store.Load(er.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Group != wantGroup || got.Title != before.Title || got.MergedAt == nil || !got.MergedAt.Equal(merged) ||
+			got.ArchivedAt == nil || !got.ArchivedAt.Equal(archived) {
+			t.Fatalf("record after regroup = %+v; want only group %q changed", got, wantGroup)
+		}
+	}
+	assertOnlyGroupChanged("日志 改进 第一期")
+
+	if err := cc.Run(Call{Command: CmdRegroup, DelegationID: er.id, Group: ""}); err != nil {
+		t.Fatalf("regroup clearing: %v", err)
+	}
+	assertOnlyGroupChanged("")
+
+	err = cc.Run(Call{Command: CmdRegroup, DelegationID: "dl-zzzzzz", Group: "日志改进"})
+	if exit := exitOf(t, err); exit.Code == 0 {
+		t.Fatal("regroup of a delegation that does not exist exited with 0")
+	}
+	var failure Failure
+	decode(t, json.RawMessage(lastOf(t, cc.outLines())), &failure)
+	if failure.Command != CmdRegroup || failure.Status != StatusFailed || failure.Reason == "" {
+		t.Fatalf("the last line of a missing delegation is %+v", failure)
 	}
 }
 

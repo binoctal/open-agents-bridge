@@ -1,6 +1,8 @@
 package mcpserver
 
 import (
+	"bytes"
+	"encoding/json"
 	"sort"
 	"strings"
 
@@ -38,6 +40,26 @@ type Arguments struct {
 	Reason        string `json:"reason,omitempty"`
 	UserSaid      string `json:"user_said,omitempty"`
 	All           bool   `json:"all,omitempty"`
+	groupGiven    bool
+}
+
+// UnmarshalJSON remembers whether group was present: an empty group is a
+// value of its own for regroup, not a missing argument.
+func (a *Arguments) UnmarshalJSON(data []byte) error {
+	type wire Arguments
+	var decoded wire
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&decoded); err != nil {
+		return err
+	}
+	*a = Arguments(decoded)
+	var present map[string]json.RawMessage
+	if err := json.Unmarshal(data, &present); err != nil {
+		return err
+	}
+	_, a.groupGiven = present["group"]
+	return nil
 }
 
 // tool is one delegation command as a tool.
@@ -85,6 +107,9 @@ var tools = []tool{
 	{name: "delegate_init", command: delegation.CmdInit,
 		description: "建一个委托的工作区（git worktree，含子模块与兄弟仓库），装依赖、放好技能，返回委托编号。给 id 时不新建，只在那个委托的工作区里重跑安装和技能、换验证命令。",
 		props:       []string{"repo", "name", "title", "group", "readback", "id", "verify_cmd", "no_verify_cmd", "refresh", "only", "machine"}},
+	{name: "delegate_regroup", command: delegation.CmdRegroup,
+		description: "改一个已有委托的归属；group 是归属名（≤20 字，空字符串表示清空）。只改归属，不动标题、轮次、合并或归档状态。",
+		props:       []string{"id", "group", "machine"}, required: []string{"id", "group"}},
 	{name: "delegate_start", command: delegation.CmdStart,
 		description: "开始第一轮：任务书交给执行者。交出去就返回（排队或已在跑），用 delegate_wait 等结果。等同 delegate_send 角色 implementer。",
 		props:       []string{"id", "message", "explore", "readback", "machine"}, required: []string{"id", "message"}},
@@ -150,7 +175,7 @@ func (t tool) call(a Arguments) (delegation.Call, string, string) {
 	given := map[string]bool{
 		"machine": a.Machine != "", "id": a.ID != "", "role": a.Role != "", "message": a.Message != "",
 		"fresh": a.Fresh, "explore": a.Explore, "readback": a.Readback, "repo": a.Repo != "",
-		"name": a.Name != "", "title": a.Title != "", "group": a.Group != "", "verify_cmd": a.VerifyCommand != "",
+		"name": a.Name != "", "title": a.Title != "", "group": a.Group != "" || a.groupGiven, "verify_cmd": a.VerifyCommand != "",
 		"no_verify_cmd": a.NoVerify, "refresh": a.Refresh, "only": a.Only != "",
 		"commit_message": a.CommitMessage != "", "force": a.Force,
 		"reason_kind": a.ReasonKind != "", "reason": a.Reason != "", "user_said": a.UserSaid != "",

@@ -178,7 +178,7 @@ func TestInitializeAnswersTheClientsVersionAndTools(t *testing.T) {
 			}
 		}
 	}
-	want := "delegate_list delegate_status delegate_init delegate_start delegate_send delegate_wait delegate_criteria delegate_cancel delegate_unlock delegate_merge delegate_archive delegate_decide"
+	want := "delegate_list delegate_status delegate_init delegate_regroup delegate_start delegate_send delegate_wait delegate_criteria delegate_cancel delegate_unlock delegate_merge delegate_archive delegate_decide"
 	if strings.Join(names, " ") != want {
 		t.Fatalf("tools = %v", names)
 	}
@@ -254,6 +254,34 @@ func TestToolsRefuseArgumentsTheyDoNotTake(t *testing.T) {
 	defer s.mu.Unlock()
 	if len(s.calls) != 0 {
 		t.Fatalf("a refused call ran: %+v", s.calls)
+	}
+}
+
+// delegate_regroup turns into the regroup command with the id and the group
+// as given; an empty group is a value too, so it can clear the record.
+func TestRegroupTool(t *testing.T) {
+	s := newSession(t, ok)
+	tr := s.tool(1, "delegate_regroup", map[string]any{"id": "dl-a1b2c3", "group": "日志改进"})
+	if tr.IsError {
+		t.Fatalf("regroup = %+v", tr)
+	}
+	tr = s.tool(2, "delegate_regroup", map[string]any{"id": "dl-a1b2c3", "group": ""})
+	if tr.IsError {
+		t.Fatalf("regroup clearing = %+v", tr)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.calls) != 2 {
+		t.Fatalf("calls = %+v", s.calls)
+	}
+	for i, want := range []string{"日志改进", ""} {
+		call := s.calls[i]
+		if call.Command != delegation.CmdRegroup || call.DelegationID != "dl-a1b2c3" || call.Group != want {
+			t.Fatalf("call %d = %+v, want group %q", i, call, want)
+		}
+	}
+	if tr := s.tool(3, "delegate_regroup", map[string]any{"id": "dl-a1b2c3"}); !tr.IsError || !strings.Contains(tr.Content[0].Text, "缺少参数：group") {
+		t.Fatalf("regroup without a group = %+v", tr)
 	}
 }
 

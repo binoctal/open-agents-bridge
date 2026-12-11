@@ -420,3 +420,33 @@ func (e *Entry) unlock(req EntryRequest, out replyWriter) {
 	_ = out.result(res)
 	e.opt.Logf("委托 %s 收到对话里的解锁（%s）", req.DelegationID, res.Status)
 }
+
+// RegroupResult is the answer of `delegate regroup`: the group the record
+// keeps now; empty when it was cleared.
+type RegroupResult struct {
+	Command      string `json:"command"`
+	DelegationID string `json:"delegationId"`
+	Status       string `json:"status"`
+	Group        string `json:"group,omitempty"`
+	Reason       string `json:"reason,omitempty"`
+}
+
+// regroup changes the one metadata field of a delegation that says what it
+// belongs to. Everything else of the record is rewritten as it was read.
+func (e *Entry) regroup(req EntryRequest, out replyWriter) {
+	res := RegroupResult{Command: CmdRegroup, DelegationID: req.DelegationID, Status: "ok"}
+	d, err := e.opt.Records.Load(req.DelegationID)
+	if err != nil {
+		res.Status, res.Reason = StatusFailed, err.Error()
+		_ = out.result(res)
+		return
+	}
+	d.Group = NormalizeGroup(req.Group)
+	if err := e.opt.Records.Save(d); err != nil {
+		res.Status, res.Reason = StatusFailed, "委托记录写不下来："+err.Error()
+	} else {
+		res.Group = d.Group
+	}
+	_ = out.result(res)
+	e.opt.Logf("委托 %s 改归属（%s）", req.DelegationID, res.Status)
+}

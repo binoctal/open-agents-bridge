@@ -60,6 +60,9 @@ const (
 	// CmdDecide records a self-decision (ADR 0011): the session sending it
 	// says it will do this piece of work itself.
 	CmdDecide = "decide"
+	// CmdRegroup changes only the group of an existing delegation; an empty
+	// group clears it.
+	CmdRegroup = "regroup"
 	// CmdList shows the delegations of the command's project as stages.
 	CmdList = "list"
 	// CmdCriteria prints the criteria frozen at the first implementation
@@ -68,7 +71,7 @@ const (
 )
 
 // EntryCommands lists the commands in the order the help shows them.
-var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdWait, CmdStatus, CmdList, CmdCriteria, CmdLog, CmdCancel, CmdUnlock, CmdDecide, CmdOpen, CmdMerge, CmdArchive, CmdPrune}
+var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdWait, CmdStatus, CmdList, CmdCriteria, CmdLog, CmdCancel, CmdUnlock, CmdDecide, CmdOpen, CmdMerge, CmdArchive, CmdPrune, CmdRegroup}
 
 // Codes of an error reply. UNSUPPORTED means the command and the bridge do
 // not speak the same protocol.
@@ -211,7 +214,7 @@ func (r EntryRequest) problem() (code, message string) {
 		if r.DelegationID != "" && !ValidID(r.DelegationID) {
 			return badID()
 		}
-	case CmdCancel, CmdWait, CmdCriteria:
+	case CmdCancel, CmdWait, CmdCriteria, CmdRegroup:
 		if !ValidID(r.DelegationID) {
 			return badID()
 		}
@@ -756,6 +759,8 @@ func (e *Entry) dispatch(ctx context.Context, req EntryRequest, out replyWriter,
 		e.prune(ctx, req, out)
 	case CmdDecide:
 		e.decide(req, out)
+	case CmdRegroup:
+		e.regroup(req, out)
 	case CmdList:
 		e.list(ctx, req, out)
 	case CmdCriteria:

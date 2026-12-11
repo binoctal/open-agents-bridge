@@ -126,6 +126,7 @@ v1 写 Claude Code 的做法，以及被用户授权线上指挥时云端会话�
 | `init [--repo <路径>] [--title "<标题>"] [--group "<归属>"] [--name <短名>] [--verify-cmd "<命令>"] [--readback]` | 另建一个委托（`--readback`：用户同意先复述）：新的编号和新的工作区，`--title` 是给人看的标题（30 字以内，就是提案里的那个，汇报和网页都显示它），`--group` 是它归属的事（20 字以内，列表按它分组），从 `--repo` 的当前提交出发（不带就是当前目录所在的仓库），不带未提交的改动。`--verify-cmd` 是执行者每轮完成后 bridge 在工作区里跑的验证命令（如 `go test ./...`、`npm test`），由你按仓库挑（见「固定节奏」）；不带时 bridge 按仓库自动识别，识别不到就不跑，结果的 `notices` 里写着用了哪个；确实不要验证时用 `--no-verify-cmd` |
 | `init … --only <名字,…>` | 项目有子模块或兄弟仓库时默认每个仓库各开一个工作树（结果里的 `repos`，路径相对主工作区，如 `../shared`）；只要其中几个时用 `--only` |
 | `init --id <编号> [--refresh]` | 对已有的工作区重跑装依赖（主仓库和每个兄弟仓库）和装 skill：装依赖失败之后，或用户改了装依赖的命令之后（兄弟仓库的命令在委托页逐个填，没填按锁文件识别）；带 `--verify-cmd` 或 `--no-verify-cmd` 时同时改掉验证命令。结果的 `card`/`cardNote` 说明用的是哪一套成员配置，`cardNote` 原样转告用户；成员配置不用 `--refresh` 换：每一轮都按委托页现在的配置跑。`--refresh` 只是重新复制源仓库的 `settings.local.json` |
+| `regroup --id <编号> --group "<归属>"` | 改已有委托的归属（20 字以内，一行）；`--group ""` 清空。只改归属，不动标题、轮次、合并或归档状态 |
 | `start --id <编号> --message - [--explore \| --readback]` | 第一轮：把任务书发给执行者；带 `--explore` 是调研轮，带 `--readback` 是复述轮 |
 | `send --id <编号> --role <角色> --message -` | 之后的每一轮；角色是 `implementer`、`reviewer`、`acceptor` 之一 |
 | `status --id <编号>` | 随时查这个委托：在跑的轮次、最近的事件、改动的文件、被拒的命令。不影响在跑的那一轮 |
@@ -191,6 +192,7 @@ curl -sS -X POST "$API_BASE_URL/api/delegations/command" \
 | `send` | `{delegationId, role, message}`（implementer 可加 `fresh`、`explore`、`readback`） | 同上 |
 | `log` | `{delegationId, run?}` | 那一轮的状态、答复、改动文件、被拒命令、验收判定，外加最后几十行事件 |
 | `cancel` | `{delegationId}` | 取消在跑或排队的那一轮 |
+| `regroup` | `{delegationId, group}` | 改这个委托的归属；`group` 为空字符串时清空 |
 
 `open` 没有线上形式——它开的是用户电脑上的终端。
 

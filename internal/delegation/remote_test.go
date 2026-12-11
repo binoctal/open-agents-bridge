@@ -65,7 +65,7 @@ func TestRemoteCommandProblem(t *testing.T) {
 		}
 		return cmd
 	}
-	for _, command := range []string{CmdInit, CmdStart, CmdSend, CmdStatus, CmdLog, CmdCancel} {
+	for _, command := range []string{CmdInit, CmdStart, CmdSend, CmdStatus, CmdLog, CmdCancel, CmdRegroup} {
 		if code, message := wellFormed(command).problem(); code != "" {
 			t.Errorf("%s: a well-formed remote command was refused: %s %s", command, code, message)
 		}
@@ -172,6 +172,26 @@ func TestServeRemoteInitCarriesTheGroup(t *testing.T) {
 		t.Fatalf("remote init = %+v; want the group on one line", res)
 	}
 	if d, err := er.store.Load(res.DelegationID); err != nil || d.Group != res.Group {
+		t.Fatalf("record = %+v, %v; want the group saved", d, err)
+	}
+}
+
+// A remote regroup reaches the same handler the local entry serves: the
+// answer and the record carry the normalized group.
+func TestServeRemoteRegroup(t *testing.T) {
+	er := newEntryRig(t)
+	cmd := remoteCommand(CmdRegroup, "req-regroup", er.id)
+	cmd.Args.Group = "  日志\n改进  "
+	reply := remoteCall(t, er.entry, cmd)
+	if !reply.OK {
+		t.Fatalf("remote regroup was refused: %s", reply.Refusal)
+	}
+	var res RegroupResult
+	decode(t, reply.Data, &res)
+	if res.Status != "ok" || res.Group != "日志 改进" {
+		t.Fatalf("remote regroup = %+v", res)
+	}
+	if d, err := er.store.Load(er.id); err != nil || d.Group != res.Group {
 		t.Fatalf("record = %+v, %v; want the group saved", d, err)
 	}
 }

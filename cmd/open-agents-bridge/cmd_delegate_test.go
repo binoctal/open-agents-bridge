@@ -202,7 +202,7 @@ func TestDelegateHelpListsItsCommands(t *testing.T) {
 			listed = append(listed, fields[0])
 		}
 	}
-	want := []string{"archive", "cancel", "criteria", "decide", "init", "list", "log", "merge", "open", "prune", "send", "setup", "start", "status", "statusline", "unlock", "wait"}
+	want := []string{"archive", "cancel", "criteria", "decide", "init", "list", "log", "merge", "open", "prune", "regroup", "send", "setup", "start", "status", "statusline", "unlock", "wait"}
 	if strings.Join(listed, " ") != strings.Join(want, " ") {
 		t.Fatalf("the help lists %q, not %q:\n%s", listed, want, c.out.String())
 	}
@@ -236,6 +236,7 @@ func TestDelegateCommandsTakeOnlyTheirOwnFlags(t *testing.T) {
 		"merge":      {"commit-message", "help", "id", "machine"},
 		"open":       {"help", "id", "machine"},
 		"prune":      {"help", "machine", "yes"},
+		"regroup":    {"group", "help", "id", "machine"},
 		"send":       {"explore", "fresh", "help", "id", "keep-running", "machine", "message", "readback", "role"},
 		"setup":      {"help", "off", "repo"},
 		"start":      {"explore", "help", "id", "keep-running", "machine", "message", "readback"},
@@ -622,6 +623,42 @@ func TestDelegateTalksToTheBridgeOfTheMachine(t *testing.T) {
 	}
 	if len(c.dials) != 4 {
 		t.Errorf("%d commands reached a socket", len(c.dials))
+	}
+}
+
+// `delegate regroup` is a command line of its own: it requires --id and an
+// explicit --group, passes both to the bridge, and accepts an empty group as
+// the value that clears the record.
+func TestDelegateRegroupReachesTheBridge(t *testing.T) {
+	c := newCLI(t)
+	b := listenFakeBridge(t, c, func(req delegation.EntryRequest) []string {
+		return []string{`{"type":"result","result":{"command":"regroup","delegationId":"` + req.DelegationID + `","status":"ok","group":"` + req.Group + `"}}`}
+	})
+	if code := c.run(t, "delegate", "regroup", "-d", testMachineName, "--id", testDelegation, "--group", "日志改进"); code != delegation.ExitOK {
+		t.Fatalf("regroup: exit code %d, output:\n%s%s", code, c.out.String(), c.errs.String())
+	}
+	if code := c.run(t, "delegate", "regroup", "-d", testMachineName, "--id", testDelegation, "--group", ""); code != delegation.ExitOK {
+		t.Fatalf("regroup clearing: exit code %d, output:\n%s%s", code, c.out.String(), c.errs.String())
+	}
+	asked := b.asked(t)
+	if len(asked) != 2 {
+		t.Fatalf("the bridge was asked %+v", asked)
+	}
+	for i, want := range []string{"日志改进", ""} {
+		if asked[i].Command != delegation.CmdRegroup || asked[i].DelegationID != testDelegation || asked[i].Group != want {
+			t.Fatalf("request %d = %+v, want group %q", i, asked[i], want)
+		}
+	}
+	// A command line is one process in real use; the check above already ran
+	// regroup twice on this command tree, so the missing-flag case gets a
+	// fresh one, as the first invocation of a process would see it.
+	c = newCLI(t)
+	b = listenFakeBridge(t, c, func(req delegation.EntryRequest) []string { return nil })
+	if code := c.run(t, "delegate", "regroup", "-d", testMachineName, "--id", testDelegation); code != delegation.ExitUsage {
+		t.Fatalf("regroup without --group: exit code %d, want %d", code, delegation.ExitUsage)
+	}
+	if got := len(b.asked(t)); got != 0 {
+		t.Fatalf("a wrong command line reached the bridge: %d requests", got)
 	}
 }
 
