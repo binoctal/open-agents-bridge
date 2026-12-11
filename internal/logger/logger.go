@@ -55,6 +55,7 @@ const (
 	ModAdapter    = "adapter"
 	ModPreview    = "preview"
 	ModDeploy     = "deploy"
+	ModDelegation = "delegation"
 )
 
 // Global logger instance
