@@ -121,6 +121,15 @@ func TestModelMatches(t *testing.T) {
 	}
 }
 
+func TestCommanderModelIsAlwaysEmpty(t *testing.T) {
+	e := New()
+	for _, env := range [][]string{nil, {"PATH=/bin"}, {"DEVIN_MODEL=swe-2-1", "ANTHROPIC_MODEL=glm-5.4"}} {
+		if got := e.CommanderModel(env); got != "" {
+			t.Errorf("CommanderModel(%v) = %q, want \"\"", env, got)
+		}
+	}
+}
+
 func TestMainSessionCommandAndHosts(t *testing.T) {
 	e := New()
 	if p, a := e.MainSessionCommand(""); p != "devin" || len(a) != 0 {

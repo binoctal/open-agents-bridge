@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/binoctal/open-agents-bridge/internal/delegation/claudecode"
 )
 
 // The command line side (`open-agents-bridge delegate …`) against the real
@@ -351,6 +353,49 @@ func TestClientEndsWithOneWhenTheRoundIsRefused(t *testing.T) {
 	}
 	if !strings.Contains(cc.errs.String(), "指挥者和执行者不能在同一个平台上") {
 		t.Errorf("the standard error does not say why:\n%s", cc.errs.String())
+	}
+	if er.count(RoleImplementer) != 0 {
+		t.Error("a refused round started a model process")
+	}
+}
+
+// The command line reads the main session's model from the environment it
+// inherited and sends it with the platform host: on the same platform, a
+// different model starts the round.
+func TestClientCarriesTheCommanderModelToTheRoundCheck(t *testing.T) {
+	er := newEntryRig(t)
+	cc := newClient(t, er)
+	er.plan(RoleImplementer, script("first", "final 做完了"))
+	cc.Env = append(cc.Env, fakeBaseURL+"="+fakeThirdParty, fakeModel+"=glm-y")
+
+	if err := cc.Run(Call{Command: CmdStart, DelegationID: er.id, MessageFile: writeTask(t, wellFormed(Request{Role: RoleImplementer, Message: "first"}))}); err != nil {
+		t.Fatalf("start with another model on the same platform: %v", err)
+	}
+	var res Result
+	decode(t, json.RawMessage(lastOf(t, cc.outLines())), &res)
+	if res.Status != StatusCompleted || strings.Contains(res.Reason, "指挥者和执行者不能在同一个平台上") {
+		t.Fatalf("the round was refused although the models differ: %+v", res)
+	}
+}
+
+// An alias whose resolving variable is missing rides the same request as the
+// empty model, so the daemon's refusal can say which variable is missing.
+func TestClientCarriesAnUnresolvedCommanderAliasToTheRoundCheck(t *testing.T) {
+	er := newEntryRig(t)
+	cc := newClient(t, er)
+	cc.Engine = claudecode.New()
+	cc.Env = append(cc.Env, "ANTHROPIC_BASE_URL="+fakeThirdParty, "ANTHROPIC_MODEL=sonnet")
+
+	e := exitOf(t, cc.Run(Call{Command: CmdStart, DelegationID: er.id, MessageFile: writeTask(t, wellFormed(Request{Role: RoleImplementer, Message: "first"}))}))
+	if e.Code != ExitFailed {
+		t.Fatalf("the command ended with %d %q, want a refused round", e.Code, e.Message)
+	}
+	var res Result
+	decode(t, json.RawMessage(lastOf(t, cc.outLines())), &res)
+	for _, want := range []string{"主会话的模型是别名 sonnet", "ANTHROPIC_DEFAULT_SONNET_MODEL", "读不到实际模型"} {
+		if !strings.Contains(res.Reason, want) {
+			t.Fatalf("reason %q does not say %q", res.Reason, want)
+		}
 	}
 	if er.count(RoleImplementer) != 0 {
 		t.Error("a refused round started a model process")

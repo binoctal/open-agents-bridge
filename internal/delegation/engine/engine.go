@@ -107,6 +107,9 @@ type Engine interface {
 	// CommanderHost is the interface host a main session inherited from its
 	// environment ("" when it inherited none).
 	CommanderHost(env []string) string
+	// CommanderModel is the model a main session inherited from its
+	// environment ("" when it inherited none).
+	CommanderModel(env []string) string
 	// SessionID is the id of the engine's session a process belongs to (the
 	// variable the engine sets for the processes it starts, "" outside one):
 	// the session a delegation command or an MCP tool call runs in.
@@ -130,6 +133,18 @@ type Engine interface {
 	// variables that would give a main session an identity of its own; the
 	// launch environment applied afterwards decides.
 	SanitizeMainSessionEnv(env []string) []string
+}
+
+// CommanderModelNamer is optional: an engine implements it when it can name
+// the variables CommanderModel reads, so a refusal can name them without the
+// delegation core knowing them. Names only.
+type CommanderModelNamer interface {
+	CommanderModelNames() []string
+	// UnresolvedCommanderAlias reports the model alias whose real model
+	// CommanderModel cannot read because the variable that would resolve it
+	// is missing or blank. Both results are empty when the environment has
+	// no such alias; the second result is the variable's real name.
+	UnresolvedCommanderAlias(env []string) (alias, resolvingName string)
 }
 
 // ModelReport is optional: an engine implements it when what a session

@@ -120,7 +120,10 @@ const (
 // delegation. Repo and Cwd say where init makes a workspace: the daemon's
 // working directory is not the command's, so a command always names its own.
 // CommanderHost is the platform host the command's environment points at,
-// which is the one the main session inherited.
+// which is the one the main session inherited. CommanderModel is the model
+// the main session inherited the same way; when it cannot be read because an
+// alias's resolving variable is missing, CommanderModelAlias and
+// CommanderModelAliasVariable say which they are.
 type EntryRequest struct {
 	V            int    `json:"v"`
 	RequestID    string `json:"requestId"`
@@ -136,15 +139,18 @@ type EntryRequest struct {
 	// with an Acceptance, and keeps the round running without its caller:
 	// the MCP tools hand a round over and follow it with wait (ADR 0010).
 	// A bridge older than the field ignores it and follows the round.
-	Detach        bool   `json:"detach,omitempty"`
-	Run           int    `json:"run,omitempty"`
-	Follow        bool   `json:"follow,omitempty"`
-	Repo          string `json:"repo,omitempty"`
-	Name          string `json:"name,omitempty"`
-	Title         string `json:"title,omitempty"`
-	Group         string `json:"group,omitempty"`
-	Cwd           string `json:"cwd,omitempty"`
-	CommanderHost string `json:"commanderBaseUrlHost,omitempty"`
+	Detach                      bool   `json:"detach,omitempty"`
+	Run                         int    `json:"run,omitempty"`
+	Follow                      bool   `json:"follow,omitempty"`
+	Repo                        string `json:"repo,omitempty"`
+	Name                        string `json:"name,omitempty"`
+	Title                       string `json:"title,omitempty"`
+	Group                       string `json:"group,omitempty"`
+	Cwd                         string `json:"cwd,omitempty"`
+	CommanderHost               string `json:"commanderBaseUrlHost,omitempty"`
+	CommanderModel              string `json:"commanderModel,omitempty"`
+	CommanderModelAlias         string `json:"commanderModelAlias,omitempty"`
+	CommanderModelAliasVariable string `json:"commanderModelAliasVariable,omitempty"`
 	// VerifyCommand is the command init saves for the bridge to run after
 	// every round of the implementer; NoVerify says, explicitly, that the
 	// delegation has none (ADR 0005).

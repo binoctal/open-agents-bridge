@@ -29,15 +29,18 @@ func (e *Entry) round(ctx context.Context, req EntryRequest, out replyWriter, bu
 		role = RoleImplementer
 	}
 	tk, err := e.opt.Rounds.Submit(Request{
-		DelegationID:  req.DelegationID,
-		Role:          role,
-		Message:       req.Message,
-		Fresh:         req.Fresh,
-		Explore:       req.Explore,
-		Readback:      req.Readback,
-		KeepRunning:   req.KeepRunning || req.Detach,
-		RequestID:     req.RequestID,
-		CommanderHost: req.CommanderHost,
+		DelegationID:                req.DelegationID,
+		Role:                        role,
+		Message:                     req.Message,
+		Fresh:                       req.Fresh,
+		Explore:                     req.Explore,
+		Readback:                    req.Readback,
+		KeepRunning:                 req.KeepRunning || req.Detach,
+		RequestID:                   req.RequestID,
+		CommanderHost:               req.CommanderHost,
+		CommanderModel:              req.CommanderModel,
+		CommanderModelAlias:         req.CommanderModelAlias,
+		CommanderModelAliasVariable: req.CommanderModelAliasVariable,
 		// The session of the commander that asked for the round: the spans
 		// report reads its transcript (ADR 0011).
 		CommanderSession: req.SessionID,

@@ -402,8 +402,9 @@ func (r *runner) prepare() {
 	// out before anything starts (ADR 0012).
 	r.waitPeers()
 
-	// 2. The main session must not sit on the executor's platform.
-	if refusal := CheckCommander(r.eng, r.req.CommanderHost, engineProfile(r.prof)); refusal != "" {
+	// 2. On the executor's platform, only a main session known to use
+	// another model may start the round.
+	if refusal := CheckCommander(r.eng, r.req.CommanderHost, r.req.CommanderModel, r.req.CommanderModelAlias, r.req.CommanderModelAliasVariable, engineProfile(r.prof), r.row.Model); refusal != "" {
 		r.raise(StatusRefused, refusal)
 	}
 

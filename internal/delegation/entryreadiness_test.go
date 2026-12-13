@@ -354,6 +354,50 @@ func TestEntryReadinessInformsAboutTheCommander(t *testing.T) {
 	assertNoSecret(t, raw)
 }
 
+// The readiness check applies the same model rule as a round: another model
+// on the executor's platform is fine; the same model, or one that cannot be
+// read, is warned about before the round is asked for.
+func TestEntryReadinessComparesModelsOnTheSamePlatform(t *testing.T) {
+	cases := []struct {
+		name              string
+		commanderModel    string
+		commanderAlias    string
+		commanderVariable string
+		warning           string
+	}{
+		{"another model does not warn", "glm-y", "", "", ""},
+		{"the same model warns", "glm-x", "", "", "模型也相同"},
+		{"a model that cannot be read warns", "", "", "", "读不到主会话的模型"},
+		{"an alias whose variable cannot be read warns", "", "sonnet", "ANTHROPIC_DEFAULT_SONNET_MODEL", "主会话的模型是别名 sonnet"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			er := newEntryRig(t)
+			res, _ := askReadiness(t, er.entry, "req-1", func(req *EntryRequest) {
+				req.CommanderHost = "gateway.example"
+				req.CommanderModel = tc.commanderModel
+				req.CommanderModelAlias = tc.commanderAlias
+				req.CommanderModelAliasVariable = tc.commanderVariable
+			})
+			warned := ""
+			for _, line := range res.Notices {
+				if strings.Contains(line, "现在运行 delegate start 或 delegate send --role implementer 会被拒绝：") {
+					warned = line
+				}
+			}
+			if tc.warning == "" {
+				if warned != "" {
+					t.Fatalf("a different model got the round refusal notice: %q", warned)
+				}
+				return
+			}
+			if !strings.Contains(warned, tc.warning) {
+				t.Fatalf("notice %q does not say %q; notices %q", warned, tc.warning, res.Notices)
+			}
+		})
+	}
+}
+
 // With no delegation yet, the next step is to make one.
 func TestEntryReadinessWithoutADelegationSaysToMakeOne(t *testing.T) {
 	er := newEntryRig(t)

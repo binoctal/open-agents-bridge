@@ -173,6 +173,13 @@ type Request struct {
 	// CommanderHost is the interface host the main session inherited from
 	// its environment, "" when it inherited none.
 	CommanderHost string
+	// CommanderModel is the model the main session inherited from its
+	// environment, "" when it inherited none. When it cannot be read because
+	// an alias's resolving variable is missing, CommanderModelAlias and
+	// CommanderModelAliasVariable say which they are.
+	CommanderModel              string
+	CommanderModelAlias         string
+	CommanderModelAliasVariable string
 	// CommanderSession is the Claude Code session the command ran in, ""
 	// outside one: the spans report reads its transcript (ADR 0011).
 	CommanderSession string

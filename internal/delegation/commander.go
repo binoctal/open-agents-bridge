@@ -10,23 +10,49 @@ import (
 // session sits on the executor's platform.
 const RefusalCommanderPlatform = "COMMANDER_ON_EXECUTOR_PLATFORM"
 
-// CheckCommander compares the platform the main session inherited with the
-// executor's. It returns "" when the round may start, else a refusal that
-// states the fact and nothing about how the main session should be started.
+// CheckCommander compares the platform and model the main session inherited
+// with the role's. It returns "" when the round may start, else a refusal
+// that states the fact and nothing about how the main session should be
+// started.
 //
-// The rule fires only when the executor's profile names a third-party host
-// and the main session inherited the same host. An executor on the engine's
-// own platform is fine wherever the main session sits — hosts are all the
-// bridge can see, so two models of one platform are refused alike.
-func CheckCommander(eng engine.Engine, reportedHost string, executor engine.Profile) string {
-	executorHost := eng.ExecutorHost(executor)
+// The rule fires only when the role's profile names a third-party host and
+// the main session inherited the same host. Even then, two different models
+// of that platform are fine: the round is refused when the models agree, and
+// conservatively also when either model is unknown. A role on the engine's
+// own platform is fine wherever the main session sits.
+func CheckCommander(eng engine.Engine, reportedHost string, commanderModel string, commanderModelAlias string, commanderModelAliasVariable string, role engine.Profile, roleModel string) string {
+	executorHost := eng.ExecutorHost(role)
 	if executorHost == "" || eng.IsOfficialHost(executorHost) {
 		return ""
 	}
 	if !strings.EqualFold(strings.TrimSpace(executorHost), strings.TrimSpace(reportedHost)) {
 		return ""
 	}
-	return "当前主会话连的就是执行者的平台（接口地址 " + executorHost + "，来自主会话传给这条命令的环境）。指挥者和执行者不能在同一个平台上。"
+	if strings.TrimSpace(commanderModel) != "" && strings.TrimSpace(roleModel) != "" && !eng.ModelMatches(roleModel, commanderModel) {
+		return ""
+	}
+	refusal := "当前主会话连的就是执行者的平台（接口地址 " + executorHost + "，来自主会话传给这条命令的环境）。指挥者和执行者不能在同一个平台上用同一个模型。"
+	switch {
+	case strings.TrimSpace(commanderModel) == "":
+		alias, aliasVariable := strings.TrimSpace(commanderModelAlias), strings.TrimSpace(commanderModelAliasVariable)
+		if alias != "" && aliasVariable != "" {
+			return refusal + "主会话的模型是别名 " + alias + "，环境里没有它对应的 " + aliasVariable + "，读不到实际模型，无法确认与被启动角色的模型不同。"
+		}
+		if alias != "" {
+			return refusal + "主会话的模型是别名 " + alias + "，bridge 读不到它对应的实际模型，无法确认与被启动角色的模型不同。"
+		}
+		names := "主会话的模型变量"
+		if namer, ok := eng.(engine.CommanderModelNamer); ok {
+			if joined := strings.Join(namer.CommanderModelNames(), "、"); joined != "" {
+				names = joined
+			}
+		}
+		return refusal + "读不到主会话的模型（环境里没有 " + names + "），无法确认与被启动角色的模型不同。"
+	case strings.TrimSpace(roleModel) == "":
+		return refusal + "被启动角色的模型是空的，无法确认与主会话的模型不同。"
+	default:
+		return refusal + "模型也相同（都是 " + roleModel + "）。"
+	}
 }
 
 // CommanderNotice says how the commander row and the environment the command

@@ -210,10 +210,15 @@ func (c *Client) Run(call Call) error {
 		Reason:        call.Reason,
 		Decision:      call.Decision,
 	}
-	// The platform the command's environment points at is the one the main
-	// session inherited: the bridge cannot see it, the command tells it.
+	// The platform and model the command's environment points at are the ones
+	// the main session inherited: the bridge cannot see them, the command
+	// tells it.
 	if c.Engine != nil {
 		req.CommanderHost = strings.TrimSpace(c.Engine.CommanderHost(c.Env))
+		req.CommanderModel = strings.TrimSpace(c.Engine.CommanderModel(c.Env))
+		if namer, ok := c.Engine.(engine.CommanderModelNamer); ok {
+			req.CommanderModelAlias, req.CommanderModelAliasVariable = namer.UnresolvedCommanderAlias(c.Env)
+		}
 		// The commander session the command runs in, if it runs in one: the
 		// gate and the spans report speak of it (ADR 0011).
 		req.SessionID = c.Engine.SessionID(c.Env)
