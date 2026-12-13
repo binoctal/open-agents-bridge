@@ -49,6 +49,10 @@ const (
 	// (remote.go), or locally once the person said in the conversation to go
 	// on, with their words (--user-said).
 	CmdUnlock = "unlock"
+	// CmdLockRelease releases entries of the locked-decisions registry for
+	// one delegation alone, after the person approved changing them
+	// (ADR 0018); it is not the rework gate's unlock.
+	CmdLockRelease = "lock-release"
 	// CmdArchive removes the worktrees of a delegation and keeps its
 	// branches and records; CmdPrune archives every delegation that can go
 	// without losing work (ADR 0006).
@@ -60,6 +64,9 @@ const (
 	// CmdDecide records a self-decision (ADR 0011): the session sending it
 	// says it will do this piece of work itself.
 	CmdDecide = "decide"
+	// CmdRegroup changes only the group of an existing delegation; an empty
+	// group clears it.
+	CmdRegroup = "regroup"
 	// CmdList shows the delegations of the command's project as stages.
 	CmdList = "list"
 	// CmdCriteria prints the criteria frozen at the first implementation
@@ -68,7 +75,7 @@ const (
 )
 
 // EntryCommands lists the commands in the order the help shows them.
-var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdWait, CmdStatus, CmdList, CmdCriteria, CmdLog, CmdCancel, CmdUnlock, CmdDecide, CmdOpen, CmdMerge, CmdArchive, CmdPrune}
+var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdWait, CmdStatus, CmdList, CmdCriteria, CmdLog, CmdCancel, CmdUnlock, CmdLockRelease, CmdDecide, CmdOpen, CmdMerge, CmdArchive, CmdPrune, CmdRegroup}
 
 // Codes of an error reply. UNSUPPORTED means the command and the bridge do
 // not speak the same protocol.
@@ -113,7 +120,10 @@ const (
 // delegation. Repo and Cwd say where init makes a workspace: the daemon's
 // working directory is not the command's, so a command always names its own.
 // CommanderHost is the platform host the command's environment points at,
-// which is the one the main session inherited.
+// which is the one the main session inherited. CommanderModel is the model
+// the main session inherited the same way; when it cannot be read because an
+// alias's resolving variable is missing, CommanderModelAlias and
+// CommanderModelAliasVariable say which they are.
 type EntryRequest struct {
 	V            int    `json:"v"`
 	RequestID    string `json:"requestId"`
@@ -129,14 +139,18 @@ type EntryRequest struct {
 	// with an Acceptance, and keeps the round running without its caller:
 	// the MCP tools hand a round over and follow it with wait (ADR 0010).
 	// A bridge older than the field ignores it and follows the round.
-	Detach        bool   `json:"detach,omitempty"`
-	Run           int    `json:"run,omitempty"`
-	Follow        bool   `json:"follow,omitempty"`
-	Repo          string `json:"repo,omitempty"`
-	Name          string `json:"name,omitempty"`
-	Title         string `json:"title,omitempty"`
-	Cwd           string `json:"cwd,omitempty"`
-	CommanderHost string `json:"commanderBaseUrlHost,omitempty"`
+	Detach                      bool   `json:"detach,omitempty"`
+	Run                         int    `json:"run,omitempty"`
+	Follow                      bool   `json:"follow,omitempty"`
+	Repo                        string `json:"repo,omitempty"`
+	Name                        string `json:"name,omitempty"`
+	Title                       string `json:"title,omitempty"`
+	Group                       string `json:"group,omitempty"`
+	Cwd                         string `json:"cwd,omitempty"`
+	CommanderHost               string `json:"commanderBaseUrlHost,omitempty"`
+	CommanderModel              string `json:"commanderModel,omitempty"`
+	CommanderModelAlias         string `json:"commanderModelAlias,omitempty"`
+	CommanderModelAliasVariable string `json:"commanderModelAliasVariable,omitempty"`
 	// VerifyCommand is the command init saves for the bridge to run after
 	// every round of the implementer; NoVerify says, explicitly, that the
 	// delegation has none (ADR 0005).
@@ -164,9 +178,11 @@ type EntryRequest struct {
 	// spans report speak of the commander session (ADR 0011).
 	SessionID string `json:"sessionId,omitempty"`
 	// ReasonKind and Reason are the --reason-kind and --reason of decide;
-	// Reason is also unlock's --user-said.
+	// Reason is also unlock's and lock-release's --user-said. Decision is
+	// lock-release's comma-separated --decision list.
 	ReasonKind string `json:"reasonKind,omitempty"`
 	Reason     string `json:"reason,omitempty"`
+	Decision   string `json:"decision,omitempty"`
 }
 
 // problem says why a request cannot be served, with the code of the error
@@ -210,7 +226,7 @@ func (r EntryRequest) problem() (code, message string) {
 		if r.DelegationID != "" && !ValidID(r.DelegationID) {
 			return badID()
 		}
-	case CmdCancel, CmdWait, CmdCriteria:
+	case CmdCancel, CmdWait, CmdCriteria, CmdRegroup:
 		if !ValidID(r.DelegationID) {
 			return badID()
 		}
@@ -220,6 +236,15 @@ func (r EntryRequest) problem() (code, message string) {
 			return badID()
 		case strings.TrimSpace(r.Reason) == "":
 			return ErrCodeBadRequest, ErrUnlockUserSaid.Error()
+		}
+	case CmdLockRelease:
+		switch {
+		case !ValidID(r.DelegationID):
+			return badID()
+		default:
+			if message := lockReleaseProblem(r.Decision, r.Reason); message != "" {
+				return ErrCodeBadRequest, message
+			}
 		}
 	case CmdLog:
 		switch {
@@ -233,8 +258,8 @@ func (r EntryRequest) problem() (code, message string) {
 			if !ValidID(r.DelegationID) {
 				return badID()
 			}
-			if r.Repo != "" || r.Name != "" || r.Title != "" || r.Readback {
-				return ErrCodeBadRequest, "带 --id 重跑时不接 --repo、--name、--title 和 --readback：委托是已经建好的那一个"
+			if r.Repo != "" || r.Name != "" || r.Title != "" || r.Group != "" || r.Readback {
+				return ErrCodeBadRequest, "带 --id 重跑时不接 --repo、--name、--title、--group 和 --readback：委托是已经建好的那一个"
 			}
 		}
 		for _, where := range []struct{ flag, value string }{{"--repo", r.Repo}, {"cwd", r.Cwd}} {
@@ -743,6 +768,8 @@ func (e *Entry) dispatch(ctx context.Context, req EntryRequest, out replyWriter,
 		e.cancel(req, out)
 	case CmdUnlock:
 		e.unlock(req, out)
+	case CmdLockRelease:
+		e.lockRelease(req, out)
 	case CmdInit:
 		e.init(ctx, req, out)
 	case CmdOpen:
@@ -755,6 +782,8 @@ func (e *Entry) dispatch(ctx context.Context, req EntryRequest, out replyWriter,
 		e.prune(ctx, req, out)
 	case CmdDecide:
 		e.decide(req, out)
+	case CmdRegroup:
+		e.regroup(req, out)
 	case CmdList:
 		e.list(ctx, req, out)
 	case CmdCriteria:

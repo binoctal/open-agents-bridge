@@ -254,6 +254,29 @@ func TestEntryRoundStreamsItsLinesAndEndsWithTheResult(t *testing.T) {
 	assertNoSecret(t, strings.Join(lines, "\n"), string(blob))
 }
 
+// On the executor's platform, a main session known to use another model may
+// start its round: the model it reported rides the entry request.
+func TestEntryRoundStartsOnTheSamePlatformWithAnotherModel(t *testing.T) {
+	er := newEntryRig(t)
+	r := er.rig
+	r.proc(RoleImplementer, "auth=api_key")
+	r.plan(RoleImplementer, script("task-one", "final 做完了"))
+
+	req := startRequest("req-other-model", r.id, "task-one 把 README 改好")
+	req.CommanderHost = "gateway.example"
+	req.CommanderModel = "glm-5.4[1m]"
+	c := dialEntry(t, er.entry)
+	lines, blob := c.round(req)
+	var res Result
+	decode(t, blob, &res)
+	if res.Status != StatusCompleted || res.Run != 1 || res.Role != RoleImplementer {
+		t.Fatalf("result = %s; lines %q", blob, lines)
+	}
+	if strings.Contains(res.Reason, "指挥者和执行者不能在同一个平台上") {
+		t.Fatalf("a different model was refused as the same platform: %q", res.Reason)
+	}
+}
+
 // A round that cannot start starts nothing: no model process — or, when the
 // model is read back from a session it opened, that one process, asked
 // nothing — and no prompt. The result has the shape of a round's and says

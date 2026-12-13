@@ -402,8 +402,9 @@ func (r *runner) prepare() {
 	// out before anything starts (ADR 0012).
 	r.waitPeers()
 
-	// 2. The main session must not sit on the executor's platform.
-	if refusal := CheckCommander(r.eng, r.req.CommanderHost, engineProfile(r.prof)); refusal != "" {
+	// 2. On the executor's platform, only a main session known to use
+	// another model may start the round.
+	if refusal := CheckCommander(r.eng, r.req.CommanderHost, r.req.CommanderModel, r.req.CommanderModelAlias, r.req.CommanderModelAliasVariable, engineProfile(r.prof), r.row.Model); refusal != "" {
 		r.raise(StatusRefused, refusal)
 	}
 
@@ -434,11 +435,14 @@ func (r *runner) prepare() {
 	case r.req.Readback:
 		message = ReadbackNote + message
 	case r.req.Role == RoleImplementer:
-		message = ImplementerNote + message
+		message = ImplementerNote + message + LockedInjection(r.d, r.req.Message)
+	case r.req.Role == RoleReviewer:
+		message += LockedEvidence(r.latestLockedTouched())
 	case r.req.Role == RoleAcceptor:
 		// The evidence of the verify command comes from the bridge, not from
 		// the commander's copy of it (ADR 0007).
 		message += VerifyEvidence(r.latestVerify())
+		message += LockedEvidence(r.latestLockedTouched())
 	}
 	prompt, err := RenderPrompt(TemplateFor(r.cfg.Settings, r.req.Role), message)
 	if err != nil {
@@ -1488,6 +1492,24 @@ func (r *runner) latestVerify() *VerifyResult {
 	for _, run := range runs {
 		if run.Role == RoleImplementer && run.Verify != nil && run.Number > top {
 			top, latest = run.Number, run.Verify
+		}
+	}
+	return latest
+}
+
+// latestLockedTouched is the locked-decision evidence of the implementer's
+// latest implementation round. An empty latest round supersedes earlier
+// evidence: the section always describes the most recent implementation.
+func (r *runner) latestLockedTouched() []LockedTouch {
+	runs, err := r.m.opt.Store.Runs(r.d.ID)
+	if err != nil {
+		return nil
+	}
+	var latest []LockedTouch
+	top := 0
+	for _, run := range runs {
+		if run.Role == RoleImplementer && !run.Explore && !run.Readback && run.Number > top {
+			top, latest = run.Number, run.LockedTouched
 		}
 	}
 	return latest

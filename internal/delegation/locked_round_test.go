@@ -45,6 +45,33 @@ func lockedChange(path string) workspace.LockedCandidateChange {
 	}
 }
 
+// The same block entry and the same guard change are a guard violation while
+// locked, and only touch evidence once that id is released. The release input
+// is per delegation: the state without it keeps the old behavior exactly.
+func TestLockedRoundEndReleaseChangesOnlyThatDelegationsJudgment(t *testing.T) {
+	worktree := t.TempDir()
+	reg := &LockedRegistry{Decisions: []LockedDecision{{
+		ID: "D1", Decision: "守门文件不许改", Mode: "block", Guards: []string{"guard.txt"},
+	}}}
+	changes := []workspace.LockedCandidateChange{lockedChange("guard.txt")}
+
+	locked := lockedTestRepo(worktree)
+	touches, guards, touchDetails := evaluateLockedChanges(locked, reg, changes)
+	if len(touches) != 1 || touches[0].Unlocked || len(guards) != 1 || len(touchDetails) != 0 {
+		t.Fatalf("locked: touches %+v guards %+v details %+v", touches, guards, touchDetails)
+	}
+
+	released := lockedTestRepo(worktree)
+	released.released = map[string]bool{"D1": true}
+	touches, guards, touchDetails = evaluateLockedChanges(released, reg, changes)
+	if len(touches) != 1 || !touches[0].Unlocked || !reflect.DeepEqual(touches[0].Files, []string{"guard.txt"}) {
+		t.Fatalf("released touches = %+v", touches)
+	}
+	if len(guards) != 0 || len(touchDetails) != 1 {
+		t.Fatalf("released guards %+v details %+v", guards, touchDetails)
+	}
+}
+
 func TestLockedRoundEndReportsGuardModifiedAndPersistsResult(t *testing.T) {
 	r := newRig(t)
 	writeRegistryIn(t, r.repo, `decisions:
@@ -74,6 +101,46 @@ func TestLockedRoundEndReportsGuardModifiedAndPersistsResult(t *testing.T) {
 	readback := r.m.resultOf(run)
 	if !reflect.DeepEqual(readback.LockedTouched, res.LockedTouched) {
 		t.Fatalf("readback lockedTouched = %s, result %s", toJSON(t, readback.LockedTouched), toJSON(t, res.LockedTouched))
+	}
+}
+
+// A guard change still on disk is judged again in the next round. After the
+// delegation's own lock-release it stays in lockedTouched with Unlocked=true,
+// but no longer produces guard_modified.
+func TestLockedRoundEndHonorsLockRelease(t *testing.T) {
+	er := newEntryRig(t)
+	writeRegistryIn(t, er.repo, `decisions:
+  - id: D1
+    decision: 守门文件不许改
+    guards: ["guard.txt"]
+    mode: block
+`)
+	er.plan(RoleImplementer, plans(
+		script("改守门", "edit guard.txt changed\\n", "text 做完了"),
+		script("不动", "text 守门改动还在"),
+	))
+
+	locked := er.wait(er.submit(RoleImplementer, "改守门"))
+	assertStatus(t, locked, StatusCompleted)
+	if problemOf(locked.Problems, ProblemGuardModified) == nil {
+		t.Fatalf("before release guard_modified missing: %s", toJSON(t, locked.Problems))
+	}
+	cc := newClient(t, er)
+	if err := cc.Run(Call{Command: CmdLockRelease, DelegationID: er.id, Decision: "D1", Reason: "用户说守门可以改"}); err != nil {
+		t.Fatalf("lock-release: %v", err)
+	}
+
+	released := er.wait(er.submit(RoleImplementer, "再看一眼"))
+	assertStatus(t, released, StatusCompleted)
+	if problemOf(released.Problems, ProblemGuardModified) != nil {
+		t.Fatalf("after release guard_modified still present: %s", toJSON(t, released.Problems))
+	}
+	if problemOf(released.Problems, ProblemLockedTouched) == nil {
+		t.Fatalf("after release locked_touched missing: %s", toJSON(t, released.Problems))
+	}
+	if len(released.LockedTouched) != 1 || released.LockedTouched[0].ID != "D1" || !released.LockedTouched[0].Unlocked ||
+		!reflect.DeepEqual(released.LockedTouched[0].Files, []string{"guard.txt"}) {
+		t.Fatalf("after release lockedTouched = %s", toJSON(t, released.LockedTouched))
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/binoctal/open-agents-bridge/internal/delegation/engine"
 	"github.com/binoctal/open-agents-bridge/internal/delegation/policy"
 	"github.com/binoctal/open-agents-bridge/internal/delegation/workspace"
+	"github.com/binoctal/open-agents-bridge/internal/logger"
 	"github.com/binoctal/open-agents-bridge/internal/protocol"
 	"github.com/binoctal/open-agents-bridge/internal/session"
 )
@@ -172,6 +173,13 @@ type Request struct {
 	// CommanderHost is the interface host the main session inherited from
 	// its environment, "" when it inherited none.
 	CommanderHost string
+	// CommanderModel is the model the main session inherited from its
+	// environment, "" when it inherited none. When it cannot be read because
+	// an alias's resolving variable is missing, CommanderModelAlias and
+	// CommanderModelAliasVariable say which they are.
+	CommanderModel              string
+	CommanderModelAlias         string
+	CommanderModelAliasVariable string
 	// CommanderSession is the Claude Code session the command ran in, ""
 	// outside one: the spans report reads its transcript (ADR 0011).
 	CommanderSession string
@@ -599,6 +607,7 @@ func (m *Manager) checkBrief(d *Delegation, req Request, runs []Run) ([]BriefCri
 // again: its record is returned as it is, or — when a bridge that is gone
 // left it unfinished — marked interrupted first.
 func (m *Manager) replayed(req Request, run Run) (*Ticket, error) {
+	alreadyFinished := run.Finished
 	if !run.Finished {
 		now := time.Now()
 		run.Status = StatusInterrupted
@@ -610,6 +619,7 @@ func (m *Manager) replayed(req Request, run Run) (*Ticket, error) {
 		}
 	}
 	j := newJob(m, req, run.Number)
+	j.skipEndLog = alreadyFinished
 	j.finish(fitResult(Hidden(m.opt.Store, m.resultOf(run))))
 	m.mu.Lock()
 	m.remember(req.DelegationID+"/"+req.RequestID, j)
@@ -916,6 +926,7 @@ func (m *Manager) runRound(j *job) {
 	}
 	j.mu.Unlock()
 
+	logger.Info("[%s] round start id=%s run=%d role=%s", logger.ModDelegation, j.req.DelegationID, j.number, j.req.Role)
 	m.run(j)
 
 	m.mu.Lock()
@@ -1368,8 +1379,9 @@ type job struct {
 	peerWait bool
 	// created is when the round was queued; fullWait is set, under m.mu,
 	// when the machine's cap of rounds held it in the queue (problems.go).
-	created  time.Time
-	fullWait bool
+	created    time.Time
+	fullWait   bool
+	skipEndLog bool
 }
 
 type inboxItem struct {
@@ -1529,9 +1541,35 @@ func (j *job) finish(res Result) {
 	j.finished = true
 	j.result = res
 	j.inbox = nil
+	logEnd := IsTerminal(res.Status) && !j.skipEndLog
 	j.mu.Unlock()
+	if logEnd {
+		logRoundEnd(res)
+	}
 	j.hub.close()
 	close(j.done)
+}
+
+func roundEndLogReason(reason string) string {
+	reason = strings.ReplaceAll(reason, "\r\n", " ")
+	reason = strings.ReplaceAll(reason, "\n", " ")
+	reason = strings.ReplaceAll(reason, "\r", " ")
+	const maxReasonRunes = 120
+	if utf8.RuneCountInString(reason) <= maxReasonRunes {
+		return reason
+	}
+	return string([]rune(reason)[:maxReasonRunes])
+}
+
+func logRoundEnd(res Result) {
+	reason := roundEndLogReason(res.Reason)
+	if res.Status == StatusCompleted {
+		logger.Info("[%s] round end id=%s run=%d role=%s status=%s elapsedMs=%d reason=%s",
+			logger.ModDelegation, res.DelegationID, res.Run, res.Role, res.Status, res.ElapsedMs, reason)
+		return
+	}
+	logger.Warn("[%s] round end id=%s run=%d role=%s status=%s elapsedMs=%d reason=%s",
+		logger.ModDelegation, res.DelegationID, res.Run, res.Role, res.Status, res.ElapsedMs, reason)
 }
 
 // hub hands the lines of a round to whoever watches, live or late.

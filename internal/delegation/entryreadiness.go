@@ -232,7 +232,8 @@ func (e *Entry) readiness(ctx context.Context, req EntryRequest) Readiness {
 	}
 	if eng := engines[RoleImplementer]; eng != nil {
 		if p, ok := cfg.Profile(RoleImplementer); ok {
-			if refusal := CheckCommander(eng, req.CommanderHost, engineProfile(p)); refusal != "" {
+			row, _ := cfg.Settings.Role(RoleImplementer)
+			if refusal := CheckCommander(eng, req.CommanderHost, req.CommanderModel, req.CommanderModelAlias, req.CommanderModelAliasVariable, engineProfile(p), row.Model); refusal != "" {
 				notice("现在运行 delegate start 或 delegate send --role implementer 会被拒绝：" + refusal)
 			}
 		}

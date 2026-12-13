@@ -12,9 +12,9 @@ import (
 // local socket serves. One implementation, two doors — the remote door only
 // narrows what it accepts, it never loosens anything the local door checks.
 
-// RemoteCommand is the JSON body of a delegation:command message. The command
-// set is the six of the local entry minus `open`, which execs a local
-// terminal and has no online form. Source says which cloud session and
+// RemoteCommand is the JSON body of a delegation:command message. Its command
+// set is the narrow online subset of the local entry that problem() below
+// names exactly. Source says which cloud session and
 // steering grant the command rode on; the bridge records it on every round it
 // starts, so provenance survives grant replacement.
 type RemoteCommand struct {
@@ -49,6 +49,7 @@ type RemoteArgs struct {
 	Repo     string `json:"repo,omitempty"`
 	Name     string `json:"name,omitempty"`
 	Title    string `json:"title,omitempty"`
+	Group    string `json:"group,omitempty"`
 	Run      int    `json:"run,omitempty"`
 	// VerifyCommand and NoVerify are init's, as on the command line.
 	VerifyCommand string `json:"verifyCommand,omitempty"`
@@ -57,6 +58,9 @@ type RemoteArgs struct {
 	Only          string `json:"only,omitempty"`
 	// Note is unlock's: what the person decided, kept with the unlock.
 	Note string `json:"note,omitempty"`
+	// Decision and UserSaid are lock-release's, as on the command line.
+	Decision string `json:"decision,omitempty"`
+	UserSaid string `json:"userSaid,omitempty"`
 	// Force is archive's and Confirm prune's, as on the command line.
 	Force   bool `json:"force,omitempty"`
 	Confirm bool `json:"confirm,omitempty"`
@@ -103,7 +107,7 @@ func (c RemoteCommand) problem() (code, message string) {
 		return ErrCodeBadRequest, "远端命令缺少 correlationId"
 	}
 	switch c.Command {
-	case CmdInit, CmdStart, CmdSend, CmdStatus, CmdLog, CmdCancel:
+	case CmdInit, CmdStart, CmdSend, CmdStatus, CmdLog, CmdCancel, CmdRegroup, CmdLockRelease:
 	case CmdUnlock:
 		// Only a person releases the rework gate: the cockpit sends it with
 		// the user's own token, no session and no grant behind it. A
@@ -137,7 +141,7 @@ func (c RemoteCommand) problem() (code, message string) {
 	// are the web cockpit's too — it pulls readiness and snapshots with the
 	// user's own token, and no session or grant stands behind that pull.
 	switch c.Command {
-	case CmdInit, CmdStart, CmdSend, CmdCancel:
+	case CmdInit, CmdStart, CmdSend, CmdCancel, CmdRegroup, CmdLockRelease:
 		if c.Source.SessionID == "" {
 			return ErrCodeBadRequest, "远端命令缺少来源会话（source.sessionId）"
 		}
@@ -208,7 +212,8 @@ func (e *Entry) ServeRemote(ctx context.Context, payload []byte) RemoteReply {
 		V: EntryVersion, RequestID: cmd.RequestID, Command: cmd.Command,
 		DelegationID: cmd.DelegationID, Role: cmd.Args.Role, Message: cmd.Args.Message,
 		Fresh: cmd.Args.Fresh, Explore: cmd.Args.Explore, Readback: cmd.Args.Readback, Run: cmd.Args.Run, Repo: cmd.Args.Repo, Name: cmd.Args.Name, Title: cmd.Args.Title,
-		VerifyCommand: cmd.Args.VerifyCommand, NoVerify: cmd.Args.NoVerify, Refresh: cmd.Args.Refresh, Only: cmd.Args.Only,
+		Group: cmd.Args.Group, VerifyCommand: cmd.Args.VerifyCommand, NoVerify: cmd.Args.NoVerify, Refresh: cmd.Args.Refresh, Only: cmd.Args.Only,
+		Decision: cmd.Args.Decision, Reason: cmd.Args.UserSaid,
 	}
 	// The local entry refuses a malformed request before anything runs; the
 	// remote door only narrows, never loosens: the same check runs here, with
@@ -222,7 +227,7 @@ func (e *Entry) ServeRemote(ctx context.Context, payload []byte) RemoteReply {
 	switch cmd.Command {
 	case CmdStart, CmdSend:
 		return e.remoteSubmit(cmd, src, req)
-	case CmdInit, CmdStatus, CmdLog, CmdCancel:
+	case CmdInit, CmdStatus, CmdLog, CmdCancel, CmdRegroup, CmdLockRelease:
 		reply := RemoteReply{CorrelationID: cmd.CorrelationID, OK: true}
 		out := &captureWriter{}
 		switch cmd.Command {
@@ -236,6 +241,10 @@ func (e *Entry) ServeRemote(ctx context.Context, payload []byte) RemoteReply {
 			buf.close()
 		case CmdCancel:
 			e.cancel(req, out)
+		case CmdRegroup:
+			e.regroup(req, out)
+		case CmdLockRelease:
+			e.lockRelease(req, out)
 		}
 		if out.failed != "" {
 			reply.OK, reply.Refusal = false, out.failed

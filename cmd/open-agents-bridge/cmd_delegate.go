@@ -187,11 +187,14 @@ Examples:
 		},
 	}
 	delegate.AddCommand(
-		delegateCommand("init [--repo <path>] [--name <name>] [--title <title>] [--readback] [--id <id>]",
+		delegateCommand("init [--repo <path>] [--name <name>] [--title <title>] [--group <group>] [--readback] [--id <id>]",
 			"Make the workspace of a delegation",
 			`Makes the workspace of a delegation: a worktree of a repository, with
 what the saved install command asks for and with the skill of the main
 session. The id of the delegation is printed first, the result last.
+
+--group names the thing the delegation belongs to, one line of at most 20
+characters; list groups the delegations by it.
 
 --verify-cmd is the command the bridge runs in the workspace after every
 round of the implementer (its exit code and the tail of its output go into
@@ -216,7 +219,13 @@ siblings to make worktrees of, separated by commas.
 --readback makes the first implementation round wait for a readback round
 the main session confirmed (a task with five or more criteria waits for one
 anyway).`,
-			"machine", "repo", "name", "title", "readback", "id", "verify-cmd", "no-verify-cmd", "refresh", "only"),
+			"machine", "repo", "name", "title", "group", "readback", "id", "verify-cmd", "no-verify-cmd", "refresh", "only"),
+		delegateCommand("regroup --id <id> --group <group>",
+			"Change the group of an existing delegation",
+			`Changes the group of an existing delegation, normalized to one line
+of at most 20 characters. --group "" clears it. Nothing else of the record
+changes: not its title, rounds, merge state or archive state.`,
+			"machine", "id", "group"),
 		delegateCommand("start --id <id> --message <file>",
 			"Start the first round: the task goes to the implementer",
 			`Starts the first round of a delegation: the task goes to the
@@ -300,6 +309,13 @@ the user said, in the conversation, to go on: --user-said carries their
 words, kept with the unlock. The failures so far stop counting. The user can
 also unlock it on the web.`,
 			"machine", "id", "user-said"),
+		delegateCommand("lock-release --id <id> --decision <D1[,D2]> --user-said \"<text>\"",
+			"Release locked decisions for one delegation, as the user approved",
+			`Releases entries of the locked-decisions registry for one delegation
+alone (ADR 0018). Run it only after the user approved changing those
+decisions: --user-said carries their words, kept with the release and shown
+in delegate list. This is not the rework gate's unlock.`,
+			"machine", "id", "decision", "user-said"),
 		delegateCommand("open [--id <id>] [-- <argument>...]",
 			"Start a main session the way the commander's row says",
 			`Starts a Claude Code main session in this directory, with the
@@ -754,15 +770,15 @@ func delegateCommand(use, short, long string, flags ...string) *cobra.Command {
 
 // delegateFlags are the flags of one delegation command.
 type delegateFlags struct {
-	machine, id, name, title, repo, message, role string
-	verifyCmd                                     string
-	keepRunning, fresh, explore, follow, readback bool
-	noVerifyCmd, refresh                          bool
-	force, yes, self                              bool
-	all, asJSON, asLine                           bool
-	only, commitMessage                           string
-	reasonKind, reason, userSaid                  string
-	run                                           int
+	machine, id, name, title, group, repo, message, role string
+	verifyCmd                                            string
+	keepRunning, fresh, explore, follow, readback        bool
+	noVerifyCmd, refresh                                 bool
+	force, yes, self                                     bool
+	all, asJSON, asLine                                  bool
+	only, commitMessage                                  string
+	reasonKind, reason, userSaid, decision               string
+	run                                                  int
 }
 
 // define adds to a command the flag of one name.
@@ -777,6 +793,8 @@ func (f *delegateFlags) define(cmd *cobra.Command, name string) {
 		flags.StringVar(&f.name, "name", "", "Short name of the delegation; its workspace and branch are named after it")
 	case "title":
 		flags.StringVar(&f.title, "title", "", "What people read the delegation by, one line of at most 30 characters (e.g. the task in a few words)")
+	case "group":
+		flags.StringVar(&f.group, "group", "", "Thing the delegation belongs to, one line of at most 20 characters")
 	case "repo":
 		flags.StringVar(&f.repo, "repo", "", "Repository the workspace is made from, an absolute path (default: the repository of this directory)")
 	case "message":
@@ -820,7 +838,13 @@ func (f *delegateFlags) define(cmd *cobra.Command, name string) {
 	case "line":
 		flags.BoolVar(&f.asLine, "line", false, "Print one line for a status bar")
 	case "user-said":
-		flags.StringVar(&f.userSaid, "user-said", "", "The user's words saying to go on (kept with the unlock)")
+		description := "The user's words saying to go on (kept with the unlock)"
+		if strings.HasPrefix(cmd.Use, "lock-release ") {
+			description = "The user's words approving the locked-decision change (kept with the release)"
+		}
+		flags.StringVar(&f.userSaid, "user-said", "", description)
+	case "decision":
+		flags.StringVar(&f.decision, "decision", "", "Locked decision ids to release, separated by commas (e.g. D1,D2)")
 	case "reason":
 		flags.StringVar(&f.reason, "reason", "", "One line saying why this session does the work itself (kept on this machine)")
 	}
@@ -844,10 +868,11 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 	call.KeepRunning, call.Fresh, call.Run, call.Follow = f.keepRunning, f.fresh, f.run, f.follow
 	call.Explore, call.Readback = f.explore, f.readback
 	call.VerifyCommand, call.NoVerify, call.Refresh = f.verifyCmd, f.noVerifyCmd, f.refresh
-	call.Repo, call.Name, call.Title = f.repo, f.name, f.title
+	call.Repo, call.Name, call.Title, call.Group = f.repo, f.name, f.title, f.group
 	call.Only, call.CommitMessage = f.only, f.commitMessage
 	call.Force, call.Confirm = f.force, f.yes
 	call.ReasonKind, call.Reason = f.reasonKind, f.reason
+	call.Decision = f.decision
 	call.All = f.all
 	switch {
 	case f.asJSON:
@@ -885,12 +910,29 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 		if f.id == "" {
 			return f.usage(cmd, "--id is required: the id printed by delegate init")
 		}
+	case delegation.CmdRegroup:
+		switch {
+		case f.id == "":
+			return f.usage(cmd, "--id is required: the id printed by delegate init")
+		case !cmd.Flags().Changed("group"):
+			return f.usage(cmd, "--group is required: a group name, or \"\" to clear it")
+		}
 	case delegation.CmdUnlock:
 		switch {
 		case f.id == "":
 			return f.usage(cmd, "--id is required: the id printed by delegate init")
 		case strings.TrimSpace(f.userSaid) == "":
 			return f.usage(cmd, "--user-said is required: the user's words saying to go on")
+		}
+		call.Reason = f.userSaid
+	case delegation.CmdLockRelease:
+		switch {
+		case f.id == "":
+			return f.usage(cmd, "--id is required: the id printed by delegate init")
+		case strings.TrimSpace(f.decision) == "":
+			return f.usage(cmd, "--decision is required: locked decision ids, separated by commas")
+		case strings.TrimSpace(f.userSaid) == "":
+			return f.usage(cmd, "--user-said is required: the user's words approving the locked-decision change")
 		}
 		call.Reason = f.userSaid
 	case delegation.CmdDecide:
