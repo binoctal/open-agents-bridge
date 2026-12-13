@@ -203,6 +203,19 @@ func (f *fakeEngine) CommanderHost(env []string) string {
 	return ""
 }
 
+func (f *fakeEngine) CommanderModel(env []string) string {
+	for _, kv := range env {
+		if strings.HasPrefix(kv, fakeModel+"=") {
+			return strings.TrimSpace(strings.TrimPrefix(kv, fakeModel+"="))
+		}
+	}
+	return ""
+}
+
+func (f *fakeEngine) CommanderModelNames() []string { return []string{fakeModel} }
+
+func (f *fakeEngine) UnresolvedCommanderAlias([]string) (string, string) { return "", "" }
+
 func (f *fakeEngine) SessionID(env []string) string {
 	for _, kv := range env {
 		if strings.HasPrefix(kv, "FAKE_SESSION_ID=") {

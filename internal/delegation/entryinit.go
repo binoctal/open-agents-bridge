@@ -23,6 +23,7 @@ type InitResult struct {
 	DelegationID string `json:"delegationId,omitempty"`
 	Name         string `json:"name,omitempty"`
 	Title        string `json:"title,omitempty"`
+	Group        string `json:"group,omitempty"`
 	// Readback says the first implementation round must follow a readback.
 	Readback   bool   `json:"readback,omitempty"`
 	Workspace  string `json:"workspace,omitempty"`
@@ -167,7 +168,7 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 			}
 		}
 		res.Card = cardOf(d.Pinned)
-		res.DelegationID, res.Name, res.Title, res.VerifyCommand = d.ID, d.Name, d.Title, d.VerifyCommand
+		res.DelegationID, res.Name, res.Title, res.Group, res.VerifyCommand = d.ID, d.Name, d.Title, d.Group, d.VerifyCommand
 		res.Readback = d.Readback
 	} else {
 		repo := req.Repo
@@ -224,8 +225,9 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 		}
 		res.Name = nameOfBranch(tree.Branch)
 		res.Title = NormalizeTitle(req.Title)
+		res.Group = NormalizeGroup(req.Group)
 		newRecord := Delegation{
-			ID: id, Name: res.Name, Title: res.Title, RepoKey: tree.RepoKey, SourceRepo: tree.SourceRepo, Project: tree.Project,
+			ID: id, Name: res.Name, Title: res.Title, Group: res.Group, RepoKey: tree.RepoKey, SourceRepo: tree.SourceRepo, Project: tree.Project,
 			Workspace: tree.Path, Branch: tree.Branch, BaseCommit: tree.BaseCommit, CreatedAt: time.Now(),
 			VerifyCommand: command, NoVerify: req.NoVerify, Root: root, Repos: repos,
 			Pinned: PinCard(cfg, time.Now()), Readback: req.Readback,

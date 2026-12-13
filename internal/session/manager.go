@@ -737,17 +737,9 @@ func (m *Manager) Get(id string) *Session {
 	defer m.mu.RUnlock()
 	sess := m.sessions[id]
 	if sess == nil {
-		logger.Warn("[%s] Session not found: %s. Active sessions: %v", logger.ModSession, id, m.getSessionIDs())
+		logger.Debug("[%s] Session not found: %s (active sessions: %d)", logger.ModSession, id, len(m.sessions))
 	}
 	return sess
-}
-
-func (m *Manager) getSessionIDs() []string {
-	ids := make([]string, 0, len(m.sessions))
-	for id := range m.sessions {
-		ids = append(ids, id)
-	}
-	return ids
 }
 
 func (m *Manager) List() []*Session {

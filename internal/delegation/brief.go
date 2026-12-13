@@ -22,6 +22,8 @@ const (
 	SectionReviewFocus    = "评审重点"
 	SectionReadbackOK     = "复述已确认"
 	SectionVerifyEvidence = "bridge 附上的最近一次验证"
+	SectionLockedTouched  = "本轮触及的定案"
+	SectionLockedInject   = "不得推翻的定案"
 )
 
 // ReadbackThreshold is the number of live criteria from which the first

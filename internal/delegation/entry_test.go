@@ -456,9 +456,10 @@ func TestEntryRequestProblem(t *testing.T) {
 		{"log without an id", func(r *EntryRequest) { r.Command, r.DelegationID = CmdLog, "" }, ErrCodeBadRequest, "委托编号格式不对"},
 		{"unlock without the user's words", func(r *EntryRequest) { r.Command, r.Reason = CmdUnlock, "  " }, ErrCodeBadRequest, "--user-said"},
 		{"log of round zero of the past", func(r *EntryRequest) { r.Command, r.Run = CmdLog, -1 }, ErrCodeBadRequest, "轮次序号从 1 起"},
-		{"init with an id and a repo", func(r *EntryRequest) { r.Command, r.Repo = CmdInit, "/repo" }, ErrCodeBadRequest, "带 --id 重跑时不接 --repo、--name、--title 和 --readback"},
-		{"init with an id and a title", func(r *EntryRequest) { r.Command, r.Title = CmdInit, "待办" }, ErrCodeBadRequest, "带 --id 重跑时不接 --repo、--name、--title 和 --readback"},
-		{"init with an id and a readback", func(r *EntryRequest) { r.Command, r.Readback = CmdInit, true }, ErrCodeBadRequest, "带 --id 重跑时不接 --repo、--name、--title 和 --readback"},
+		{"init with an id and a repo", func(r *EntryRequest) { r.Command, r.Repo = CmdInit, "/repo" }, ErrCodeBadRequest, "带 --id 重跑时不接 --repo、--name、--title、--group 和 --readback"},
+		{"init with an id and a title", func(r *EntryRequest) { r.Command, r.Title = CmdInit, "待办" }, ErrCodeBadRequest, "带 --id 重跑时不接 --repo、--name、--title、--group 和 --readback"},
+		{"init with an id and a group", func(r *EntryRequest) { r.Command, r.Group = CmdInit, "日志改进" }, ErrCodeBadRequest, "带 --id 重跑时不接 --repo、--name、--title、--group 和 --readback"},
+		{"init with an id and a readback", func(r *EntryRequest) { r.Command, r.Readback = CmdInit, true }, ErrCodeBadRequest, "带 --id 重跑时不接 --repo、--name、--title、--group 和 --readback"},
 		{"a readback for a reviewer", func(r *EntryRequest) { r.Command, r.Role, r.Message, r.Readback = CmdSend, RoleReviewer, "x", true }, ErrCodeBadRequest, "--readback"},
 		{"init with a relative repo", func(r *EntryRequest) { r.Command, r.DelegationID, r.Repo = CmdInit, "", "../repo" }, ErrCodeBadRequest, "--repo 必须是绝对路径"},
 		{"init with a relative cwd", func(r *EntryRequest) { r.Command, r.DelegationID, r.Cwd = CmdInit, "", "." }, ErrCodeBadRequest, "cwd 必须是绝对路径"},
@@ -512,6 +513,7 @@ func TestEntryRequestIsWellFormedAsTheCommandLineSendsIt(t *testing.T) {
 		{"log following", EntryRequest{Command: CmdLog, DelegationID: id, Follow: true}},
 		{"cancel", EntryRequest{Command: CmdCancel, DelegationID: id}},
 		{"unlock", EntryRequest{Command: CmdUnlock, DelegationID: id, Reason: "继续吧"}},
+		{"lock-release", EntryRequest{Command: CmdLockRelease, DelegationID: id, Decision: "D1,D2", Reason: "宽度改成 64"}},
 		{"wait", EntryRequest{Command: CmdWait, DelegationID: id}},
 		{"open", EntryRequest{Command: CmdOpen}},
 		{"open in a workspace", EntryRequest{Command: CmdOpen, DelegationID: id, Cwd: "/work/delegate-web"}},
@@ -520,6 +522,8 @@ func TestEntryRequestIsWellFormedAsTheCommandLineSendsIt(t *testing.T) {
 		{"merge", EntryRequest{Command: CmdMerge, DelegationID: id, CommitMessage: "feat: x"}},
 		{"archive", EntryRequest{Command: CmdArchive, DelegationID: id, Force: true}},
 		{"prune", EntryRequest{Command: CmdPrune, Confirm: true}},
+		{"regroup", EntryRequest{Command: CmdRegroup, DelegationID: id, Group: "日志改进"}},
+		{"regroup clearing", EntryRequest{Command: CmdRegroup, DelegationID: id}},
 	}
 	for _, c := range good {
 		req := c.req
@@ -528,14 +532,14 @@ func TestEntryRequestIsWellFormedAsTheCommandLineSendsIt(t *testing.T) {
 			t.Errorf("%s: a well-formed request was refused: %s %s", c.name, code, message)
 		}
 	}
-	if got := strings.Join(EntryCommands, " "); got != "init start send wait status list criteria log cancel unlock decide open merge archive prune" {
+	if got := strings.Join(EntryCommands, " "); got != "init start send wait status list criteria log cancel unlock lock-release decide open merge archive prune regroup" {
 		t.Fatalf("the commands are %q", got)
 	}
 	for _, command := range EntryCommands {
 		req := request(command, "req-1", "")
 		req.NoVerify = command == CmdInit
 		code, message := req.problem()
-		aboutOne := command == CmdStart || command == CmdSend || command == CmdCancel || command == CmdWait || command == CmdLog || command == CmdCriteria || command == CmdUnlock || command == CmdMerge || command == CmdArchive
+		aboutOne := command == CmdStart || command == CmdSend || command == CmdCancel || command == CmdWait || command == CmdLog || command == CmdCriteria || command == CmdUnlock || command == CmdLockRelease || command == CmdMerge || command == CmdArchive || command == CmdRegroup
 		switch {
 		case aboutOne && code != ErrCodeBadRequest:
 			t.Errorf("%s without an id was not refused as a bad request: %q %s", command, code, message)

@@ -31,6 +31,7 @@ type lockedRepoState struct {
 	loadErr     error
 	readErr     error
 	snapshotErr error
+	released    map[string]bool
 }
 
 // compareLockedCandidates is a variable so the no-registry test can prove
@@ -85,6 +86,75 @@ func readLockedRepo(repo *lockedRepoState) {
 	repo.reg = reg
 }
 
+// lockedReposOf names every repository whose source checkout can carry a
+// locked-decisions registry for this delegation.
+func lockedReposOf(d Delegation) []lockedRepoState {
+	repos := []lockedRepoState{{
+		rel: ".", worktree: d.Workspace, base: d.BaseCommit,
+		source: d.SourceRepo, repoKey: d.RepoKey,
+	}}
+	for _, repo := range d.Repos {
+		repos = append(repos, lockedRepoState{
+			rel: repo.Rel, worktree: repo.Path, base: repo.BaseCommit,
+			source: repo.SourceRepo, repoKey: repo.RepoKey,
+		})
+	}
+	return repos
+}
+
+func lockReleaseIDs(releases []LockRelease) map[string]bool {
+	if len(releases) == 0 {
+		return nil
+	}
+	ids := make(map[string]bool, len(releases))
+	for _, release := range releases {
+		ids[release.ID] = true
+	}
+	return ids
+}
+
+// lockedDecisionAssessment is the judgment of one registry entry against the
+// complete candidate changes of one repository. Source is not part of the
+// result contract; merge needs it to explain a refusal.
+type lockedDecisionAssessment struct {
+	touch         LockedTouch
+	source        string
+	guardModified bool
+}
+
+// lockedRepoAssessment is the shared round-end/merge judgment of one
+// repository state. It contains no runner or command state: callers format
+// its facts for their own reports.
+type lockedRepoAssessment struct {
+	missingBase bool
+	compareErr  error
+	decisions   []lockedDecisionAssessment
+}
+
+// assessLockedRepo turns an already read registry and repository state into
+// touch and guard judgments. Read and parse errors stay on the state itself;
+// they mean there is nothing safe to compare here.
+func assessLockedRepo(repo lockedRepoState) lockedRepoAssessment {
+	out := lockedRepoAssessment{}
+	if repo.readErr != nil || repo.loadErr != nil || repo.reg == nil {
+		return out
+	}
+	if !lockedHasCandidates(repo.reg) {
+		return out
+	}
+	if strings.TrimSpace(repo.base) == "" {
+		out.missingBase = true
+		return out
+	}
+	changes, err := compareLockedCandidates(repo.worktree, repo.base, lockedCandidateInclude(repo.reg))
+	if err != nil {
+		out.compareErr = err
+		return out
+	}
+	out.decisions = assessLockedChanges(repo, repo.reg, changes)
+	return out
+}
+
 // prepareLocked caches every repository's registry at the start of a round
 // that may change files. Errors are not refusals here: the authoritative
 // round-end report must say precisely what was wrong rather than silence it.
@@ -92,16 +162,7 @@ func (r *runner) prepareLocked() {
 	if r.req.Role != RoleImplementer || r.readOnly() {
 		return
 	}
-	repos := []lockedRepoState{{
-		rel: ".", worktree: r.d.Workspace, base: r.d.BaseCommit,
-		source: r.d.SourceRepo, repoKey: r.d.RepoKey,
-	}}
-	for _, repo := range r.d.Repos {
-		repos = append(repos, lockedRepoState{
-			rel: repo.Rel, worktree: repo.Path, base: repo.BaseCommit,
-			source: repo.SourceRepo, repoKey: repo.RepoKey,
-		})
-	}
+	repos := lockedReposOf(r.d)
 	r.lockedRepos = make([]lockedRepoState, 0, len(repos))
 	configDir := ""
 	if r.m != nil && r.m.opt.Store != nil {
@@ -186,26 +247,26 @@ func (r *runner) checkLockedRepo(start lockedRepoState) {
 	if end.readErr != nil || end.loadErr != nil || end.reg == nil {
 		return
 	}
-	if !lockedHasCandidates(end.reg) {
-		return
-	}
-	if strings.TrimSpace(start.base) == "" {
+	end.released = lockReleaseIDs(r.d.LockReleases)
+	assessment := assessLockedRepo(end)
+	if assessment.missingBase {
 		r.lockedGuardDetails = append(r.lockedGuardDetails,
 			fmt.Sprintf("定案守门检查没能完成：%s：委托记录没有基线提交（不能证明守门文件没变，按被改处理）", start.worktree))
 		return
 	}
-
-	include := lockedCandidateInclude(end.reg)
-	changes, err := compareLockedCandidates(start.worktree, start.base, include)
-	if err != nil {
+	if assessment.compareErr != nil {
 		r.lockedGuardDetails = append(r.lockedGuardDetails,
-			fmt.Sprintf("定案守门检查没能完成：%s：%v（不能证明守门文件没变，按被改处理）", start.worktree, err))
+			fmt.Sprintf("定案守门检查没能完成：%s：%v（不能证明守门文件没变，按被改处理）", start.worktree, assessment.compareErr))
 		return
 	}
-	touches, guards, touchDetails := evaluateLockedChanges(start, end.reg, changes)
-	r.lockedTouched = append(r.lockedTouched, touches...)
-	r.lockedTouchDetails = append(r.lockedTouchDetails, touchDetails...)
-	r.lockedGuardDetails = append(r.lockedGuardDetails, guards...)
+	for _, item := range assessment.decisions {
+		r.lockedTouched = append(r.lockedTouched, item.touch)
+		if item.guardModified {
+			r.lockedGuardDetails = append(r.lockedGuardDetails, lockedGuardDetail(item))
+		} else {
+			r.lockedTouchDetails = append(r.lockedTouchDetails, lockedTouchDetail(item))
+		}
+	}
 }
 
 func lockedHasCandidates(reg *LockedRegistry) bool {
@@ -267,10 +328,8 @@ func lockedCandidateInclude(reg *LockedRegistry) func(string) bool {
 	}
 }
 
-func evaluateLockedChanges(repo lockedRepoState, reg *LockedRegistry, changes []workspace.LockedCandidateChange) ([]LockedTouch, []string, []string) {
-	var touches []LockedTouch
-	var guards []string
-	var touchDetails []string
+func assessLockedChanges(repo lockedRepoState, reg *LockedRegistry, changes []workspace.LockedCandidateChange) []lockedDecisionAssessment {
+	var out []lockedDecisionAssessment
 	for _, d := range reg.Decisions {
 		if d.Retired {
 			continue
@@ -307,18 +366,40 @@ func evaluateLockedChanges(repo lockedRepoState, reg *LockedRegistry, changes []
 			list = append(list, file)
 		}
 		sort.Strings(list)
-		touches = append(touches, LockedTouch{
+		unlocked := repo.released[d.ID]
+		touch := LockedTouch{
 			ID: d.ID, Decision: d.Decision, Files: list, Mode: d.Mode,
-			Unlocked: false, Indirect: len(indirect) > 0,
-		})
+			Unlocked: unlocked, Indirect: len(indirect) > 0,
+		}
 		guardHit := len(direct) > 0 || len(indirect) > 0 || len(pinFiles) > 0
 		renameOnly := pureRename && len(indirect) == 0 && len(pinFiles) == 0
-		guardModified := d.Mode == "block" && guardHit && !renameOnly
-		if guardModified {
-			guards = append(guards, fmt.Sprintf("定案 %s 的守门文件被改：%s", orEmpty(d.ID, "（无编号）"), strings.Join(list, "、")))
+		out = append(out, lockedDecisionAssessment{
+			touch:         touch,
+			source:        d.Source,
+			guardModified: d.Mode == "block" && guardHit && !renameOnly && !unlocked,
+		})
+	}
+	return out
+}
+
+func lockedGuardDetail(item lockedDecisionAssessment) string {
+	return fmt.Sprintf("定案 %s 的守门文件被改：%s", orEmpty(item.touch.ID, "（无编号）"), strings.Join(item.touch.Files, "、"))
+}
+
+func lockedTouchDetail(item lockedDecisionAssessment) string {
+	return fmt.Sprintf("定案 %s 被触及：%s", orEmpty(item.touch.ID, "（无编号）"), strings.Join(item.touch.Files, "、"))
+}
+
+func evaluateLockedChanges(repo lockedRepoState, reg *LockedRegistry, changes []workspace.LockedCandidateChange) ([]LockedTouch, []string, []string) {
+	var touches []LockedTouch
+	var guards []string
+	var touchDetails []string
+	for _, item := range assessLockedChanges(repo, reg, changes) {
+		touches = append(touches, item.touch)
+		if item.guardModified {
+			guards = append(guards, lockedGuardDetail(item))
 		} else {
-			touchDetails = append(touchDetails,
-				fmt.Sprintf("定案 %s 被触及：%s", orEmpty(d.ID, "（无编号）"), strings.Join(list, "、")))
+			touchDetails = append(touchDetails, lockedTouchDetail(item))
 		}
 	}
 	return touches, guards, touchDetails

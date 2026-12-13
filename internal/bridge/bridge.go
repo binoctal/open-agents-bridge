@@ -682,6 +682,43 @@ func (b *Bridge) waitServerProof() error {
 	}
 }
 
+const responseBodyLogLimit = 200
+
+func truncateResponseBody(body []byte) string {
+	if len(body) <= responseBodyLogLimit {
+		return string(body)
+	}
+	return string(body[:responseBodyLogLimit]) + "..."
+}
+
+func readResponseBodySnippet(body io.Reader) string {
+	if body == nil {
+		return ""
+	}
+	data, _ := io.ReadAll(io.LimitReader(body, responseBodyLogLimit+1))
+	return truncateResponseBody(data)
+}
+
+func dialFailureDetail(resp *http.Response, err error) string {
+	if resp == nil {
+		return err.Error()
+	}
+	body := ""
+	if resp.Body != nil {
+		body = readResponseBodySnippet(resp.Body)
+		_ = resp.Body.Close()
+	}
+	return fmt.Sprintf("%v (status=%d, body=%q)", err, resp.StatusCode, body)
+}
+
+type dialFailureError struct {
+	detail string
+	err    error
+}
+
+func (e *dialFailureError) Error() string { return e.detail }
+func (e *dialFailureError) Unwrap() error { return e.err }
+
 func (b *Bridge) connect() error {
 	// 5e.1: cached after the first success; on a reconnect to an unverified
 	// server this refuses before the token goes into the upgrade URL.
@@ -752,9 +789,13 @@ func (b *Bridge) connect() error {
 
 	b.logInfo("[%s] Connecting to %s", logger.ModBridge, u.String())
 
-	conn, _, err := websocket.DefaultDialer.Dial(u.String(), dialHeader)
+	conn, resp, err := websocket.DefaultDialer.Dial(u.String(), dialHeader)
 	if err != nil {
-		b.logWarn("[%s] Could not connect to server: %v", logger.ModBridge, err)
+		detail := dialFailureDetail(resp, err)
+		b.logDebug("[%s] Could not connect to server: %s", logger.ModBridge, detail)
+		if resp != nil {
+			return &dialFailureError{detail: detail, err: err}
+		}
 		return err
 	}
 
@@ -2945,7 +2986,7 @@ func (b *Bridge) updateLastSeen() {
 
 	// Read the entire response body to prevent connection reset
 	// This ensures the connection is properly closed after the server finishes writing
-	_, _ = io.ReadAll(resp.Body)
+	body, _ := io.ReadAll(resp.Body)
 
 	// A non-2xx status is a heartbeat failure even though the transport
 	// succeeded: the counter used to reset here unconditionally, so a
@@ -2953,7 +2994,7 @@ func (b *Bridge) updateLastSeen() {
 	// reconnect that re-establishes the WebSocket never fired.
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		failures := b.heartbeatFailures.Add(1)
-		b.logWarn("[%s] Heartbeat returned status %d (%d/5)", logger.ModHeartbeat, resp.StatusCode, failures)
+		b.logWarn("[%s] Heartbeat returned status %d (%d/5): body=%q", logger.ModHeartbeat, resp.StatusCode, failures, truncateResponseBody(body))
 		if failures >= 5 {
 			b.logWarn("[%s] 5 consecutive heartbeat failures, reconnecting...", logger.ModHeartbeat)
 			b.reconnect()

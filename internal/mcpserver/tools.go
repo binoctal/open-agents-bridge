@@ -1,6 +1,8 @@
 package mcpserver
 
 import (
+	"bytes"
+	"encoding/json"
 	"sort"
 	"strings"
 
@@ -27,6 +29,7 @@ type Arguments struct {
 	Repo          string `json:"repo,omitempty"`
 	Name          string `json:"name,omitempty"`
 	Title         string `json:"title,omitempty"`
+	Group         string `json:"group,omitempty"`
 	VerifyCommand string `json:"verify_cmd,omitempty"`
 	NoVerify      bool   `json:"no_verify_cmd,omitempty"`
 	Refresh       bool   `json:"refresh,omitempty"`
@@ -36,7 +39,28 @@ type Arguments struct {
 	ReasonKind    string `json:"reason_kind,omitempty"`
 	Reason        string `json:"reason,omitempty"`
 	UserSaid      string `json:"user_said,omitempty"`
+	Decision      string `json:"decision,omitempty"`
 	All           bool   `json:"all,omitempty"`
+	groupGiven    bool
+}
+
+// UnmarshalJSON remembers whether group was present: an empty group is a
+// value of its own for regroup, not a missing argument.
+func (a *Arguments) UnmarshalJSON(data []byte) error {
+	type wire Arguments
+	var decoded wire
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&decoded); err != nil {
+		return err
+	}
+	*a = Arguments(decoded)
+	var present map[string]json.RawMessage
+	if err := json.Unmarshal(data, &present); err != nil {
+		return err
+	}
+	_, a.groupGiven = present["group"]
+	return nil
 }
 
 // tool is one delegation command as a tool.
@@ -61,6 +85,7 @@ var propSchemas = map[string]map[string]any{
 	"repo":           {"type": "string", "description": "源仓库路径；不给就用当前目录"},
 	"name":           {"type": "string", "description": "工作区名（英文短名）"},
 	"title":          {"type": "string", "description": "给人看的标题，≤30 字"},
+	"group":          {"type": "string", "description": "委托归属的事情，≤20 字"},
 	"verify_cmd":     {"type": "string", "description": "执行者每轮之后 bridge 在工作区跑的验证命令；不给则按仓库自动识别"},
 	"no_verify_cmd":  {"type": "boolean", "description": "不跑验证命令"},
 	"refresh":        {"type": "boolean", "description": "再拷一次源仓库的本地设置"},
@@ -69,7 +94,8 @@ var propSchemas = map[string]map[string]any{
 	"force":          {"type": "boolean", "description": "工作区里还有没提交或没合回的工作也删（会丢掉这些工作）"},
 	"reason_kind":    {"type": "string", "enum": delegation.SelfDecisionKinds, "description": "为什么自己做：small 事小、discussion 只是讨论、user_asked 用户点名要你做、delegation_infra 委托基础设施本身、other 其他"},
 	"reason":         {"type": "string", "description": "一句话说明为什么自己做（只留在这台机器上，只有类别在平台询问时离开本机）"},
-	"user_said":      {"type": "string", "description": "用户在对话里同意继续的原话，照抄，随解锁记下"},
+	"user_said":      {"type": "string", "description": "用户在对话里同意继续或变更定案的原话，照抄记下"},
+	"decision":       {"type": "string", "description": "要解除的定案编号，逗号分隔，如 D1,D2"},
 	"all":            {"type": "boolean", "description": "连已归档的委托也列出来"},
 }
 
@@ -82,7 +108,10 @@ var tools = []tool{
 		props:       []string{"id", "machine"}},
 	{name: "delegate_init", command: delegation.CmdInit,
 		description: "建一个委托的工作区（git worktree，含子模块与兄弟仓库），装依赖、放好技能，返回委托编号。给 id 时不新建，只在那个委托的工作区里重跑安装和技能、换验证命令。",
-		props:       []string{"repo", "name", "title", "readback", "id", "verify_cmd", "no_verify_cmd", "refresh", "only", "machine"}},
+		props:       []string{"repo", "name", "title", "group", "readback", "id", "verify_cmd", "no_verify_cmd", "refresh", "only", "machine"}},
+	{name: "delegate_regroup", command: delegation.CmdRegroup,
+		description: "改一个已有委托的归属；group 是归属名（≤20 字，空字符串表示清空）。只改归属，不动标题、轮次、合并或归档状态。",
+		props:       []string{"id", "group", "machine"}, required: []string{"id", "group"}},
 	{name: "delegate_start", command: delegation.CmdStart,
 		description: "开始第一轮：任务书交给执行者。交出去就返回（排队或已在跑），用 delegate_wait 等结果。等同 delegate_send 角色 implementer。",
 		props:       []string{"id", "message", "explore", "readback", "machine"}, required: []string{"id", "message"}},
@@ -101,6 +130,9 @@ var tools = []tool{
 	{name: "delegate_unlock", command: delegation.CmdUnlock,
 		description: "解开返工闸门（连续检查不过、状态 needs_human 后执行者轮被拒）。只在用户在对话里明确说继续之后用，user_said 照抄用户原话；用户没开口不许调。",
 		props:       []string{"id", "user_said", "machine"}, required: []string{"id", "user_said"}},
+	{name: "delegate_lock_release", command: delegation.CmdLockRelease,
+		description: "解除这个委托对已定案条目的锁定（不是返工闸门 unlock）：用户明确拍板变更定案后用，decision 是编号（逗号分隔），user_said 照抄用户原话。只对这一个委托生效，list 里可见。",
+		props:       []string{"id", "decision", "user_said", "machine"}, required: []string{"id", "decision", "user_said"}},
 	{name: "delegate_merge", command: delegation.CmdMerge,
 		description: "把各轮的改动在委托的每个仓库里提交到委托分支（先子模块、后主仓库）；不动源仓库，结果里写着怎样合回去。",
 		props:       []string{"id", "commit_message", "machine"}, required: []string{"id", "commit_message"}},
@@ -148,11 +180,11 @@ func (t tool) call(a Arguments) (delegation.Call, string, string) {
 	given := map[string]bool{
 		"machine": a.Machine != "", "id": a.ID != "", "role": a.Role != "", "message": a.Message != "",
 		"fresh": a.Fresh, "explore": a.Explore, "readback": a.Readback, "repo": a.Repo != "",
-		"name": a.Name != "", "title": a.Title != "", "verify_cmd": a.VerifyCommand != "",
+		"name": a.Name != "", "title": a.Title != "", "group": a.Group != "" || a.groupGiven, "verify_cmd": a.VerifyCommand != "",
 		"no_verify_cmd": a.NoVerify, "refresh": a.Refresh, "only": a.Only != "",
 		"commit_message": a.CommitMessage != "", "force": a.Force,
 		"reason_kind": a.ReasonKind != "", "reason": a.Reason != "", "user_said": a.UserSaid != "",
-		"all": a.All,
+		"decision": a.Decision != "", "all": a.All,
 	}
 	takes := map[string]bool{}
 	for _, p := range t.props {
@@ -183,6 +215,7 @@ func (t tool) call(a Arguments) (delegation.Call, string, string) {
 		Repo:          a.Repo,
 		Name:          a.Name,
 		Title:         a.Title,
+		Group:         a.Group,
 		VerifyCommand: a.VerifyCommand,
 		NoVerify:      a.NoVerify,
 		Refresh:       a.Refresh,
@@ -191,10 +224,11 @@ func (t tool) call(a Arguments) (delegation.Call, string, string) {
 		Force:         a.Force,
 		ReasonKind:    a.ReasonKind,
 		Reason:        a.Reason,
+		Decision:      a.Decision,
 		Machine:       a.Machine,
 		All:           a.All,
 	}
-	if t.command == delegation.CmdUnlock {
+	if t.command == delegation.CmdUnlock || t.command == delegation.CmdLockRelease {
 		call.Reason = a.UserSaid
 	}
 	if t.command == delegation.CmdList {

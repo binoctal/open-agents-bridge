@@ -462,6 +462,89 @@ func (e *Engine) CommanderHost(env []string) string {
 	return hostOf(baseURLOf(env))
 }
 
+// CommanderModel is the model a main session inherited from its environment:
+// the explicit model first, then the opus and sonnet slots ("" when none of
+// them carries one). An explicit opus, sonnet or haiku alias resolves through
+// its slot when the environment carries one; without one the real model
+// cannot be read and "" is returned. An alias that has no slot also means the
+// real model cannot be read, so "" is returned for it too.
+func (e *Engine) CommanderModel(env []string) string {
+	for _, name := range modelPins[:3] {
+		model := envValue(env, name)
+		if model == "" {
+			continue
+		}
+		if name == modelPins[0] && commanderAlias(model) {
+			if slot := commanderAliasSlot(model); slot != "" {
+				return envValue(env, slot)
+			}
+			return ""
+		}
+		return model
+	}
+	return ""
+}
+
+// UnresolvedCommanderAlias is CommanderModelNamer's alias report: the alias
+// the explicit model names and the real name of its missing or blank slot.
+// An alias that has no slot reports "" as the variable.
+func (e *Engine) UnresolvedCommanderAlias(env []string) (string, string) {
+	model := envValue(env, modelPins[0])
+	if model == "" || !commanderAlias(model) {
+		return "", ""
+	}
+	alias := strings.ToLower(normalizeModel(model))
+	slot := commanderAliasSlot(model)
+	if slot == "" {
+		return alias, ""
+	}
+	if envValue(env, slot) != "" {
+		return "", ""
+	}
+	return alias, slot
+}
+
+// commanderAlias tells whether a model is one of the names Claude Code
+// resolves itself.
+func commanderAlias(model string) bool {
+	name := strings.ToLower(normalizeModel(model))
+	for _, alias := range modelAliases {
+		if name == alias {
+			return true
+		}
+	}
+	return false
+}
+
+// commanderAliasSlot is the variable an opus, sonnet or haiku alias resolves
+// through; fable, opusplan, default and non-alias names have none.
+func commanderAliasSlot(model string) string {
+	switch strings.ToLower(normalizeModel(model)) {
+	case "opus":
+		return modelPins[1]
+	case "sonnet":
+		return modelPins[2]
+	case "haiku":
+		return modelPins[3]
+	}
+	return ""
+}
+
+// envValue is the trimmed value of the first occurrence of a variable.
+func envValue(env []string, name string) string {
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, name+"="); ok {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// CommanderModelNames returns the variables CommanderModel reads, in order.
+func (e *Engine) CommanderModelNames() []string {
+	return append([]string(nil), modelPins[:3]...)
+}
+
 // SessionID is the id of the Claude Code session a process belongs to (its
 // envSessionID): the session a delegation command or an MCP tool call runs
 // in, "" outside one.

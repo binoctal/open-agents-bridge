@@ -211,6 +211,43 @@ func TestStatCarriesTheTitle(t *testing.T) {
 	}
 }
 
+// The group is what the web groups the rows by; it is normalized like the
+// record keeps it, and a delegation without one sends no field at all.
+func TestStatCarriesTheGroupWhenThereIsOne(t *testing.T) {
+	_, d := statsRig(t)
+	start := time.Now()
+	ended := Run{DelegationID: d.ID, Number: 1, Role: RoleImplementer, Status: StatusCompleted, StartedAt: &start, EndedAt: &start, Finished: true}
+	open := Run{DelegationID: d.ID, Number: 2, Role: RoleImplementer, Status: StatusRunning, StartedAt: &start}
+
+	st, _ := StatFromRun(d, ended)
+	if blob, _ := json.Marshal(st); strings.Contains(string(blob), "delegationGroup") {
+		t.Fatalf("a groupless delegation sent a group: %s", blob)
+	}
+	openStat, ok := StatOfOpenRun(d, open, time.Now())
+	if !ok {
+		t.Fatal("an open round made no stat")
+	}
+	if blob, _ := json.Marshal(openStat); strings.Contains(string(blob), "delegationGroup") {
+		t.Fatalf("a groupless open row sent a group: %s", blob)
+	}
+
+	d.Group = "  日志\n改进  "
+	st, _ = StatFromRun(d, ended)
+	if st.DelegationGroup != "日志 改进" {
+		t.Fatalf("ended stat group = %q", st.DelegationGroup)
+	}
+	if blob, _ := json.Marshal(st); !strings.Contains(string(blob), `"delegationGroup":"日志 改进"`) {
+		t.Fatalf("the ended row's group is not on the wire: %s", blob)
+	}
+	openStat, _ = StatOfOpenRun(d, open, time.Now())
+	if openStat.DelegationGroup != "日志 改进" {
+		t.Fatalf("open stat group = %q", openStat.DelegationGroup)
+	}
+	if blob, _ := json.Marshal(openStat); !strings.Contains(string(blob), `"delegationGroup":"日志 改进"`) {
+		t.Fatalf("the open row's group is not on the wire: %s", blob)
+	}
+}
+
 func TestNormalizeTitleKeepsOneShortLine(t *testing.T) {
 	long := strings.Repeat("长", TitleMaxRunes+5)
 	for in, want := range map[string]string{

@@ -40,7 +40,13 @@ func (e *Entry) merge(ctx context.Context, req EntryRequest, out replyWriter) {
 		_ = out.result(res)
 		return
 	}
-	done, err := workspace.CommitRepos(ctx, d.MergeOrder(), req.CommitMessage)
+	precheck := checkLockedMerge(d)
+	if reason := precheck.refusalReason(); reason != "" {
+		res.Reason = reason
+		_ = out.result(res)
+		return
+	}
+	done, err := workspace.CommitRepos(ctx, d.MergeOrder(), precheck.commitMessage(req.CommitMessage, d.ID))
 	if done != nil {
 		res.Repos = done
 	}

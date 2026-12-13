@@ -123,13 +123,16 @@ type Call struct {
 	Repo    string
 	Name    string
 	Title   string
+	Group   string
 	// Machine is what -d named, "" when nothing did.
 	Machine string
 	// ReasonKind and Reason are decide's --reason-kind and --reason (ADR
 	// 0011). The reason text stays on this machine; only the kind is ever
-	// reported.
+	// reported. Reason is also unlock's and lock-release's user-said text;
+	// Decision is lock-release's comma-separated decision list.
 	ReasonKind string
 	Reason     string
+	Decision   string
 	// Args are the words after -- of `delegate open`.
 	Args []string
 	// All is list's --all. View is how list prints: ViewText (the default),
@@ -193,6 +196,7 @@ func (c *Client) Run(call Call) error {
 		Repo:          call.Repo,
 		Name:          call.Name,
 		Title:         call.Title,
+		Group:         call.Group,
 		Cwd:           dir,
 		VerifyCommand: call.VerifyCommand,
 		NoVerify:      call.NoVerify,
@@ -204,11 +208,17 @@ func (c *Client) Run(call Call) error {
 		All:           call.All,
 		ReasonKind:    call.ReasonKind,
 		Reason:        call.Reason,
+		Decision:      call.Decision,
 	}
-	// The platform the command's environment points at is the one the main
-	// session inherited: the bridge cannot see it, the command tells it.
+	// The platform and model the command's environment points at are the ones
+	// the main session inherited: the bridge cannot see them, the command
+	// tells it.
 	if c.Engine != nil {
 		req.CommanderHost = strings.TrimSpace(c.Engine.CommanderHost(c.Env))
+		req.CommanderModel = strings.TrimSpace(c.Engine.CommanderModel(c.Env))
+		if namer, ok := c.Engine.(engine.CommanderModelNamer); ok {
+			req.CommanderModelAlias, req.CommanderModelAliasVariable = namer.UnresolvedCommanderAlias(c.Env)
+		}
 		// The commander session the command runs in, if it runs in one: the
 		// gate and the spans report speak of it (ADR 0011).
 		req.SessionID = c.Engine.SessionID(c.Env)

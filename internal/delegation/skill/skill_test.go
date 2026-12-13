@@ -42,8 +42,8 @@ var credentialLooking = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9_-]{8,}`),
 }
 
-// subcommands are the seven delegation sub-commands the tool part explains.
-var subcommands = []string{"init", "start", "send", "status", "log", "cancel", "open"}
+// subcommands are the nine delegation sub-commands the tool part explains.
+var subcommands = []string{"init", "regroup", "lock-release", "start", "send", "status", "log", "cancel", "open"}
 
 // skillText returns the two layers of the skill: the ways of working and the
 // part about this tool.

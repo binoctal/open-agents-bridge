@@ -12,6 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/binoctal/open-agents-bridge/internal/delegation/claudecode"
 )
 
 // The command line side (`open-agents-bridge delegate …`) against the real
@@ -356,6 +359,126 @@ func TestClientEndsWithOneWhenTheRoundIsRefused(t *testing.T) {
 	}
 }
 
+// The command line reads the main session's model from the environment it
+// inherited and sends it with the platform host: on the same platform, a
+// different model starts the round.
+func TestClientCarriesTheCommanderModelToTheRoundCheck(t *testing.T) {
+	er := newEntryRig(t)
+	cc := newClient(t, er)
+	er.plan(RoleImplementer, script("first", "final 做完了"))
+	cc.Env = append(cc.Env, fakeBaseURL+"="+fakeThirdParty, fakeModel+"=glm-y")
+
+	if err := cc.Run(Call{Command: CmdStart, DelegationID: er.id, MessageFile: writeTask(t, wellFormed(Request{Role: RoleImplementer, Message: "first"}))}); err != nil {
+		t.Fatalf("start with another model on the same platform: %v", err)
+	}
+	var res Result
+	decode(t, json.RawMessage(lastOf(t, cc.outLines())), &res)
+	if res.Status != StatusCompleted || strings.Contains(res.Reason, "指挥者和执行者不能在同一个平台上") {
+		t.Fatalf("the round was refused although the models differ: %+v", res)
+	}
+}
+
+// An alias whose resolving variable is missing rides the same request as the
+// empty model, so the daemon's refusal can say which variable is missing.
+func TestClientCarriesAnUnresolvedCommanderAliasToTheRoundCheck(t *testing.T) {
+	er := newEntryRig(t)
+	cc := newClient(t, er)
+	cc.Engine = claudecode.New()
+	cc.Env = append(cc.Env, "ANTHROPIC_BASE_URL="+fakeThirdParty, "ANTHROPIC_MODEL=sonnet")
+
+	e := exitOf(t, cc.Run(Call{Command: CmdStart, DelegationID: er.id, MessageFile: writeTask(t, wellFormed(Request{Role: RoleImplementer, Message: "first"}))}))
+	if e.Code != ExitFailed {
+		t.Fatalf("the command ended with %d %q, want a refused round", e.Code, e.Message)
+	}
+	var res Result
+	decode(t, json.RawMessage(lastOf(t, cc.outLines())), &res)
+	for _, want := range []string{"主会话的模型是别名 sonnet", "ANTHROPIC_DEFAULT_SONNET_MODEL", "读不到实际模型"} {
+		if !strings.Contains(res.Reason, want) {
+			t.Fatalf("reason %q does not say %q", res.Reason, want)
+		}
+	}
+	if er.count(RoleImplementer) != 0 {
+		t.Error("a refused round started a model process")
+	}
+}
+
+// init carries the group the command line parsed into the entry request.
+func TestClientInitCarriesTheGroup(t *testing.T) {
+	er := newEntryRig(t)
+	cc := newClient(t, er)
+	var sent EntryRequest
+	cc.pipeTo(t, func(request string) string {
+		if err := json.Unmarshal([]byte(request), &sent); err != nil {
+			t.Errorf("the request is not JSON: %v", err)
+		}
+		return `{"type":"delegation","delegationId":"dl-a1b2c3"}` + "\n" +
+			`{"type":"result","result":{"command":"init","status":"ok"}}` + "\n"
+	})
+	if err := cc.Run(Call{Command: CmdInit, Group: "日志改进"}); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	if sent.Command != CmdInit || sent.Group != "日志改进" {
+		t.Fatalf("the request was %+v, want the group passed on", sent)
+	}
+}
+
+// regroup rewrites the group alone: the record read back has it normalized,
+// an empty one clears it, and the title and the merge and archive state are
+// byte for byte what they were. A delegation that does not exist fails the
+// command with a non-zero exit.
+func TestClientRegroupChangesOnlyTheGroup(t *testing.T) {
+	er := newEntryRig(t)
+	cc := newClient(t, er)
+	merged := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	archived := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	before, err := er.store.Load(er.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before.Title = "原有标题"
+	before.MergedAt = &merged
+	before.ArchivedAt = &archived
+	if err := er.store.Save(before); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cc.Run(Call{Command: CmdRegroup, DelegationID: er.id, Group: "  日志\n改进  第一期  "}); err != nil {
+		t.Fatalf("regroup: %v", err)
+	}
+	var res RegroupResult
+	decode(t, json.RawMessage(lastOf(t, cc.outLines())), &res)
+	if res.Status != "ok" || res.Group != "日志 改进 第一期" {
+		t.Fatalf("regroup result = %+v", res)
+	}
+	assertOnlyGroupChanged := func(wantGroup string) {
+		t.Helper()
+		got, err := er.store.Load(er.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Group != wantGroup || got.Title != before.Title || got.MergedAt == nil || !got.MergedAt.Equal(merged) ||
+			got.ArchivedAt == nil || !got.ArchivedAt.Equal(archived) {
+			t.Fatalf("record after regroup = %+v; want only group %q changed", got, wantGroup)
+		}
+	}
+	assertOnlyGroupChanged("日志 改进 第一期")
+
+	if err := cc.Run(Call{Command: CmdRegroup, DelegationID: er.id, Group: ""}); err != nil {
+		t.Fatalf("regroup clearing: %v", err)
+	}
+	assertOnlyGroupChanged("")
+
+	err = cc.Run(Call{Command: CmdRegroup, DelegationID: "dl-zzzzzz", Group: "日志改进"})
+	if exit := exitOf(t, err); exit.Code == 0 {
+		t.Fatal("regroup of a delegation that does not exist exited with 0")
+	}
+	var failure Failure
+	decode(t, json.RawMessage(lastOf(t, cc.outLines())), &failure)
+	if failure.Command != CmdRegroup || failure.Status != StatusFailed || failure.Reason == "" {
+		t.Fatalf("the last line of a missing delegation is %+v", failure)
+	}
+}
+
 // How a command ends follows its result: showing what was recorded is a
 // success whatever the round came to, following one to its end is not.
 func TestClientEndsByTheResult(t *testing.T) {
@@ -677,5 +800,157 @@ func TestClientDetachedStartEndsOnTheAcceptance(t *testing.T) {
 	}
 	if !sent.Detach || !sent.KeepRunning {
 		t.Fatalf("the request was detach=%v keepRunning=%v", sent.Detach, sent.KeepRunning)
+	}
+}
+
+// lock-release records each existing registry id once, with the user's words
+// and the time; releasing the same id again replaces the old entry instead of
+// adding another one.
+func TestClientLockReleaseRecordsAndReplaces(t *testing.T) {
+	er := newEntryRig(t)
+	writeRegistryIn(t, er.repo, `decisions:
+  - id: D1
+    decision: 宽度固定
+    guards: ["guard-one.test.ts"]
+    mode: block
+  - id: D2
+    decision: 颜色固定
+    guards: ["guard-two.test.ts"]
+    mode: block
+`)
+	cc := newClient(t, er)
+	call := Call{Command: CmdLockRelease, DelegationID: er.id, Decision: " D1, D2 ,D1 ", Reason: "  用户说宽度可以改成 64  "}
+	if err := cc.Run(call); err != nil {
+		t.Fatalf("lock-release: %v", err)
+	}
+	var res LockReleaseResult
+	decode(t, json.RawMessage(lastOf(t, cc.outLines())), &res)
+	if res.Status != "ok" || strings.Join(res.Released, ",") != "D1,D2" {
+		t.Fatalf("lock-release result = %+v", res)
+	}
+	d, err := er.store.Load(er.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.LockReleases) != 2 || d.LockReleases[0].ID != "D1" || d.LockReleases[1].ID != "D2" {
+		t.Fatalf("lockReleases = %+v", d.LockReleases)
+	}
+	if d.LockReleases[0].UserSaid != "用户说宽度可以改成 64" || d.LockReleases[0].At.IsZero() {
+		t.Fatalf("first release = %+v", d.LockReleases[0])
+	}
+
+	cc = newClient(t, er)
+	call.Decision, call.Reason = "D1", "用户改口说宽度用 80"
+	if err := cc.Run(call); err != nil {
+		t.Fatalf("lock-release again: %v", err)
+	}
+	d, err = er.store.Load(er.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.LockReleases) != 2 || d.LockReleases[0].ID != "D1" || d.LockReleases[0].UserSaid != "用户改口说宽度用 80" {
+		t.Fatalf("after replacement lockReleases = %+v", d.LockReleases)
+	}
+}
+
+// Missing decisions, empty user words, overlong words and malformed ids are
+// wrong command lines: exit 2 with the reason, before anything reaches the
+// bridge.
+func TestClientLockReleaseUsageErrors(t *testing.T) {
+	er := newEntryRig(t)
+	writeRegistryIn(t, er.repo, `decisions:
+  - id: D1
+    decision: 宽度固定
+    guards: ["guard-one.test.ts"]
+    mode: block
+`)
+	for _, c := range []struct {
+		name     string
+		decision string
+		userSaid string
+		want     string
+	}{
+		{"missing decision", "", "用户说可以改", "--decision"},
+		{"empty user words", "D1", "  \t ", "--user-said"},
+		{"user words too long", "D1", strings.Repeat("字", 501), "500"},
+		{"malformed decision", "D1,D/2", "用户说可以改", "字母、数字、下划线和连字符"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cc := newClient(t, er)
+			err := cc.Run(Call{Command: CmdLockRelease, DelegationID: er.id, Decision: c.decision, Reason: c.userSaid})
+			if exit := exitOf(t, err); exit.Code != ExitUsage {
+				t.Fatalf("exit = %d %q, want %d", exit.Code, exit.Message, ExitUsage)
+			}
+			var failure Failure
+			decode(t, json.RawMessage(lastOf(t, cc.outLines())), &failure)
+			if failure.Command != CmdLockRelease || failure.Status != StatusFailed || !strings.Contains(failure.Reason, c.want) {
+				t.Fatalf("failure = %+v, want reason saying %q", failure, c.want)
+			}
+		})
+	}
+}
+
+func TestClientLockReleaseMissingDelegation(t *testing.T) {
+	er := newEntryRig(t)
+	cc := newClient(t, er)
+	err := cc.Run(Call{Command: CmdLockRelease, DelegationID: "dl-zzzzzz", Decision: "D1", Reason: "用户说可以改"})
+	if exit := exitOf(t, err); exit.Code != ExitFailed {
+		t.Fatalf("exit = %d, want %d", exit.Code, ExitFailed)
+	}
+	var failure Failure
+	decode(t, json.RawMessage(lastOf(t, cc.outLines())), &failure)
+	if failure.Command != CmdLockRelease || failure.Status != StatusFailed || !strings.Contains(failure.Reason, "委托记录不存在") {
+		t.Fatalf("failure = %+v", failure)
+	}
+}
+
+// Only ids present in an active registry entry may be released. A retired
+// entry does not count, and the refusal says what can be released now.
+func TestClientLockReleaseUnknownDecisionAndRetired(t *testing.T) {
+	er := newEntryRig(t)
+	writeRegistryIn(t, er.repo, `decisions:
+  - id: D1
+    decision: 宽度固定
+    guards: ["guard-one.test.ts"]
+    mode: block
+  - id: D2
+    decision: 旧定案
+    guards: ["guard-two.test.ts"]
+    mode: block
+    retired: true
+`)
+	for _, id := range []string{"D9", "D2"} {
+		cc := newClient(t, er)
+		err := cc.Run(Call{Command: CmdLockRelease, DelegationID: er.id, Decision: id, Reason: "用户说可以改"})
+		if exit := exitOf(t, err); exit.Code != ExitFailed {
+			t.Fatalf("%s: exit = %d, want %d", id, exit.Code, ExitFailed)
+		}
+		var failure Failure
+		decode(t, json.RawMessage(lastOf(t, cc.outLines())), &failure)
+		if !strings.Contains(failure.Reason, "定案编号不在有效登记表里") || !strings.Contains(failure.Reason, "当前可解除：D1") {
+			t.Fatalf("%s: failure = %+v", id, failure)
+		}
+	}
+	if d, err := er.store.Load(er.id); err != nil || len(d.LockReleases) != 0 {
+		t.Fatalf("a refused release changed the record: %+v, %v", d.LockReleases, err)
+	}
+}
+
+// A registry that cannot be read proves nothing, so the release is refused
+// and the reason says where reading failed.
+func TestClientLockReleaseUnknownUnreadableRegistry(t *testing.T) {
+	er := newEntryRig(t)
+	if err := os.MkdirAll(filepath.Join(er.repo, "docs", "decisions", "LOCKED.yaml"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cc := newClient(t, er)
+	err := cc.Run(Call{Command: CmdLockRelease, DelegationID: er.id, Decision: "D1", Reason: "用户说可以改"})
+	if exit := exitOf(t, err); exit.Code != ExitFailed {
+		t.Fatalf("exit = %d, want %d", exit.Code, ExitFailed)
+	}
+	var failure Failure
+	decode(t, json.RawMessage(lastOf(t, cc.outLines())), &failure)
+	if !strings.Contains(failure.Reason, "登记表读不到") || !strings.Contains(failure.Reason, "LOCKED.yaml") {
+		t.Fatalf("failure = %+v", failure)
 	}
 }

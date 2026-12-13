@@ -39,6 +39,7 @@ type RunStat struct {
 	DelegationID        string    `json:"delegationId"`
 	DelegationName      string    `json:"delegationName"`
 	DelegationTitle     string    `json:"delegationTitle,omitempty"`
+	DelegationGroup     string    `json:"delegationGroup,omitempty"`
 	Project             string    `json:"project,omitempty"`
 	Run                 int       `json:"run"`
 	Role                string    `json:"role"`
@@ -96,6 +97,7 @@ func StatFromRun(d Delegation, run Run) (RunStat, bool) {
 		DelegationID:        d.ID,
 		DelegationName:      cutRunes(d.Name, maxStatName),
 		DelegationTitle:     NormalizeTitle(d.Title),
+		DelegationGroup:     NormalizeGroup(d.Group),
 		Project:             cutRunes(d.Project, maxStatProject),
 		Run:                 run.Number,
 		Role:                run.Role,
@@ -183,6 +185,7 @@ func StatOfOpenRun(d Delegation, run Run, now time.Time) (RunStat, bool) {
 		DelegationID:    d.ID,
 		DelegationName:  cutRunes(d.Name, maxStatName),
 		DelegationTitle: NormalizeTitle(d.Title),
+		DelegationGroup: NormalizeGroup(d.Group),
 		Project:         cutRunes(d.Project, maxStatProject),
 		Run:             run.Number,
 		Role:            run.Role,

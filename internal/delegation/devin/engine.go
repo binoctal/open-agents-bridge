@@ -164,6 +164,15 @@ func (e *Engine) ModelMatches(configured, reported string) bool {
 // CommanderHost is the interface host a main session inherited: none.
 func (e *Engine) CommanderHost([]string) string { return "" }
 
+// CommanderModel is the model a main session inherited: none.
+func (e *Engine) CommanderModel([]string) string { return "" }
+
+// CommanderModelNames returns the variables CommanderModel reads: none.
+func (e *Engine) CommanderModelNames() []string { return nil }
+
+// UnresolvedCommanderAlias reports none: Devin reads no commander model.
+func (e *Engine) UnresolvedCommanderAlias([]string) (string, string) { return "", "" }
+
 // SessionID is the id of the engine's session a process belongs to: Devin
 // does not tell its child processes.
 func (e *Engine) SessionID([]string) string { return "" }

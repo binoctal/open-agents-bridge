@@ -415,6 +415,70 @@ func TestHosts(t *testing.T) {
 	}
 }
 
+func TestCommanderModel(t *testing.T) {
+	e := New()
+	cases := []struct {
+		name string
+		env  []string
+		want string
+	}{
+		{"none", []string{"PATH=/x"}, ""},
+		{"explicit model", []string{"ANTHROPIC_MODEL=glm-5.4"}, "glm-5.4"},
+		{"opus slot", []string{"ANTHROPIC_DEFAULT_OPUS_MODEL=glm-opus"}, "glm-opus"},
+		{"sonnet slot", []string{"ANTHROPIC_DEFAULT_SONNET_MODEL=glm-sonnet"}, "glm-sonnet"},
+		{"explicit model wins", []string{"ANTHROPIC_MODEL=glm-main", "ANTHROPIC_DEFAULT_OPUS_MODEL=glm-opus", "ANTHROPIC_DEFAULT_SONNET_MODEL=glm-sonnet"}, "glm-main"},
+		{"sonnet alias resolves through its slot", []string{"ANTHROPIC_MODEL=sonnet", "ANTHROPIC_DEFAULT_SONNET_MODEL=claude-sonnet-4-6"}, "claude-sonnet-4-6"},
+		{"mixed-case sonnet alias resolves through its slot", []string{"ANTHROPIC_MODEL=Sonnet", "ANTHROPIC_DEFAULT_SONNET_MODEL=some-model"}, "some-model"},
+		{"sonnet alias without its slot", []string{"ANTHROPIC_MODEL=sonnet"}, ""},
+		{"opus alias without its slot", []string{"ANTHROPIC_MODEL=opus"}, ""},
+		{"haiku alias without its slot", []string{"ANTHROPIC_MODEL=haiku"}, ""},
+		{"sonnet alias with a blank slot", []string{"ANTHROPIC_MODEL=sonnet", "ANTHROPIC_DEFAULT_SONNET_MODEL=  "}, ""},
+		{"fable alias has no slot", []string{"ANTHROPIC_MODEL=fable"}, ""},
+		{"opusplan alias has no slot", []string{"ANTHROPIC_MODEL=opusplan"}, ""},
+		{"default alias has no slot", []string{"ANTHROPIC_MODEL=default"}, ""},
+		{"opus wins over sonnet", []string{"ANTHROPIC_DEFAULT_OPUS_MODEL=glm-opus", "ANTHROPIC_DEFAULT_SONNET_MODEL=glm-sonnet"}, "glm-opus"},
+		{"blank explicit model falls through", []string{"ANTHROPIC_MODEL=  ", "ANTHROPIC_DEFAULT_OPUS_MODEL=glm-opus"}, "glm-opus"},
+		{"blank opus falls through", []string{"ANTHROPIC_DEFAULT_OPUS_MODEL= ", "ANTHROPIC_DEFAULT_SONNET_MODEL=glm-sonnet"}, "glm-sonnet"},
+		{"value is trimmed", []string{"ANTHROPIC_MODEL=  glm-5.4[1m]  "}, "glm-5.4[1m]"},
+		{"all blank", []string{"ANTHROPIC_MODEL= ", "ANTHROPIC_DEFAULT_OPUS_MODEL= ", "ANTHROPIC_DEFAULT_SONNET_MODEL= "}, ""},
+		{"another variable is ignored", []string{"ANTHROPIC_MODEL_X=glm-x"}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := e.CommanderModel(c.env); got != c.want {
+				t.Errorf("CommanderModel(%v) = %q, want %q", c.env, got, c.want)
+			}
+		})
+	}
+}
+
+func TestUnresolvedCommanderAlias(t *testing.T) {
+	e := New()
+	cases := []struct {
+		name            string
+		env             []string
+		alias, variable string
+	}{
+		{"no model", []string{"PATH=/x"}, "", ""},
+		{"a full model", []string{"ANTHROPIC_MODEL=glm-5.4"}, "", ""},
+		{"an alias whose slot is set", []string{"ANTHROPIC_MODEL=sonnet", "ANTHROPIC_DEFAULT_SONNET_MODEL=claude-sonnet-4-6"}, "", ""},
+		{"sonnet without its slot", []string{"ANTHROPIC_MODEL=sonnet"}, "sonnet", "ANTHROPIC_DEFAULT_SONNET_MODEL"},
+		{"opus with a blank slot", []string{"ANTHROPIC_MODEL=opus", "ANTHROPIC_DEFAULT_OPUS_MODEL= "}, "opus", "ANTHROPIC_DEFAULT_OPUS_MODEL"},
+		{"a mixed-case alias is reported in its canonical form", []string{"ANTHROPIC_MODEL=Sonnet"}, "sonnet", "ANTHROPIC_DEFAULT_SONNET_MODEL"},
+		{"fable has no slot", []string{"ANTHROPIC_MODEL=fable"}, "fable", ""},
+		{"opusplan has no slot", []string{"ANTHROPIC_MODEL=opusplan"}, "opusplan", ""},
+		{"default has no slot", []string{"ANTHROPIC_MODEL=default"}, "default", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			alias, variable := e.UnresolvedCommanderAlias(c.env)
+			if alias != c.alias || variable != c.variable {
+				t.Errorf("UnresolvedCommanderAlias(%v) = %q, %q; want %q, %q", c.env, alias, variable, c.alias, c.variable)
+			}
+		})
+	}
+}
+
 // What a session reports for its model is a slot of the engine's own, never
 // the model: measured with the real engine (2026-11-28), three configured
 // names — livecheck-model, glm-livecheck-plus, claude-sonnet-4-6-livecheck —

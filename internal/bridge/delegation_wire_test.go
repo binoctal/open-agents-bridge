@@ -170,7 +170,12 @@ func (offWireEngine) ModelMatches(configured, reported string) bool {
 	return configured != "" && strings.TrimSpace(configured) == strings.TrimSpace(reported)
 }
 
-func (offWireEngine) CommanderHost([]string) string      { return "" }
+func (offWireEngine) CommanderHost([]string) string  { return "" }
+func (offWireEngine) CommanderModel([]string) string { return "" }
+func (offWireEngine) CommanderModelNames() []string  { return nil }
+func (offWireEngine) UnresolvedCommanderAlias([]string) (string, string) {
+	return "", ""
+}
 func (offWireEngine) SessionID([]string) string          { return "" }
 func (offWireEngine) ExecutorHost(engine.Profile) string { return "" }
 func (offWireEngine) IsOfficialHost(string) bool         { return true }

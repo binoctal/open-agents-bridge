@@ -179,6 +179,25 @@ func TestStoreRoundTripsRecords(t *testing.T) {
 	}
 }
 
+func TestStoreReadsARecordMadeBeforeGroups(t *testing.T) {
+	s := newTestStore(t)
+	id := "dl-a1b2c3"
+	if err := os.MkdirAll(s.Dir(id), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := `{"schema":1,"delegationId":"dl-a1b2c3","name":"open-agents","repoKey":"binoctal/open-agents","sourceRepo":"/home/nobody/code/open-agents","workspace":"/home/nobody/.open-agents-bridge/worktrees/binoctal__open-agents/delegate-open-agents-1790000000","branch":"delegate/open-agents-1790000000","baseCommit":"0123456789abcdef","maxRun":0,"createdAt":"2026-01-01T00:00:00Z"}`
+	if err := os.WriteFile(filepath.Join(s.Dir(id), "delegation.json"), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.Load(id)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if d.Group != "" {
+		t.Fatalf("Group = %q, want empty for a record made before groups", d.Group)
+	}
+}
+
 func TestStoreDropsWhatArrivesAfterTheRoundIsOver(t *testing.T) {
 	s := newTestStore(t)
 	run := testRun("dl-a1b2c3", 1, RoleImplementer, StatusRunning)

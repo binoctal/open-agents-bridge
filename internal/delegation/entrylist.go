@@ -22,6 +22,9 @@ type ListResult struct {
 	// directory is in no repository.
 	Project     string          `json:"project"`
 	Delegations []ListedProject `json:"delegations"`
+	// Groups are the totals of the delegations by their group, in the order
+	// each group first appears.
+	Groups []ListGroup `json:"groups"`
 	// Hidden counts the archived delegations left out (shown with --all).
 	Hidden int `json:"hidden"`
 	// Text is the stage view, for a person; Line is one line, for a status
@@ -32,10 +35,20 @@ type ListResult struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// ListGroup is how the delegations of one group stand.
+type ListGroup struct {
+	Name      string `json:"name"`
+	Total     int    `json:"total"`
+	Merged    int    `json:"merged"`
+	Running   int    `json:"running"`
+	Cancelled int    `json:"cancelled"`
+}
+
 // ListedProject is one delegation of the project, as stages.
 type ListedProject struct {
 	DelegationID string     `json:"delegationId"`
 	Title        string     `json:"title"`
+	Group        string     `json:"group"`
 	Name         string     `json:"name"`
 	CreatedAt    time.Time  `json:"createdAt"`
 	ArchivedAt   *time.Time `json:"archivedAt,omitempty"`
@@ -46,6 +59,9 @@ type ListedProject struct {
 	Stages []ListStage `json:"stages"`
 	// Problems are those of the round under way, or else of the latest one.
 	Problems []Problem `json:"problems"`
+	// LockReleases are the locked decisions released for this delegation
+	// (ADR 0018).
+	LockReleases []LockRelease `json:"lockReleases,omitempty"`
 	// Note says what the round under way waits for, when it waits.
 	Note string `json:"note,omitempty"`
 }
@@ -76,7 +92,7 @@ const (
 // newest first. It reads records only — no model, no cloud — and takes a
 // snapshot only of the delegations with a round under way.
 func (e *Entry) list(_ context.Context, req EntryRequest, out replyWriter) {
-	res := ListResult{Command: CmdList, Status: "ok", Delegations: []ListedProject{}}
+	res := ListResult{Command: CmdList, Status: "ok", Delegations: []ListedProject{}, Groups: []ListGroup{}}
 	dir := req.Cwd
 	if dir != "" {
 		res.Project = projectOf(dir)
@@ -109,6 +125,7 @@ func (e *Entry) list(_ context.Context, req EntryRequest, out replyWriter) {
 		}
 		res.Delegations = append(res.Delegations, e.listed(d))
 	}
+	res.Groups = summarizeGroups(res.Delegations)
 	res.Text = listText(res)
 	res.Line = listLine(res)
 	switch {
@@ -153,8 +170,8 @@ func within(dir, root string) bool {
 // not ended, that round.
 func (e *Entry) listed(d Delegation) ListedProject {
 	lp := ListedProject{
-		DelegationID: d.ID, Title: d.Title, Name: d.Name, CreatedAt: d.CreatedAt,
-		ArchivedAt: d.ArchivedAt, MergedAt: d.MergedAt,
+		DelegationID: d.ID, Title: d.Title, Group: d.Group, Name: d.Name, CreatedAt: d.CreatedAt,
+		ArchivedAt: d.ArchivedAt, MergedAt: d.MergedAt, LockReleases: d.LockReleases,
 		Stages: []ListStage{}, Problems: []Problem{},
 	}
 	runs, _ := e.opt.Records.Runs(d.ID)
@@ -340,6 +357,68 @@ func listTitle(lp ListedProject) string {
 	return lp.Name
 }
 
+// listGroupName is the group a delegation is listed under; one without a
+// group is under 未分组.
+func listGroupName(group string) string {
+	if group == "" {
+		return "未分组"
+	}
+	return group
+}
+
+// listStatus is the state word of one delegation in the list.
+func listStatus(lp ListedProject) string {
+	switch {
+	case lp.State == ListStateActive:
+		return "在跑"
+	case lp.MergedAt != nil:
+		if lp.ArchivedAt == nil {
+			return "已合并（待归档）"
+		}
+		return "已合并"
+	case len(lp.Stages) > 0 && lp.Stages[len(lp.Stages)-1].Status == StatusCancelled:
+		return "已取消"
+	}
+	return "等指挥者"
+}
+
+// summarizeGroups counts the delegations of each group. The groups are in
+// the order their newest delegation first appears in the list.
+func summarizeGroups(delegations []ListedProject) []ListGroup {
+	groups := []ListGroup{}
+	index := map[string]int{}
+	for _, lp := range delegations {
+		name := listGroupName(lp.Group)
+		at, ok := index[name]
+		if !ok {
+			at = len(groups)
+			index[name] = at
+			groups = append(groups, ListGroup{Name: name})
+		}
+		g := &groups[at]
+		g.Total++
+		switch {
+		case lp.State == ListStateActive:
+			g.Running++
+		case lp.MergedAt != nil:
+			g.Merged++
+		case len(lp.Stages) > 0 && lp.Stages[len(lp.Stages)-1].Status == StatusCancelled:
+			g.Cancelled++
+		}
+	}
+	return groups
+}
+
+// lockReleasesText is the one visible line of a delegation's releases. The
+// user's words are shortened for the list; the record keeps them whole.
+func lockReleasesText(releases []LockRelease) string {
+	parts := make([]string, 0, len(releases))
+	for _, release := range releases {
+		parts = append(parts, release.ID+"「"+truncateRunes(release.UserSaid, 30)+"」")
+	}
+	return strings.Join(parts, "、")
+}
+
 // listText is the stage view of a project, for a person.
 func listText(res ListResult) string {
 	var b strings.Builder
@@ -358,17 +437,30 @@ func listText(res ListResult) string {
 		fmt.Fprintf(&b, "（另有 %d 个已归档，--all 显示）", res.Hidden)
 	}
 	b.WriteString("\n")
-	for _, lp := range res.Delegations {
-		fmt.Fprintf(&b, "\n%s  %s\n  %s\n", lp.DelegationID, listTitle(lp), stagesText(lp))
-		if lp.Note != "" {
-			fmt.Fprintf(&b, "  等待：%s\n", lp.Note)
-		}
-		if len(lp.Problems) > 0 {
-			details := make([]string, 0, len(lp.Problems))
-			for _, p := range lp.Problems {
-				details = append(details, p.Detail)
+	groups := res.Groups
+	if len(groups) == 0 && len(res.Delegations) > 0 {
+		groups = summarizeGroups(res.Delegations)
+	}
+	for _, group := range groups {
+		fmt.Fprintf(&b, "\n归属：%s（%d 个，已合并 %d，在跑 %d）\n", group.Name, group.Total, group.Merged, group.Running)
+		for _, lp := range res.Delegations {
+			if listGroupName(lp.Group) != group.Name {
+				continue
 			}
-			fmt.Fprintf(&b, "  遇到的问题：%s\n", strings.Join(details, "；"))
+			fmt.Fprintf(&b, "%s  %s  状态：%s\n  %s\n", lp.DelegationID, listTitle(lp), listStatus(lp), stagesText(lp))
+			if len(lp.LockReleases) > 0 {
+				fmt.Fprintf(&b, "  已解除定案：%s\n", lockReleasesText(lp.LockReleases))
+			}
+			if lp.Note != "" {
+				fmt.Fprintf(&b, "  等待：%s\n", lp.Note)
+			}
+			if len(lp.Problems) > 0 {
+				details := make([]string, 0, len(lp.Problems))
+				for _, p := range lp.Problems {
+					details = append(details, p.Detail)
+				}
+				fmt.Fprintf(&b, "  遇到的问题：%s\n", strings.Join(details, "；"))
+			}
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
