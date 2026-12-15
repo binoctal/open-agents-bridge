@@ -1254,6 +1254,7 @@ func (m *Manager) resultOf(run Run) Result {
 		LockedTouched:           run.LockedTouched,
 		LoopSignals:             run.LoopSignals,
 		CardChanged:             run.CardChanged,
+		ModelChange:             run.ModelChange,
 		Reason:                  run.Reason,
 		Record:                  m.opt.Store.RunPath(run.DelegationID, run.Number, run.Role),
 		ElapsedMs:               run.ElapsedMs,

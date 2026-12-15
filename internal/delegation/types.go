@@ -116,9 +116,10 @@ type Identity struct {
 // RoleConfig is one row of the card: engine, identity and model. All four
 // roles have the same shape.
 type RoleConfig struct {
-	Engine   string   `json:"engine"`
-	Identity Identity `json:"identity"`
-	Model    string   `json:"model"`
+	Engine      string   `json:"engine"`
+	Identity    Identity `json:"identity"`
+	Model       string   `json:"model"`
+	TrackLatest bool     `json:"trackLatest,omitempty"`
 }
 
 // Templates are the three prompts the cloud holds. Each must carry exactly
@@ -425,6 +426,9 @@ func CardChanges(last *PinnedCard, cfg *Config) []string {
 		if a.Model != b.Model {
 			out = append(out, name+"的模型："+orDash(a.Model)+" → "+orDash(b.Model))
 		}
+		if a.TrackLatest != b.TrackLatest {
+			out = append(out, name+"的跟最新设置改了")
+		}
 	}
 	if old.TimeoutMinutes != cur.TimeoutMinutes {
 		out = append(out, fmt.Sprintf("单轮时限：%d 分钟 → %d 分钟", old.TimeoutMinutes, cur.TimeoutMinutes))
@@ -607,7 +611,8 @@ type Run struct {
 	// LoopSignals: see Result.
 	LoopSignals []LoopSignal `json:"loopSignals,omitempty"`
 	// CardChanged: see Result.
-	CardChanged []string `json:"cardChanged,omitempty"`
+	CardChanged []string     `json:"cardChanged,omitempty"`
+	ModelChange *ModelChange `json:"modelChange,omitempty"`
 	// QuotaPauses are the times the round waited for the engine's usage
 	// budget (ADR 0008); PausedMs is how long it waited in all, which does
 	// not count toward its time limit. ResumeAt is set while it waits.
@@ -676,7 +681,8 @@ type Result struct {
 	// CardChanged lists what of the delegation page's card changed since the
 	// delegation's last round; this round already ran on the new card (hot
 	// reload). The commander relays it to the user.
-	CardChanged []string `json:"cardChanged,omitempty"`
+	CardChanged []string     `json:"cardChanged,omitempty"`
+	ModelChange *ModelChange `json:"modelChange,omitempty"`
 	// Gate is set when the rework gate held the round (StatusNeedsHuman).
 	Gate *Gate `json:"gate,omitempty"`
 	// QuotaPauses counts the round's waits for the usage budget. ResetAt

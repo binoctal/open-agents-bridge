@@ -198,6 +198,7 @@ func (e *Entry) readiness(ctx context.Context, req EntryRequest) Readiness {
 	// Which models each platform offers, and whether the configured one is
 	// among them. A platform without a list is no problem: the list is a
 	// check, not a requirement.
+	var implementerModel string
 	for _, role := range DelegatedRoles {
 		row, ok := cfg.Settings.Role(role)
 		if !ok {
@@ -208,18 +209,26 @@ func (e *Entry) readiness(ctx context.Context, req EntryRequest) Readiness {
 		if eng == nil {
 			entry.Note = "这个 bridge 不认识「" + row.Engine + "」这个引擎"
 		} else {
-			list := e.models.List(ctx, eng, cfg, role, nil)
+			list := e.models.list(ctx, eng, cfg, role, nil, eng.ProbesHostModels())
 			if list.Unverified {
 				entry.Note = list.Note
 			} else {
 				entry.Listed, entry.Total, entry.Models = true, list.Total, head(list.Models, MaxModelsListed)
-				if problem := CheckModel(eng, row.Model, list); problem != "" {
+				change, problem := resolveModel(eng, row, list)
+				if change != nil {
+					row.Model = change.To
+					entry.Note = change.Text
+				}
+				if problem != "" {
 					entry.Available = false
 					fail(CheckConfig, "「"+RoleName(role)+"」"+problem, nil, hintSettings)
 				}
 			}
 		}
 		res.Models[role] = entry
+		if role == RoleImplementer {
+			implementerModel = row.Model
+		}
 	}
 
 	// Where the main session sits, next to what the commander row says. Both
@@ -232,8 +241,7 @@ func (e *Entry) readiness(ctx context.Context, req EntryRequest) Readiness {
 	}
 	if eng := engines[RoleImplementer]; eng != nil {
 		if p, ok := cfg.Profile(RoleImplementer); ok {
-			row, _ := cfg.Settings.Role(RoleImplementer)
-			if refusal := CheckCommander(eng, req.CommanderHost, req.CommanderModel, req.CommanderModelAlias, req.CommanderModelAliasVariable, engineProfile(p), row.Model); refusal != "" {
+			if refusal := CheckCommander(eng, req.CommanderHost, req.CommanderModel, req.CommanderModelAlias, req.CommanderModelAliasVariable, engineProfile(p), implementerModel); refusal != "" {
 				notice("现在运行 delegate start 或 delegate send --role implementer 会被拒绝：" + refusal)
 			}
 		}

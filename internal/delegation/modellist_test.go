@@ -5,7 +5,105 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/binoctal/open-agents-bridge/internal/delegation/devin"
 )
+
+func TestResolveSelectableModel(t *testing.T) {
+	eng := devin.New()
+	const base = "swe-2-1-"
+	for _, tc := range []struct {
+		model   string
+		latest  bool
+		options []string
+		want    string
+	}{
+		{"medium", false, []string{"high", "low"}, "high"},
+		{"low", false, []string{"max", "medium"}, "medium"},
+		{"low", false, []string{"low", "high"}, ""},
+		{"low", true, []string{"low", "medium", "high", "xhigh"}, "xhigh"},
+		{"low", true, []string{"max-priority", "xhigh", "max", "low"}, "max"},
+		{"max-priority", true, []string{"max-priority", "max"}, "max"},
+		{"priority", false, []string{"high"}, "high"},
+		{"max", true, []string{"max-priority", "max", "high"}, ""},
+		{"flash-low", true, []string{"flash-high", "max"}, "flash-high"},
+	} {
+		row := RoleConfig{Model: base + tc.model, TrackLatest: tc.latest}
+		list := ModelList{}
+		for _, opt := range tc.options {
+			list.Models = append(list.Models, base+opt)
+		}
+		change, refusal := resolveModel(eng, row, list)
+		if refusal != "" || (tc.want == "") != (change == nil) || change != nil && change.To != base+tc.want {
+			t.Fatalf("%+v: change=%+v refusal=%s", tc, change, refusal)
+		}
+	}
+	for _, model := range []string{"swe-2-1-medium", "fusion-a-low"} {
+		list := ModelList{Models: []string{"swe-2-1-flash-high", "fusion-a-high"}}
+		if CheckModel(eng, model, list) == "" {
+			t.Fatalf("must refuse %s", model)
+		}
+	}
+}
+
+type selectableFake struct{ *fakeEngine }
+
+func (selectableFake) ProbesHostModels() bool { return true }
+
+func (selectableFake) ModelFamily(id string) (string, int, bool, bool) {
+	return devin.New().ModelFamily(id)
+}
+
+func TestSelectableHostModelLists(t *testing.T) {
+	eng := selectableFake{newFakeEngine(t)}
+	eng.models[""] = []string{"swe-2-1-high"}
+	cfg := validConfig()
+	cfg.Profiles = nil
+	cfg.Settings = withSource(cfg.Settings, RoleImplementer, IdentityGlobal, "swe-2-1-medium")
+	cfg.Settings = withSource(cfg.Settings, RoleCommander, IdentityHostLogin, "swe-2-1-medium")
+	for _, role := range []string{RoleImplementer, RoleCommander} {
+		list := (&ModelCache{}).List(context.Background(), eng, cfg, role, nil)
+		change, refusal := resolveModel(eng, cfg.Settings.Roles[role], list)
+		if list.Unverified || refusal != "" || change == nil || change.To != "swe-2-1-high" {
+			t.Fatalf("%s: %+v %+v %s", role, list, change, refusal)
+		}
+	}
+}
+
+func TestRoundRefreshesSelectableModels(t *testing.T) {
+	r := newRig(t)
+	r.m.opt.Engines[r.eng.ID()] = selectableFake{r.eng}
+	cfg := r.copyConfig()
+	row := cfg.Settings.Roles[RoleImplementer]
+	row.Model = "swe-2-1-medium"
+	cfg.Settings.Roles[RoleImplementer] = row
+	r.setConfig(cfg)
+	r.eng.models[profileImplementer] = []string{"swe-2-1-high", "swe-2-1-low"}
+	first := r.wait(r.submit(RoleImplementer, "first"))
+	assertStatus(t, first, StatusCompleted)
+	if first.ModelChange == nil || first.ModelChange.Text != "由 swe-2-1-medium 顶替为 swe-2-1-high（平台清单变化）" || first.Model == nil || *first.Model != "swe-2-1-high" {
+		t.Fatalf("first: %+v", first)
+	}
+	row.TrackLatest = true
+	cfg.Settings.Roles[RoleImplementer] = row
+	r.setConfig(cfg)
+	r.eng.models[profileImplementer] = []string{"swe-2-1-medium", "swe-2-1-max"}
+	second := r.wait(r.submit(RoleImplementer, "second"))
+	assertStatus(t, second, StatusCompleted)
+	if second.ModelChange == nil || second.ModelChange.Text != "跟最新：swe-2-1-medium → swe-2-1-max" || second.Model == nil || *second.Model != "swe-2-1-max" {
+		t.Fatalf("second: %+v", second)
+	}
+	d, err := r.store.Load(r.id)
+	if err != nil || d.Pinned.Settings.Roles[RoleImplementer] != row {
+		t.Fatalf("card changed: %+v, %v", d, err)
+	}
+	r.eng.listErr = errFakeList
+	list := r.m.models.list(context.Background(), r.eng, cfg, RoleImplementer, nil, true)
+	change, refusal := resolveModel(selectableFake{r.eng}, row, list)
+	if !list.Unverified || len(list.Models) != 0 || change != nil || refusal != "" {
+		t.Fatalf("unverified: %+v %+v %s", list, change, refusal)
+	}
+}
 
 func TestCheckModel(t *testing.T) {
 	eng := newFakeEngine(t)

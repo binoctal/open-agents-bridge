@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -231,6 +232,7 @@ type runner struct {
 	loops *loopTracker
 	// cardChanged: what of the card changed since the last round (recordCard).
 	cardChanged []string
+	modelChange *ModelChange
 
 	// hits counts the round's runs into the usage budget since the model
 	// last did something (progressed); pauses are its waits for the budget
@@ -413,13 +415,6 @@ func (r *runner) prepare() {
 		r.raise(StatusRefused, DescribeIdentityProblems(problems))
 	}
 
-	// 4. The configured model must be one the platform offers, as far as
-	// the platform says.
-	if refusal := CheckModel(r.eng, r.row.Model, r.m.models.List(r.ctx, r.eng, r.cfg, r.req.Role, nil)); refusal != "" {
-		r.stopping()
-		r.raise(StatusRefused, refusal)
-	}
-
 	// 5. The git hooks of this round must be in place before any terminal
 	// opens: a hook that cannot be installed stops the round.
 	if err := r.m.opt.Hooks.Install(r.hooks, r.gitDirs()); err != nil {
@@ -546,10 +541,25 @@ func (r *runner) loadConfig() {
 	r.mode = mode
 	r.limit = time.Duration(cfg.Settings.TimeoutMinutes) * timeoutUnit
 	r.deadline = r.started.Add(r.limit + r.pausedFor)
-	r.key, _ = RoleKey(cfg, r.eng, r.req.Role)
+	list := r.m.models.list(r.ctx, r.eng, cfg, r.req.Role, nil, true)
+	change, refusal := resolveModel(r.eng, row, list)
+	if refusal != "" {
+		r.stopping()
+		r.raise(StatusRefused, refusal)
+	}
+	if change != nil {
+		// Keep the card snapshot and shared config untouched.
+		r.modelChange = change
+		r.row.Model = change.To
+		effective := *cfg
+		effective.Settings.Roles = maps.Clone(cfg.Settings.Roles)
+		effective.Settings.Roles[r.req.Role] = r.row
+		r.cfg = &effective
+	}
+	r.key, _ = RoleKey(r.cfg, r.eng, r.req.Role)
 
 	r.j.show(func(v *liveView) { v.limitMs = r.limit.Milliseconds() })
-	r.stream.Header(r.req.DelegationID, r.n, row.Model, r.limit)
+	r.stream.Header(r.req.DelegationID, r.n, r.row.Model, r.limit)
 	r.headed = true
 }
 
@@ -1643,6 +1653,7 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		res.LoopSignals = r.loops.list()
 	}
 	res.CardChanged = r.cardChanged
+	res.ModelChange = r.modelChange
 	if len(res.CommandsDenied) > MaxDeniedCommands {
 		res.CommandsDenied = res.CommandsDenied[:MaxDeniedCommands]
 		res.CommandsDeniedTruncated = true
@@ -1666,6 +1677,10 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		}
 	}
 	started, ended := r.started, now
+	configuredModel := r.row.Model
+	if r.modelChange != nil {
+		configuredModel = r.modelChange.From
+	}
 	run := Run{
 		DelegationID:          r.d.ID,
 		Number:                r.n,
@@ -1679,7 +1694,8 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		LockedTouched:         r.lockedTouched,
 		Session:               kind,
 		Model:                 r.modelNow,
-		ConfiguredModel:       r.row.Model,
+		ConfiguredModel:       configuredModel,
+		ModelChange:           res.ModelChange,
 		AuthKind:              r.authKind,
 		StartedAt:             &started,
 		EndedAt:               &ended,

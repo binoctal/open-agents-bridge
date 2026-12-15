@@ -166,6 +166,12 @@ func (offWireEngine) TaintedProcessEnv(env []string) []string {
 // are clean.
 func (offWireEngine) TaintedManagedSettings() ([]string, bool) { return nil, true }
 
+func (offWireEngine) ProbesHostModels() bool { return false }
+
+func (offWireEngine) ModelFamily(string) (string, int, bool, bool) {
+	return "", 0, false, false
+}
+
 func (offWireEngine) ModelMatches(configured, reported string) bool {
 	return configured != "" && strings.TrimSpace(configured) == strings.TrimSpace(reported)
 }

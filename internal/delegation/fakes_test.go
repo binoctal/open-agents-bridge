@@ -182,6 +182,12 @@ func (f *fakeEngine) TaintedManagedSettings() ([]string, bool) {
 	return keys, true
 }
 
+func (*fakeEngine) ProbesHostModels() bool { return false }
+
+func (*fakeEngine) ModelFamily(string) (string, int, bool, bool) {
+	return "", 0, false, false
+}
+
 func (f *fakeEngine) ModelMatches(configured, reported string) bool {
 	want := strings.TrimSpace(fakeSuffix.ReplaceAllString(strings.TrimSpace(configured), ""))
 	got := strings.TrimSpace(fakeSuffix.ReplaceAllString(strings.TrimSpace(reported), ""))
