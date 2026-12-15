@@ -103,6 +103,9 @@ type Engine interface {
 	// ModelMatches tells whether a model the session reported agrees with
 	// the configured one.
 	ModelMatches(configured, reported string) bool
+	// An empty family disables substitutions. Higher ranks win within a family.
+	ModelFamily(id string) (family string, rank int, medium, priority bool)
+	ProbesHostModels() bool
 
 	// CommanderHost is the interface host a main session inherited from its
 	// environment ("" when it inherited none).

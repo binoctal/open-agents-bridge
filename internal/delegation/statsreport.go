@@ -74,6 +74,8 @@ type RunStat struct {
 	// QuotaPauses is how many times the round waited for the engine's
 	// usage budget (ADR 0008).
 	QuotaPauses int `json:"quotaPauses,omitempty"`
+	// Only model labels and the change kind cross the stats channel.
+	ModelChange *ModelChange `json:"modelChange,omitempty"`
 }
 
 // StatUsed is the usage of one round on the stats channel.
@@ -106,6 +108,7 @@ func StatFromRun(d Delegation, run Run) (RunStat, bool) {
 		Session:             run.Session,
 		Model:               cutRunes(run.Model, maxStatModel),
 		ConfiguredModel:     cutRunes(run.ConfiguredModel, maxStatModel),
+		ModelChange:         statModelChange(run.ModelChange),
 		ElapsedMs:           run.ElapsedMs,
 		LimitMs:             run.LimitMs,
 		FilesChangedCount:   run.FilesChangedCount,
@@ -199,6 +202,13 @@ func StatOfOpenRun(d Delegation, run Run, now time.Time) (RunStat, bool) {
 		BriefRefusals:   d.BriefRefusals,
 		QuotaPauses:     len(run.QuotaPauses),
 	}, true
+}
+
+func statModelChange(change *ModelChange) *ModelChange {
+	if change == nil {
+		return nil
+	}
+	return &ModelChange{From: cutRunes(change.From, maxStatModel), To: cutRunes(change.To, maxStatModel), Latest: change.Latest}
 }
 
 // StatsReporter works out the stats of the rounds this machine ran. Nothing

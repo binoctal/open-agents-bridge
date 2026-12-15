@@ -51,6 +51,22 @@ type Engine struct {
 // New returns the engine.
 func New() *Engine { return &Engine{runSelectable: probeACPModels} }
 
+func (*Engine) ProbesHostModels() bool { return true }
+
+func (*Engine) ModelFamily(id string) (string, int, bool, bool) {
+	id = strings.ToLower(strings.TrimSpace(id))
+	if strings.HasPrefix(id, "fusion-") {
+		return "", 0, false, false
+	}
+	base := strings.TrimSuffix(id, "-priority")
+	for i, tier := range []string{"low", "medium", "high", "xhigh", "max"} {
+		if family, ok := strings.CutSuffix(base, "-"+tier); ok {
+			return family, i + 1, tier == "medium", base != id
+		}
+	}
+	return base, 0, false, base != id
+}
+
 var (
 	_ engine.Engine       = (*Engine)(nil)
 	_ engine.LocalSources = (*Engine)(nil)

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -37,9 +38,10 @@ type ModelList struct {
 	Note       string
 }
 
-// ModelCache keeps the model lists of one bridge run in memory. A list lives
-// as long as the role's configuration it was asked for: any change of the
-// profile's variables, the model or the engine asks again.
+// ModelCache keeps the model lists of one bridge run in memory. A cached
+// list is served while the role's configuration is unchanged and the caller
+// does not force a refresh; any change of the profile's variables, the model
+// or the engine asks again. Who forces a refresh, and why, is on list.
 type ModelCache struct {
 	mu    sync.Mutex
 	lists map[string]cachedList
@@ -59,7 +61,7 @@ func RoleKey(cfg *Config, eng engine.Engine, role string) (string, bool) {
 	}
 	var p Profile
 	source := ""
-	if IsLocalSource(row.Identity.Kind) {
+	if IsLocalSource(row.Identity.Kind) || (row.Identity.Kind == IdentityHostLogin && eng.ProbesHostModels()) {
 		// A local source: its identity is the source and the project.
 		source = row.Identity.Kind + ":" + cfg.Project
 	} else if p, ok = cfg.Profile(role); !ok {
@@ -79,10 +81,23 @@ func RoleKey(cfg *Config, eng engine.Engine, role string) (string, bool) {
 	return hex.EncodeToString(sum[:]), true
 }
 
-// List returns the model list of a role. The request goes out once per role
-// and configuration; it is not cut short when the caller goes away, so a
-// disconnect cannot leave a failed list cached.
+// List returns the model list of a role as the cheap read: an unchanged
+// configuration is served from the cache, without a refresh. Production
+// paths force a refresh through list below.
 func (c *ModelCache) List(ctx context.Context, eng engine.Engine, cfg *Config, role string, transport http.RoundTripper) ModelList {
+	return c.list(ctx, eng, cfg, role, transport, false)
+}
+
+// list is the one model-list entry point. refresh decides whether the cached
+// list of the very same configuration may be served: rounds (round.go) and
+// the readiness check of an engine with a probed model list
+// (entryreadiness.go) always refresh, because a platform's list can change
+// while the card stays the same — that drift is what substitution and
+// track-latest react to. A failed fetch is cached as the Unverified result,
+// so a later cheap read must not serve a stale list as verified. The request
+// is not cut short when the caller goes away, so only a finished fetch ever
+// reaches the cache.
+func (c *ModelCache) list(ctx context.Context, eng engine.Engine, cfg *Config, role string, transport http.RoundTripper, refresh bool) ModelList {
 	if ctx.Err() != nil {
 		return ModelList{Unverified: true, Note: ModelListUnavailable}
 	}
@@ -90,14 +105,15 @@ func (c *ModelCache) List(ctx context.Context, eng engine.Engine, cfg *Config, r
 	if !ok {
 		return ModelList{Unverified: true, Note: "这个角色还没有选身份档案"}
 	}
-	if row, _ := cfg.Settings.Role(role); IsLocalSource(row.Identity.Kind) {
+	if row, _ := cfg.Settings.Role(role); IsLocalSource(row.Identity.Kind) && !eng.ProbesHostModels() {
 		// The platform of a local source is in files of this machine; the
 		// bridge does not ask it for a list.
 		return ModelList{Unverified: true, Note: ModelListLocalSource}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if hit, ok := c.lists[role]; ok && hit.key == key {
+	hit := c.lists[role]
+	if !refresh && hit.key == key {
 		return hit.list.copy()
 	}
 	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), modelListTimeout)
@@ -135,21 +151,64 @@ func fetchModelList(ctx context.Context, eng engine.Engine, cfg *Config, role st
 // list to check against — and else the refusal, which names the configured
 // model and what the platform has instead.
 func CheckModel(eng engine.Engine, configured string, list ModelList) string {
+	_, refusal := resolveModel(eng, RoleConfig{Model: configured}, list)
+	return refusal
+}
+
+type ModelChange struct {
+	From   string `json:"from"`
+	To     string `json:"to"`
+	Latest bool   `json:"latest"`
+	Text   string `json:"text,omitempty"`
+}
+
+func resolveModel(eng engine.Engine, row RoleConfig, list ModelList) (*ModelChange, string) {
+	configured := row.Model
 	// No configured model: the role follows its config, nothing to check.
 	if list.Unverified || configured == "" {
-		return ""
+		return nil, ""
 	}
+	family, rank, _, priority := eng.ModelFamily(configured)
+	best, bestRank, bestPriority := "", -1, false
+	listed := false
 	for _, id := range list.Models {
-		if eng.ModelMatches(configured, id) {
-			return ""
+		// A tiered id must be present in full, not just as an alias of a priority id.
+		if rank > 0 || priority {
+			listed = listed || strings.EqualFold(id, configured)
+		} else {
+			listed = listed || eng.ModelMatches(configured, id)
 		}
+		if family == "" {
+			continue
+		}
+		f, score, medium, isPriority := eng.ModelFamily(id)
+		if f != family {
+			continue
+		}
+		if !row.TrackLatest && medium {
+			score = math.MaxInt
+		}
+		if score > bestRank || score == bestRank && bestPriority && !isPriority {
+			best, bestRank, bestPriority = id, score, isPriority
+		}
+	}
+	if listed && (!row.TrackLatest || best == "" || strings.EqualFold(best, configured)) {
+		return nil, ""
+	}
+	if best != "" {
+		change := &ModelChange{From: configured, To: best, Latest: row.TrackLatest}
+		change.Text = "由 " + configured + " 顶替为 " + best + "（平台清单变化）"
+		if row.TrackLatest {
+			change.Text = "跟最新：" + configured + " → " + best
+		}
+		return change, ""
 	}
 	message := "配置的模型「" + configured + "」不在这个平台的模型清单里。清单里有：" +
 		strings.Join(head(list.Models, MaxModelsListed), "、")
 	if list.Total > MaxModelsListed {
 		message += " 等共 " + strconv.Itoa(list.Total) + " 个"
 	}
-	return message + "。请到网页的「委托」页改成其中一个"
+	return nil, message + "。请到网页的「委托」页改成其中一个"
 }
 
 // head returns at most n items.

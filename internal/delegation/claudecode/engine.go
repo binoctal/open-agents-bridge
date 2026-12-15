@@ -440,6 +440,12 @@ func (e *Engine) ModelMatches(configured, reported string) bool {
 	return false
 }
 
+func (*Engine) ProbesHostModels() bool { return false }
+
+func (*Engine) ModelFamily(string) (string, int, bool, bool) {
+	return "", 0, false, false
+}
+
 // ModelIn keeps the model in what a session reported for itself. The engine
 // reports one of its own slots — default, opus, sonnet, haiku, fable — and
 // not the model it runs on: measured with the real engine (2026-11-28), three
