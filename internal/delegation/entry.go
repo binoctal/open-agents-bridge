@@ -72,10 +72,15 @@ const (
 	// CmdCriteria prints the criteria frozen at the first implementation
 	// round, withdrawn ones included, ready to paste into a message.
 	CmdCriteria = "criteria"
+	// CmdPlan reads, replaces or clears the commander plan of the command's
+	// project; CmdAuth records, lists or removes standing authorizations.
+	// Both are local records only: no gate, round or report consumes them.
+	CmdPlan = "plan"
+	CmdAuth = "auth"
 )
 
 // EntryCommands lists the commands in the order the help shows them.
-var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdWait, CmdStatus, CmdList, CmdCriteria, CmdLog, CmdCancel, CmdUnlock, CmdLockRelease, CmdDecide, CmdOpen, CmdMerge, CmdArchive, CmdPrune, CmdRegroup}
+var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdWait, CmdStatus, CmdList, CmdCriteria, CmdPlan, CmdAuth, CmdLog, CmdCancel, CmdUnlock, CmdLockRelease, CmdDecide, CmdOpen, CmdMerge, CmdArchive, CmdPrune, CmdRegroup}
 
 // Codes of an error reply. UNSUPPORTED means the command and the bridge do
 // not speak the same protocol.
@@ -183,6 +188,17 @@ type EntryRequest struct {
 	ReasonKind string `json:"reasonKind,omitempty"`
 	Reason     string `json:"reason,omitempty"`
 	Decision   string `json:"decision,omitempty"`
+	// PlanSet and PlanClear are plan's operations; PlanText is --set's whole
+	// text. AuthAdd and AuthRemove are auth's operations; AuthID is the
+	// record --remove names, Scope its scope, and Reason also carries auth's
+	// verbatim --user-said.
+	PlanSet    bool   `json:"planSet,omitempty"`
+	PlanClear  bool   `json:"planClear,omitempty"`
+	PlanText   string `json:"planText,omitempty"`
+	AuthAdd    bool   `json:"authAdd,omitempty"`
+	AuthRemove bool   `json:"authRemove,omitempty"`
+	AuthID     string `json:"authId,omitempty"`
+	Scope      string `json:"scope,omitempty"`
 }
 
 // problem says why a request cannot be served, with the code of the error
@@ -300,6 +316,41 @@ func (r EntryRequest) problem() (code, message string) {
 	case CmdList:
 		if r.Cwd != "" && !filepath.IsAbs(r.Cwd) {
 			return ErrCodeBadRequest, "cwd 必须是绝对路径：" + r.Cwd
+		}
+	case CmdPlan:
+		if r.Cwd != "" && !filepath.IsAbs(r.Cwd) {
+			return ErrCodeBadRequest, "cwd 必须是绝对路径：" + r.Cwd
+		}
+		switch {
+		case r.PlanSet && r.PlanClear:
+			return ErrCodeBadRequest, "--set 和 --clear 不能一起用"
+		case !r.PlanSet && r.PlanText != "":
+			return ErrCodeBadRequest, "计划文本只能随 --set 给出"
+		case r.PlanSet:
+			if err := validProjectPlanText(r.PlanText); err != nil {
+				return ErrCodeBadRequest, err.Error()
+			}
+		}
+	case CmdAuth:
+		switch {
+		case r.AuthAdd && r.AuthRemove:
+			return ErrCodeBadRequest, "--add 和 --remove 不能一起用"
+		case r.AuthAdd:
+			if r.AuthID != "" {
+				return ErrCodeBadRequest, "--add 不接 --id"
+			}
+			if err := validateStandingAuthorization(r.Scope, r.Reason); err != nil {
+				return ErrCodeBadRequest, err.Error()
+			}
+		case r.AuthRemove:
+			switch {
+			case !ValidStandingAuthorizationID(r.AuthID):
+				return ErrCodeBadRequest, "--remove 的 id 必须是 sa- 加 6 位小写字母数字"
+			case r.Scope != "" || r.Reason != "":
+				return ErrCodeBadRequest, "--remove 不接 --scope 或 --user-said"
+			}
+		case r.Scope != "" || r.Reason != "" || r.AuthID != "":
+			return ErrCodeBadRequest, "scope、user-said 和 id 只能随 --add 或 --remove 给出"
 		}
 	case CmdPreTool:
 		switch {
@@ -791,6 +842,10 @@ func (e *Entry) dispatch(ctx context.Context, req EntryRequest, out replyWriter,
 		e.list(ctx, req, out)
 	case CmdCriteria:
 		e.criteria(req, out)
+	case CmdPlan:
+		e.plan(req, out)
+	case CmdAuth:
+		e.auth(req, out)
 	case CmdPreTool:
 		e.preTool(ctx, req, out)
 	}
