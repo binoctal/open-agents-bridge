@@ -133,6 +133,12 @@ type Call struct {
 	ReasonKind string
 	Reason     string
 	Decision   string
+	Paths      string
+	Guards     string
+	Pins       string
+	Mode       string
+	ReviewBy   string
+	Source     string
 	// Args are the words after -- of `delegate open`.
 	Args []string
 	// All is list's --all. View is how list, plan and auth print: ViewText
@@ -220,6 +226,12 @@ func (c *Client) Run(call Call) error {
 		ReasonKind:    call.ReasonKind,
 		Reason:        call.Reason,
 		Decision:      call.Decision,
+		Paths:         call.Paths,
+		Guards:        call.Guards,
+		Pins:          call.Pins,
+		Mode:          call.Mode,
+		ReviewBy:      call.ReviewBy,
+		Source:        call.Source,
 		PlanSet:       call.PlanSet,
 		PlanClear:     call.PlanClear,
 		PlanText:      call.PlanText,
@@ -376,6 +388,9 @@ func (c *Client) finish(call Call, blob json.RawMessage, out, errw io.Writer, fa
 	if call.Command == CmdAuth {
 		return printAuth(call, blob, out, fail)
 	}
+	if call.Command == CmdDecisionList {
+		return printDecisionList(blob, out, fail)
+	}
 	fmt.Fprintln(out, string(blob))
 	var head answerHead
 	if err := json.Unmarshal(blob, &head); err != nil {
@@ -501,6 +516,25 @@ func MainSessionEnv(eng engine.Engine, inherited []string, reply map[string]stri
 		out = append(out, key+"="+reply[key])
 	}
 	return out
+}
+
+// printDecisionList prints the registry in the person-facing form. The JSON
+// result remains the protocol shape inside the bridge; the command line is
+// for reading the decisions themselves.
+func printDecisionList(blob json.RawMessage, out io.Writer, fail func(int, string, ...any) error) error {
+	var res DecisionListResult
+	if err := json.Unmarshal(blob, &res); err != nil {
+		return fail(ExitFailed, "bridge 的结果读不懂：%s", strings.TrimSpace(string(blob)))
+	}
+	if res.Status != "ok" {
+		return fail(ExitFailed, "%s", orEmpty(res.Reason, "状态是 "+res.Status))
+	}
+	text := res.Text
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	fmt.Fprint(out, text)
+	return nil
 }
 
 // printFailure writes the line a failed command ends with: the shape of a

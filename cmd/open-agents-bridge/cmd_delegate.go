@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/binoctal/open-agents-bridge/internal/config"
 	"github.com/binoctal/open-agents-bridge/internal/delegation"
@@ -332,6 +333,7 @@ alone (ADR 0018). Run it only after the user approved changing those
 decisions: --user-said carries their words, kept with the release and shown
 in delegate list. This is not the rework gate's unlock.`,
 			"machine", "id", "decision", "user-said"),
+		newDelegateDecisionCmd(),
 		delegateCommand("open [--id <id>] [-- <argument>...]",
 			"Start a main session the way the commander's row says",
 			`Starts a Claude Code main session in this directory, with the
@@ -794,6 +796,7 @@ type delegateFlags struct {
 	all, asJSON, asLine                                  bool
 	only, commitMessage                                  string
 	reasonKind, reason, userSaid, decision               string
+	paths, guards, pins, mode, reviewBy, source          string
 	setText, scope                                       string
 	clear, add, remove                                   bool
 	run                                                  int
@@ -818,7 +821,11 @@ func (f *delegateFlags) define(cmd *cobra.Command, name string) {
 	case "group":
 		flags.StringVar(&f.group, "group", "", "Thing the delegation belongs to, one line of at most 20 characters")
 	case "repo":
-		flags.StringVar(&f.repo, "repo", "", "Repository the workspace is made from, an absolute path (default: the repository of this directory)")
+		description := "Repository the workspace is made from, an absolute path (default: the repository of this directory)"
+		if strings.HasPrefix(cmd.Use, "add --id ") || strings.HasPrefix(cmd.Use, "retire --id ") || strings.HasPrefix(cmd.Use, "list [--id ") {
+			description = "Repository of the delegation by its rel (default: the main repository)"
+		}
+		flags.StringVar(&f.repo, "repo", "", description)
 	case "message":
 		flags.StringVar(&f.message, "message", "", "File the task is read from; - reads the standard input")
 	case "role":
@@ -867,6 +874,9 @@ func (f *delegateFlags) define(cmd *cobra.Command, name string) {
 		if strings.HasPrefix(cmd.Use, "auth ") {
 			description = "The user's exact words giving the standing authorization (stored unrewritten)"
 		}
+		if strings.HasPrefix(cmd.Use, "retire --id ") {
+			description = "The user's exact words retiring the locked decision (shown by decision list)"
+		}
 		flags.StringVar(&f.userSaid, "user-said", "", description)
 	case "set":
 		flags.StringVar(&f.setText, "set", "", "Replace the project plan with this whole text (1 to 4000 runes)")
@@ -879,7 +889,26 @@ func (f *delegateFlags) define(cmd *cobra.Command, name string) {
 	case "scope":
 		flags.StringVar(&f.scope, "scope", "", "What the standing authorization covers (at most 120 runes)")
 	case "decision":
-		flags.StringVar(&f.decision, "decision", "", "Locked decision ids to release, separated by commas (e.g. D1,D2)")
+		description := "Locked decision ids to release, separated by commas (e.g. D1,D2)"
+		if strings.HasPrefix(cmd.Use, "add --id ") {
+			description = "The locked decision itself, one line of at most 60 characters"
+		}
+		if strings.HasPrefix(cmd.Use, "retire --id ") {
+			description = "Id of the locked decision to retire (e.g. D1)"
+		}
+		flags.StringVar(&f.decision, "decision", "", description)
+	case "paths":
+		flags.StringVar(&f.paths, "paths", "", "Path globs the locked decision governs, separated by commas")
+	case "guards":
+		flags.StringVar(&f.guards, "guards", "", "Guard test path globs of the locked decision, separated by commas")
+	case "pins":
+		flags.StringVar(&f.pins, "pins", "", "Pinned facts as file:contains items, separated by commas")
+	case "mode":
+		flags.StringVar(&f.mode, "mode", "", "warn or block (default: warn)")
+	case "review-by":
+		flags.StringVar(&f.reviewBy, "review-by", "", "Date the locked decision should be reviewed by, YYYY-MM-DD")
+	case "source":
+		flags.StringVar(&f.source, "source", "", "Commit id or the user's words the locked decision comes from")
 	case "reason":
 		flags.StringVar(&f.reason, "reason", "", "One line saying why this session does the work itself (kept on this machine)")
 	}
@@ -890,6 +919,16 @@ func (f *delegateFlags) define(cmd *cobra.Command, name string) {
 // bridge.
 func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 	call := delegation.Call{Command: cmd.Name(), Machine: f.machine}
+	if cmd.Parent() != nil && cmd.Parent().Name() == "decision" {
+		switch cmd.Name() {
+		case "add":
+			call.Command = delegation.CmdDecisionAdd
+		case "list":
+			call.Command = delegation.CmdDecisionList
+		case "retire":
+			call.Command = delegation.CmdDecisionRetire
+		}
+	}
 	// No command takes a word of its own. `open` takes what follows --.
 	switch atDash := cmd.ArgsLenAtDash(); {
 	case atDash > 0:
@@ -908,6 +947,8 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 	call.Force, call.Confirm = f.force, f.yes
 	call.ReasonKind, call.Reason = f.reasonKind, f.reason
 	call.Decision = f.decision
+	call.Paths, call.Guards, call.Pins = f.paths, f.guards, f.pins
+	call.Mode, call.ReviewBy, call.Source = f.mode, f.reviewBy, f.source
 	call.All = f.all
 	call.PlanSet, call.PlanClear, call.PlanText = cmd.Flags().Changed("set"), f.clear, f.setText
 	call.AuthAdd, call.AuthRemove, call.AuthID, call.Scope = f.add, f.remove, f.id, f.scope
@@ -992,6 +1033,40 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 			}
 		case scopeGiven || userSaidGiven || idGiven:
 			return f.usage(cmd, "--scope, --user-said and --id go with --add or --remove")
+		}
+	case delegation.CmdDecisionAdd:
+		switch {
+		case f.id == "":
+			return f.usage(cmd, "--id is required: the id printed by delegate init")
+		case strings.TrimSpace(f.decision) == "":
+			return f.usage(cmd, "--decision is required: the locked decision in one line")
+		case utf8.RuneCountInString(strings.TrimSpace(f.decision)) > 60:
+			return f.usage(cmd, "--decision is over 60 characters")
+		case strings.TrimSpace(f.paths) == "":
+			return f.usage(cmd, "--paths is required: path globs, separated by commas")
+		case strings.TrimSpace(f.guards) == "":
+			return f.usage(cmd, "--guards is required: guard test path globs, separated by commas")
+		case f.mode != "" && f.mode != "warn" && f.mode != "block":
+			return f.usage(cmd, "--mode must be warn or block")
+		}
+		if f.reviewBy != "" {
+			if _, err := time.Parse("2006-01-02", f.reviewBy); err != nil {
+				return f.usage(cmd, "--review-by must be YYYY-MM-DD")
+			}
+		}
+	case delegation.CmdDecisionRetire:
+		switch {
+		case f.id == "":
+			return f.usage(cmd, "--id is required: the id printed by delegate init")
+		case strings.TrimSpace(f.decision) == "":
+			return f.usage(cmd, "--decision is required: the locked decision id to retire")
+		case strings.TrimSpace(f.userSaid) == "":
+			return f.usage(cmd, "--user-said is required: the user's exact words")
+		}
+		call.Reason = f.userSaid
+	case delegation.CmdDecisionList:
+		if f.repo != "" && f.id == "" {
+			return f.usage(cmd, "--repo only goes with --id: it names one repository of that delegation")
 		}
 	case delegation.CmdUnlock:
 		switch {
