@@ -383,6 +383,9 @@ type EntryReply struct {
 type RoundTicket interface {
 	Number() int
 	Role() string
+	// LockedBriefWarnings are the advisory brief-gate lines captured when the
+	// round was accepted.
+	LockedBriefWarnings() []string
 	Done() <-chan struct{}
 	Watch() (<-chan Event, func())
 	Result() Result

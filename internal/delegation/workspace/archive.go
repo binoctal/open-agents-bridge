@@ -30,6 +30,8 @@ type RepoState struct {
 	// or remote-tracking, contains the branch's last commit. It is true when
 	// the branch never moved.
 	Merged bool `json:"merged"`
+	// Tip is the branch's last commit when the branch still exists.
+	Tip string `json:"tip,omitempty"`
 }
 
 // Safe tells whether the worktree can go without losing work.
@@ -63,23 +65,36 @@ func StateOf(ctx context.Context, r RepoTree) (RepoState, error) {
 		st.Merged = true
 		return st, nil
 	}
+	st.Tip = tip
 	if tip == r.BaseCommit {
 		st.Merged = true
 		return st, nil
 	}
 	st.Changed = true
-	holders, err := gitOutputCtx(ctx, r.SourceRepo, "for-each-ref", "--contains", tip, "--format=%(refname)", "refs/heads", "refs/remotes")
+	merged, err := TipContainedElsewhere(ctx, r.SourceRepo, tip, r.Branch)
 	if err != nil {
 		return st, err
 	}
+	st.Merged = merged
+	return st, nil
+}
+
+// TipContainedElsewhere tells whether a commit is contained by a local or
+// remote-tracking ref other than the delegation branch itself. This is the
+// only merge shape StateOf can prove: a squash or rebase merge makes a new
+// commit and therefore does not contain the delegation branch tip.
+func TipContainedElsewhere(ctx context.Context, sourceRepo, tip, branch string) (bool, error) {
+	holders, err := gitOutputCtx(ctx, sourceRepo, "for-each-ref", "--contains", tip, "--format=%(refname)", "refs/heads", "refs/remotes")
+	if err != nil {
+		return false, err
+	}
 	for _, ref := range strings.Split(holders, "\n") {
 		ref = strings.TrimSpace(ref)
-		if ref != "" && ref != "refs/heads/"+r.Branch {
-			st.Merged = true
-			break
+		if ref != "" && ref != "refs/heads/"+branch {
+			return true, nil
 		}
 	}
-	return st, nil
+	return false, nil
 }
 
 // RemoveWorktree takes a worktree away from its source repository and from
