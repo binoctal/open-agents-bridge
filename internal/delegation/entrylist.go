@@ -71,6 +71,10 @@ type ListedProject struct {
 	// LockReleases are the locked decisions released for this delegation
 	// (ADR 0018).
 	LockReleases []LockRelease `json:"lockReleases,omitempty"`
+	// LockedMergedWarning is the post-merge locked-decision mark (ADR 0018).
+	LockedMergedWarning string `json:"lockedMergedWarning,omitempty"`
+	// LockedMergedNote says when the post-merge evidence cannot be recomputed.
+	LockedMergedNote string `json:"lockedMergedNote,omitempty"`
 	// Note says what the round under way waits for, when it waits.
 	Note string `json:"note,omitempty"`
 
@@ -209,9 +213,11 @@ func within(dir, root string) bool {
 // listed is one delegation as stages: its recorded rounds and, when one has
 // not ended, that round.
 func (e *Entry) listed(d Delegation) ListedProject {
+	lockedMark := postmergeLockedMarkOf(d, e.opt.Records)
 	lp := ListedProject{
 		DelegationID: d.ID, Title: d.Title, Group: d.Group, Name: d.Name, CreatedAt: d.CreatedAt,
 		ArchivedAt: d.ArchivedAt, MergedAt: d.MergedAt, LockReleases: d.LockReleases,
+		LockedMergedWarning: lockedMark.Warning, LockedMergedNote: lockedMark.Note,
 		Stages: []ListStage{}, Problems: []Problem{},
 	}
 	runs, _ := e.opt.Records.Runs(d.ID)
@@ -535,6 +541,12 @@ func listText(res ListResult) string {
 				continue
 			}
 			fmt.Fprintf(&b, "%s  %s  状态：%s\n  %s\n", lp.DelegationID, listTitle(lp), listStatus(lp), stagesText(lp))
+			if lp.LockedMergedWarning != "" {
+				fmt.Fprintf(&b, "  %s\n", lp.LockedMergedWarning)
+			}
+			if lp.LockedMergedNote != "" {
+				fmt.Fprintf(&b, "  %s\n", lp.LockedMergedNote)
+			}
 			if len(lp.LockReleases) > 0 {
 				fmt.Fprintf(&b, "  已解除定案：%s\n", lockReleasesText(lp.LockReleases))
 			}
@@ -629,8 +641,11 @@ func listLine(res ListResult) string {
 	if len(res.Delegations) == 0 {
 		return ""
 	}
-	var active []string
+	var active, warnings []string
 	for _, lp := range res.Delegations {
+		if lp.LockedMergedWarning != "" {
+			warnings = append(warnings, lp.LockedMergedWarning)
+		}
 		if lp.State != ListStateActive {
 			continue
 		}
@@ -645,9 +660,13 @@ func listLine(res ListResult) string {
 		active = append(active, item)
 	}
 	if len(active) == 0 {
-		return fmt.Sprintf("委托 %d 个，无在跑", len(res.Delegations))
+		line := fmt.Sprintf("委托 %d 个，无在跑", len(res.Delegations))
+		if len(warnings) > 0 {
+			line += " | " + strings.Join(warnings, " | ")
+		}
+		return line
 	}
-	return "委托 " + strings.Join(active, " | ")
+	return "委托 " + strings.Join(append(active, warnings...), " | ")
 }
 
 func truncateRunes(s string, n int) string {

@@ -364,6 +364,15 @@ type Delegation struct {
 	// MergedAt is when `merge` last committed the delegation's changes;
 	// rounds that ended before it no longer wait for a person (ADR 0009).
 	MergedAt *time.Time `json:"mergedAt,omitempty"`
+	// MergedLocked is the locked-decision touch snapshot taken by the last
+	// successful `merge` (ADR 0018). Nil means the record has no snapshot;
+	// a non-nil snapshot with no touches means the merge touched none.
+	MergedLocked *MergedLockedSnapshot `json:"mergedLocked,omitempty"`
+	// MergedTips are the delegation-branch tips resolved for the no-snapshot
+	// post-merge recomputation, keyed by repository key (falling back to the
+	// repository's relative place). They let that recomputation survive the
+	// branch being deleted after a manual merge. Nil means none was recorded.
+	MergedTips map[string]string `json:"mergedTips,omitempty"`
 	// Readback says the first implementation round must follow a readback
 	// the commander confirmed (init --readback, ADR 0007).
 	Readback bool `json:"readback,omitempty"`
@@ -537,6 +546,14 @@ type ResultDetails struct {
 	Overturns workspace.OverturnsEvidence `json:"overturns"`
 }
 
+// MergedLockedSnapshot is what a successful merge knew about the locked
+// decisions the delegation branch touched at that point (ADR 0018). The
+// separate structure lets a record tell "no snapshot was written" apart from
+// "the merge was checked and touched nothing".
+type MergedLockedSnapshot struct {
+	Touches []LockedTouch `json:"touches"`
+}
+
 // TestChanges lists the test files of every worktree that differ from the
 // delegation's base commits.
 func (d Delegation) TestChanges() ([]TestTouch, error) {
@@ -620,14 +637,15 @@ type Run struct {
 	// the verdict (AcceptanceOf).
 	Criteria    []Criterion `json:"criteria,omitempty"`
 	VerdictNote string      `json:"verdictNote,omitempty"`
-	// Escalations, EscalationNote, Suggestions, TestsTouched, LockedTouched
-	// and Details: see Result.
-	Escalations    []Escalation   `json:"escalations,omitempty"`
-	EscalationNote string         `json:"escalationNote,omitempty"`
-	Suggestions    []Suggestion   `json:"suggestions,omitempty"`
-	TestsTouched   []TestTouch    `json:"testsTouched,omitempty"`
-	LockedTouched  []LockedTouch  `json:"lockedTouched,omitempty"`
-	Details        *ResultDetails `json:"details,omitempty"`
+	// Escalations, EscalationNote, Suggestions, TestsTouched, LockedTouched,
+	// Details and LockedMergedWarning: see Result.
+	Escalations         []Escalation   `json:"escalations,omitempty"`
+	EscalationNote      string         `json:"escalationNote,omitempty"`
+	Suggestions         []Suggestion   `json:"suggestions,omitempty"`
+	TestsTouched        []TestTouch    `json:"testsTouched,omitempty"`
+	LockedTouched       []LockedTouch  `json:"lockedTouched,omitempty"`
+	Details             *ResultDetails `json:"details,omitempty"`
+	LockedMergedWarning string         `json:"lockedMergedWarning,omitempty"`
 	// LoopSignals: see Result.
 	LoopSignals []LoopSignal `json:"loopSignals,omitempty"`
 	// CardChanged: see Result.
@@ -708,6 +726,9 @@ type Result struct {
 	// Details is collapsible evidence that is not part of Problems. At this
 	// stage it carries only overturns, including a timeout or failure note.
 	Details *ResultDetails `json:"details,omitempty"`
+	// LockedMergedWarning repeats the post-merge locked-decision warning
+	// when this delegation was accepted for another round (ADR 0018).
+	LockedMergedWarning string `json:"lockedMergedWarning,omitempty"`
 	// LoopSignals are the patterns of the round that looked like going in
 	// circles (loopsignals.go). Whether one also ends the round follows the
 	// LoopCancel and explore-round rules there.

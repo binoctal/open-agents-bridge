@@ -168,6 +168,12 @@ type RemoteAcceptance struct {
 	Status    string  `json:"status"`
 	RequestID string  `json:"requestId"`
 	Source    *Source `json:"source,omitempty"`
+	// LockedMergedWarning repeats the post-merge locked-decision mark while
+	// it applies (ADR 0018).
+	LockedMergedWarning string `json:"lockedMergedWarning,omitempty"`
+	// LockedBriefWarnings are the advisory brief-gate lines captured when the
+	// round was accepted; they do not wait for the round's end to be visible.
+	LockedBriefWarnings []string `json:"lockedBriefWarnings,omitempty"`
 }
 
 // RemoteLog is the answer of a remote log: the round's record result plus the
