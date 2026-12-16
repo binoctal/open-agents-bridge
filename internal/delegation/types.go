@@ -679,7 +679,7 @@ type Result struct {
 	// as a failed check. EscalationNote says when some of them were dropped by
 	// the round's cap.
 	Escalations    []Escalation `json:"escalations,omitempty"`
-	EscalationNote string      `json:"escalationNote,omitempty"`
+	EscalationNote string       `json:"escalationNote,omitempty"`
 	// Suggestions are a reviewer's non-binding improvement notes, read from
 	// the json block of its answer. They are recorded only, never injected
 	// into a later round.
