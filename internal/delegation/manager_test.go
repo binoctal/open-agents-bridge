@@ -197,6 +197,35 @@ func TestRoundsRunOneAtATimeInOrder(t *testing.T) {
 	}
 }
 
+// A stale delegation record must not make a later round reuse a number: the
+// run records are the durable evidence of the numbers already handed out.
+func TestSubmitNumbersFromRunRecordsWhenMaxRunIsStale(t *testing.T) {
+	r := newRig(t)
+	r.plan(RoleImplementer, plans(
+		script("一", "sleep 800", "text 一完了"),
+		script("二", "text 二完了"),
+		script("三", "text 三完了")))
+	first := r.submit(RoleImplementer, "干一")
+	r.waitPrompt(RoleImplementer, 1)
+	second := r.submit(RoleImplementer, "干二")
+	if first.Number() != 1 || second.Number() != 2 {
+		t.Fatalf("first rounds = %d, %d; want 1, 2", first.Number(), second.Number())
+	}
+
+	d, err := r.store.Load(r.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.MaxRun = 1
+	if err := r.store.Save(d); err != nil {
+		t.Fatal(err)
+	}
+	third := r.submit(RoleImplementer, "干三")
+	if third.Number() != 3 {
+		t.Fatalf("round after a stale MaxRun = %d, want 3", third.Number())
+	}
+}
+
 // Eight rounds of a delegation may wait behind the one that runs; a ninth has
 // no place until a place frees up. Another delegation has a queue of its own
 // (ADR 0012).

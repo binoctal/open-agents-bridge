@@ -126,6 +126,120 @@ func CompareLockedCandidates(dir, base string, include func(string) bool) ([]Loc
 	return out, nil
 }
 
+// CompareLockedRefs compares the trees of two commits, using the second one
+// as both the HEAD and the final side of the returned changes. It is the
+// branch-tip form of CompareLockedCandidates: no worktree is needed, so a
+// merged delegation can still be checked after its worktree was archived.
+func CompareLockedRefs(dir, base, head string, include func(string) bool) ([]LockedCandidateChange, error) {
+	if strings.TrimSpace(base) == "" {
+		return nil, errors.New("没有给出基线提交，做不了定案守门比对")
+	}
+	if strings.TrimSpace(head) == "" {
+		return nil, errors.New("没有给出分支提交，做不了定案守门比对")
+	}
+	baseTree, err := lockedTree(dir, base)
+	if err != nil {
+		return nil, err
+	}
+	headTree, err := lockedTree(dir, head)
+	if err != nil {
+		return nil, err
+	}
+
+	seen := map[string]bool{}
+	for path := range baseTree {
+		seen[path] = true
+	}
+	for path := range headTree {
+		seen[path] = true
+	}
+	selected := map[string]bool{}
+	deletedCandidate := false
+	for path := range seen {
+		if include != nil && !include(path) {
+			continue
+		}
+		selected[path] = true
+		_, inHead := headTree[path]
+		if baseTree[path].mode != "" && !inHead {
+			deletedCandidate = true
+		}
+	}
+	if deletedCandidate {
+		for path := range seen {
+			if baseTree[path].mode == "" && headTree[path].mode != "" {
+				selected[path] = true
+			}
+		}
+	}
+	paths := make([]string, 0, len(selected))
+	for path := range selected {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+
+	out := make([]LockedCandidateChange, 0, len(paths))
+	for _, path := range paths {
+		baseState, err := lockedTreeState(dir, baseTree[path])
+		if err != nil {
+			return nil, err
+		}
+		headState, err := lockedTreeState(dir, headTree[path])
+		if err != nil {
+			return nil, err
+		}
+		if lockedSameState(baseState, headState) {
+			continue
+		}
+		out = append(out, LockedCandidateChange{Path: path, Base: baseState, Head: headState, Worktree: headState})
+	}
+	return out, nil
+}
+
+// LockedFileAt reads one file's state at a commit. A missing path is a zero
+// state, not an error.
+func LockedFileAt(dir, rev, path string) (LockedFileState, error) {
+	out, err := gitRun(dir, "ls-tree", "-z", rev, "--", path)
+	if err != nil {
+		return LockedFileState{}, err
+	}
+	want := filepath.ToSlash(path)
+	for _, item := range strings.Split(out, "\x00") {
+		if item == "" {
+			continue
+		}
+		meta, name, ok := strings.Cut(item, "\t")
+		if !ok {
+			return LockedFileState{}, fmt.Errorf("git ls-tree 输出读不懂：%q", item)
+		}
+		if filepath.ToSlash(name) != want {
+			continue
+		}
+		fields := strings.Fields(meta)
+		if len(fields) != 3 {
+			return LockedFileState{}, fmt.Errorf("git ls-tree 输出读不懂：%q", meta)
+		}
+		return lockedTreeState(dir, lockedTreeEntry{mode: fields[0], kind: fields[1], oid: fields[2]})
+	}
+	return LockedFileState{}, nil
+}
+
+// LockedFileContentAt reads the whole blob of one file at a commit. Unlike
+// the comparison states it is not capped: pins must answer whether a literal
+// is still there exactly as the worktree check does. A missing or non-blob
+// path reports present false.
+func LockedFileContentAt(dir, rev, path string) ([]byte, bool, error) {
+	state, err := LockedFileAt(dir, rev, path)
+	if err != nil || !state.Present || state.OID == "" || state.Mode == "160000" || strings.HasPrefix(state.Mode, "04") {
+		return nil, false, err
+	}
+	body, err := gitRun(dir, "cat-file", "blob", state.OID)
+	if err != nil {
+		return nil, true, err
+	}
+	return []byte(body), true, nil
+}
+
 type lockedTreeEntry struct {
 	mode, kind, oid string
 }
