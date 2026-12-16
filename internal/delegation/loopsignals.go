@@ -14,7 +14,9 @@ import (
 // Phase one only observes: a signal is a line in the stream, a field of the
 // result and of the record, and a number on the stats channel. Phase two —
 // ending the round at twice a threshold — stays off unless Options.LoopCancel
-// turns it on.
+// turns it on. An explore round is the one exception: reading the same file
+// at the read threshold ends it, because reading on in a circle is its whole
+// failure mode; repeated commands stay observations there.
 
 // Kinds of loop signal.
 const (
@@ -44,7 +46,11 @@ type LoopSignal struct {
 // loopTracker counts the calls of one round. It is used by the round's own
 // goroutine only.
 type loopTracker struct {
+	// explore is true only for a Request.Explore round: its repeat-read
+	// signal may end the round at the first threshold. readOnly is true for
+	// explore and readback rounds, whose long run without an edit is their job.
 	explore   bool
+	readOnly  bool
 	workspace string
 	// calls keeps what the updates of an open call said so far; a call is
 	// counted once, when it ends.
@@ -63,9 +69,10 @@ type loopCall struct {
 	kind, command, path string
 }
 
-func newLoopTracker(explore bool, workspace string) *loopTracker {
+func newLoopTracker(explore, readOnly bool, workspace string) *loopTracker {
 	return &loopTracker{
 		explore:   explore,
+		readOnly:  readOnly,
 		workspace: workspace,
 		calls:     map[string]*loopCall{},
 		reads:     map[string]int{},
@@ -76,7 +83,7 @@ func newLoopTracker(explore bool, workspace string) *loopTracker {
 
 // observe takes one tool call message. It returns a signal the first time a
 // pattern crosses its threshold (to be written as a line), and a reason when
-// a pattern reached twice its threshold (for phase two to act on).
+// the pattern reached the count at which its round may be ended.
 func (t *loopTracker) observe(tc protocol.ToolCall) (fresh *LoopSignal, over string) {
 	call := t.calls[tc.ID]
 	if call == nil {
@@ -115,9 +122,9 @@ func (t *loopTracker) observe(tc protocol.ToolCall) (fresh *LoopSignal, over str
 			fresh, over = t.note(LoopRepeatCommand, call.command, t.commands[call.command], loopCommandThreshold)
 		}
 	}
-	if t.explore {
-		// An explore round only reads; a long run without an edit is its
-		// job.
+	if t.readOnly {
+		// An explore or readback round only reads; a long run without an
+		// edit is its job.
 		return fresh, over
 	}
 	t.noEdit++
@@ -148,7 +155,14 @@ func (t *loopTracker) note(kind, target string, count, threshold int) (*LoopSign
 		s := t.signals[len(t.signals)-1]
 		fresh = &s
 	}
-	if count >= threshold*loopCancelFactor {
+	cancelAt := threshold * loopCancelFactor
+	if t.explore {
+		if kind != LoopRepeatRead {
+			return fresh, ""
+		}
+		cancelAt = threshold
+	}
+	if count >= cancelAt {
 		return fresh, loopReason(LoopSignal{Kind: kind, Target: target, Count: count})
 	}
 	return fresh, ""

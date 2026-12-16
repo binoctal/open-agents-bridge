@@ -110,12 +110,38 @@ func TestLoopSignalsSpareExploreRoundsTheNoEditCount(t *testing.T) {
 	}
 
 	// The same run in a working round is a signal.
-	tr := newLoopTracker(false, "")
+	tr := newLoopTracker(false, false, "")
 	for i := 0; i < loopNoEditThreshold; i++ {
 		tr.observe(endedCall(fmt.Sprintf("c%d", i), "read", fmt.Sprintf("f%d", i)))
 	}
 	if s := signalOf(tr.list(), LoopNoEdit, ""); s == nil || s.Count != loopNoEditThreshold {
 		t.Errorf("working round signals = %+v, want a no-edit signal at %d", tr.list(), loopNoEditThreshold)
+	}
+}
+
+// An explore round is ended at the fourth read of one file. A repeated
+// command is still only a signal: the explore round is read-only, and the
+// command may be the check it was asked to run.
+func TestExploreRoundStopsOnFourthReadOfOneFile(t *testing.T) {
+	r := newRig(t)
+	r.plan(RoleImplementer, loopScript("look", repeat(loopReadThreshold+2, "tool read src/app.go")))
+	res := r.wait(r.submit(RoleImplementer, "look", explore))
+	assertStatus(t, res, StatusFailed)
+	if !strings.HasPrefix(res.Reason, reasonLooping) || !strings.Contains(res.Reason, "src/app.go") {
+		t.Errorf("Reason = %q, want the looping reason naming the file", res.Reason)
+	}
+	if s := signalOf(res.LoopSignals, LoopRepeatRead, "src/app.go"); s == nil || s.Count != loopReadThreshold {
+		t.Errorf("LoopSignals = %+v, want the read signal at %d", res.LoopSignals, loopReadThreshold)
+	}
+}
+
+func TestExploreRoundDoesNotStopOnARepeatedCommand(t *testing.T) {
+	r := newRig(t)
+	r.plan(RoleImplementer, loopScript("look", repeat(loopCommandThreshold*loopCancelFactor+1, "tool execute npm   test")))
+	res := r.wait(r.submit(RoleImplementer, "look", explore))
+	assertStatus(t, res, StatusCompleted)
+	if s := signalOf(res.LoopSignals, LoopRepeatCommand, "npm test"); s == nil {
+		t.Errorf("LoopSignals = %+v, want the repeated command kept as a signal", res.LoopSignals)
 	}
 }
 
@@ -132,6 +158,11 @@ func TestLoopCancelIsOffUnlessSwitchedOn(t *testing.T) {
 		t.Errorf("LoopSignals = %+v, want the one read signal", res.LoopSignals)
 	}
 
+	below := newRig(t, func(_ *rig, o *Options) { o.LoopCancel = true })
+	below.plan(RoleImplementer, loopScript("circling", repeat(loopReadThreshold*loopCancelFactor-1, "tool read src/app.go")))
+	kept := below.wait(below.submit(RoleImplementer, "circling"))
+	assertStatus(t, kept, StatusCompleted)
+
 	on := newRig(t, func(_ *rig, o *Options) { o.LoopCancel = true })
 	on.plan(RoleImplementer, circling)
 	stopped := on.wait(on.submit(RoleImplementer, "circling"))
@@ -139,14 +170,29 @@ func TestLoopCancelIsOffUnlessSwitchedOn(t *testing.T) {
 	if !strings.HasPrefix(stopped.Reason, reasonLooping) || !strings.Contains(stopped.Reason, "src/app.go") {
 		t.Errorf("Reason = %q, want the looping reason naming the file", stopped.Reason)
 	}
-	if s := signalOf(stopped.LoopSignals, LoopRepeatRead, "src/app.go"); s == nil {
-		t.Errorf("LoopSignals = %+v, want the read signal kept", stopped.LoopSignals)
+	if s := signalOf(stopped.LoopSignals, LoopRepeatRead, "src/app.go"); s == nil || s.Count != loopReadThreshold*loopCancelFactor {
+		t.Errorf("LoopSignals = %+v, want the read signal stopped at %d", stopped.LoopSignals, loopReadThreshold*loopCancelFactor)
+	}
+}
+
+// A working round's repeat read is only a signal at its first threshold;
+// the cancellation reason waits for twice it.
+func TestLoopTrackerWaitsForTwiceTheThresholdInAWorkingRound(t *testing.T) {
+	tr := newLoopTracker(false, false, "/ws")
+	for i := 1; i <= loopReadThreshold*loopCancelFactor; i++ {
+		_, over := tr.observe(endedCall(fmt.Sprintf("c%d", i), "read", "/ws/a.go"))
+		if i < loopReadThreshold*loopCancelFactor && over != "" {
+			t.Fatalf("over after %d reads = %q, want none before twice the threshold", i, over)
+		}
+		if i == loopReadThreshold*loopCancelFactor && over == "" {
+			t.Fatal("over is empty at twice the threshold")
+		}
 	}
 }
 
 // A call is counted once, when it ends, with what its updates said.
 func TestLoopTrackerCountsACallOnceWhenItEnds(t *testing.T) {
-	tr := newLoopTracker(false, "/ws")
+	tr := newLoopTracker(false, false, "/ws")
 	for i := 0; i < loopReadThreshold; i++ {
 		id := fmt.Sprintf("c%d", i)
 		tr.observe(protocol.ToolCall{ID: id, Kind: "read", Status: "pending", Input: map[string]any{"file_path": "/ws/a.go"}})

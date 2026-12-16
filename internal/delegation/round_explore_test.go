@@ -88,6 +88,25 @@ func TestExploreRoundLeavesTheKeptImplementerSession(t *testing.T) {
 	}
 }
 
+// An explore round keeps at most two questions for the commander and says
+// how many were dropped.
+func TestExploreRoundKeepsAtMostTwoEscalations(t *testing.T) {
+	r := newRig(t)
+	answer := `text 报告\n` + "```json" + `\n{"escalations":[{"question":"第一问"},{"question":"第二问"},{"question":"第三问"},{"question":"第四问"}]}\n` + "```"
+	r.plan(RoleImplementer, script("look", answer))
+	res := r.wait(r.submit(RoleImplementer, "look", explore))
+	assertStatus(t, res, StatusCompleted)
+	if len(res.Escalations) != 2 || res.Escalations[0].Question != "第一问" || res.Escalations[1].Question != "第二问" {
+		t.Errorf("Escalations = %+v, want only the first two", res.Escalations)
+	}
+	if !strings.Contains(res.EscalationNote, "丢弃了 2 条") {
+		t.Errorf("EscalationNote = %q, want it to say two were dropped", res.EscalationNote)
+	}
+	if run := r.run(res.Run); run.EscalationNote != res.EscalationNote || len(run.Escalations) != len(res.Escalations) {
+		t.Errorf("record = %+v / %q, want the result's escalations and note", run.Escalations, run.EscalationNote)
+	}
+}
+
 func TestExploreIsForTheImplementerOnly(t *testing.T) {
 	for _, role := range []string{RoleReviewer, RoleAcceptor} {
 		req := Request{DelegationID: "dl-abc123", Role: role, Message: "m", RequestID: "x", Explore: true}

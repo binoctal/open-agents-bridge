@@ -3,6 +3,7 @@ package delegation
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -280,6 +281,25 @@ func TestEscalationsOf(t *testing.T) {
 	}
 	if got := EscalationsOf("```json\n{\"criteria\":[]}\n```"); got != nil {
 		t.Errorf("no escalations = %+v", got)
+	}
+}
+
+// A working implementer round still uses the wider escalation cap.
+func TestImplementerRoundStillKeepsTenEscalations(t *testing.T) {
+	r := newRig(t)
+	var questions []string
+	for i := 1; i <= MaxEscalations+1; i++ {
+		questions = append(questions, fmt.Sprintf(`{"question":"问题%d"}`, i))
+	}
+	answer := `text 需要你定：\n` + "```json" + `\n{"escalations":[` + strings.Join(questions, ",") + `]}\n` + "```"
+	r.plan(RoleImplementer, script("work", answer))
+	res := r.wait(r.submit(RoleImplementer, "work"))
+	assertStatus(t, res, StatusCompleted)
+	if len(res.Escalations) != MaxEscalations {
+		t.Errorf("got %d escalations, want MaxEscalations %d", len(res.Escalations), MaxEscalations)
+	}
+	if res.EscalationNote != "" {
+		t.Errorf("EscalationNote = %q, want none outside explore rounds", res.EscalationNote)
 	}
 }
 

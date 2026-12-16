@@ -19,6 +19,12 @@ import (
 //     workspace or is /dev/null.
 //  4. It is not on the hard-deny list.
 //
+// An unquoted glob is the one exception the parser can still bound: only as
+// an argument of a read-only tool of tools.go, only when the literal prefix
+// before its first glob character resolves inside the workspace, and never in
+// a word that holds a .. segment. Redirect targets, executable names and the
+// arguments of every other tool keep the old refusal.
+//
 // Whatever the parser is not sure about is refused.
 func (rc *ruleContext) judgeCommand(command string) string {
 	simples, reason := parseCommand(command)
@@ -47,13 +53,20 @@ type token struct {
 	kind tokenKind
 	text string
 	op   string
+	// globAt is the index in text of the first unquoted glob character, -1
+	// when the word has none. Quoted or escaped glob characters are text and
+	// do not count.
+	globAt int
 }
 
-// simple is one simple command: its words and its file redirects.
+// simple is one simple command: its words and its file redirects. The glob
+// indexes are parallel to the word and redirect lists.
 type simple struct {
-	words     []string
-	redirects []string // redirect targets
-	writes    []string // the targets opened for writing (> and >>)
+	words         []string
+	wordGlobs     []int
+	redirects     []string // redirect targets
+	redirectGlobs []int
+	writes        []string // the targets opened for writing (> and >>)
 }
 
 var errParse = errors.New("unparseable command")
@@ -65,8 +78,6 @@ var (
 	errExpand = errors.New("expansion")
 	// errCompound: a subshell, a brace group, a background job.
 	errCompound = errors.New("compound command")
-	// errGlob: an unquoted glob character.
-	errGlob = errors.New("glob")
 )
 
 // parseReason turns a lexing error into the denial the session reads.
@@ -76,8 +87,6 @@ func parseReason(err error) string {
 		return reasonExpand
 	case errCompound:
 		return reasonCompound
-	case errGlob:
-		return reasonGlob
 	}
 	return reasonParse
 }
@@ -95,9 +104,11 @@ func parseCommand(src string) ([]simple, string) {
 		switch tok.kind {
 		case tokWord:
 			current.words = append(current.words, tok.text)
+			current.wordGlobs = append(current.wordGlobs, tok.globAt)
 			closed = false
 		case tokRedirect:
 			current.redirects = append(current.redirects, tok.text)
+			current.redirectGlobs = append(current.redirectGlobs, tok.globAt)
 			if tok.op != "<" {
 				current.writes = append(current.writes, tok.text)
 			}
@@ -190,11 +201,11 @@ func lex(src string) ([]token, error) {
 			// Subshells, process substitution and brace grouping.
 			return nil, errCompound
 		default:
-			text, next, err := lexWord(src, i)
+			text, globAt, next, err := lexWord(src, i)
 			if err != nil {
 				return nil, err
 			}
-			toks = append(toks, token{kind: tokWord, text: text})
+			toks = append(toks, token{kind: tokWord, text: text, globAt: globAt})
 			i = next
 		}
 	}
@@ -261,7 +272,7 @@ func lexRedirect(src string, i int) (token, int, error) {
 		// without a target.
 		return token{}, 0, errParse
 	}
-	target, next, err := lexWord(src, i)
+	target, globAt, next, err := lexWord(src, i)
 	if err != nil {
 		return token{}, 0, err
 	}
@@ -272,10 +283,12 @@ func lexRedirect(src string, i int) (token, int, error) {
 	if two {
 		op += string(c)
 	}
-	return token{kind: tokRedirect, text: target, op: op}, next, nil
+	return token{kind: tokRedirect, text: target, op: op, globAt: globAt}, next, nil
 }
 
-// lexWord reads one word from i with its quotes removed.
+// lexWord reads one word from i with its quotes removed. The second result
+// is the index of the first unquoted glob character in the finished word,
+// -1 when there is none.
 //
 // Three states are told apart, the way the shell does: outside quotes, inside
 // single quotes, inside double quotes. A word ends only outside quotes. In
@@ -283,11 +296,14 @@ func lexRedirect(src string, i int) (token, int, error) {
 // ordinary character, and a backslash is kept unless it precedes " \ $ or `.
 // Outside quotes a backslash makes any character literal.
 //
-// Variable and command substitution ($ and `), a control character, an
-// unquoted glob character and an unquoted parenthesis or brace are refused
-// wherever they appear: the policy cannot see what they turn into.
-func lexWord(src string, i int) (string, int, error) {
+// Variable and command substitution ($ and `), a control character and an
+// unquoted parenthesis or brace are refused wherever they appear: the policy
+// cannot see what they turn into. An unquoted glob character is kept in the
+// word and reported; whether the word may run is decided once the command is
+// known.
+func lexWord(src string, i int) (string, int, int, error) {
 	var b strings.Builder
+	globAt := -1
 	n := len(src)
 	const (
 		bare = iota
@@ -298,7 +314,7 @@ func lexWord(src string, i int) (string, int, error) {
 	for i < n {
 		c := src[i]
 		if (c < 0x20 && c != ' ' && c != '\t') || c == 0x7f {
-			return "", 0, errParse
+			return "", 0, 0, errParse
 		}
 		switch quote {
 		case single:
@@ -315,7 +331,7 @@ func lexWord(src string, i int) (string, int, error) {
 				i++
 			case '\\':
 				if i+1 >= n {
-					return "", 0, errParse
+					return "", 0, 0, errParse
 				}
 				if strings.IndexByte("\"\\$`", src[i+1]) >= 0 {
 					// Bash drops the backslash; the policy drops it too.
@@ -327,7 +343,7 @@ func lexWord(src string, i int) (string, int, error) {
 				}
 				i += 2
 			case '$', '`':
-				return "", 0, errExpand
+				return "", 0, 0, errExpand
 			default:
 				b.WriteByte(c)
 				i++
@@ -342,19 +358,22 @@ func lexWord(src string, i int) (string, int, error) {
 				i++
 			case c == '\\':
 				if i+1 >= n {
-					return "", 0, errParse
+					return "", 0, 0, errParse
 				}
 				b.WriteByte(src[i+1])
 				i += 2
 			case c == ' ', c == '\t', c == '|', c == '&', c == ';', c == '<', c == '>':
-				return b.String(), i, nil
+				return b.String(), globAt, i, nil
 			case c == '$', c == '`':
-				return "", 0, errExpand
+				return "", 0, 0, errExpand
 			case c == '(', c == ')', c == '{', c == '}':
-				return "", 0, errCompound
+				return "", 0, 0, errCompound
 			case c == '*', c == '?', c == '[':
-				// A glob names paths the policy cannot see in advance.
-				return "", 0, errGlob
+				if globAt < 0 {
+					globAt = b.Len()
+				}
+				b.WriteByte(c)
+				i++
 			default:
 				b.WriteByte(c)
 				i++
@@ -362,9 +381,9 @@ func lexWord(src string, i int) (string, int, error) {
 		}
 	}
 	if quote != bare {
-		return "", 0, errParse
+		return "", 0, 0, errParse
 	}
-	return b.String(), i, nil
+	return b.String(), globAt, i, nil
 }
 
 // shellKeywords are reserved words of the shell. In command position they
@@ -376,13 +395,32 @@ var shellKeywords = map[string]bool{
 	"[[": true, "]]": true, "((": true, "))": true, "!": true, "{": true, "}": true,
 }
 
+// hasDotDotSegment reports whether a path holds a .. segment. In a globbed
+// word one is refused even when the written prefix still resolves inside the
+// workspace: expansion can put it below a deeper directory first, from where
+// it climbs out.
+func hasDotDotSegment(path string) bool {
+	for _, part := range splitComponents(path) {
+		if part == ".." {
+			return true
+		}
+	}
+	return false
+}
+
 // judgeSimple applies the four rules to one simple command.
 func (rc *ruleContext) judgeSimple(s simple) string {
 	if len(s.words) == 0 {
 		return reasonParse
 	}
 	// Rule 3, redirects: a target outside the workspace writes or reads there.
-	for _, target := range s.redirects {
+	// An unquoted glob in a target stays refused even when its prefix is
+	// inside the workspace, because expansion could turn one written name into
+	// several.
+	for i, target := range s.redirects {
+		if s.redirectGlobs[i] >= 0 {
+			return reasonGlob
+		}
 		if !rc.inside(target) {
 			return reasonPath
 		}
@@ -403,11 +441,45 @@ func (rc *ruleContext) judgeSimple(s simple) string {
 		return reasonAssign
 	}
 	args := s.words[1:]
+	if s.wordGlobs[0] >= 0 {
+		// A globbed executable name is not tied to one judged executable.
+		return reasonGlob
+	}
+	pathExecutable := strings.Contains(name, "/")
+	rule := toolRules[name]
+	if pathExecutable || rule != nil {
+		for i, arg := range args {
+			word := i + 1
+			if s.wordGlobs[word] < 0 {
+				continue
+			}
+			if pathExecutable || !readOnlyToolNames[name] {
+				return reasonGlob
+			}
+			if hasDotDotSegment(arg) {
+				return reasonPath
+			}
+			// The one relaxation of rule 1: a read-only tool may receive an
+			// unquoted glob when the literal prefix before its first glob
+			// character still resolves inside the workspace. An empty prefix is
+			// the workspace itself, which inside does not take as a written path.
+			// This prefix model cannot see the escape where expansion first
+			// matches a top-level symlink that points outside the workspace. That
+			// known boundary assumes the bridge created the workspace and no such
+			// top-level link is present.
+			prefix := arg[:s.wordGlobs[word]]
+			if prefix == "" {
+				prefix = "."
+			}
+			if !rc.inside(prefix) {
+				return reasonPath
+			}
+		}
+	}
 	// An executable written with a path runs whatever file that is.
-	if strings.Contains(name, "/") {
+	if pathExecutable {
 		return rc.judgePathExecutable(name, args)
 	}
-	rule := toolRules[name]
 	if rule == nil {
 		// Rule 4: not on the allow-list. The hard-deny list only picks the
 		// reason, so that the executor learns what to do instead.
