@@ -152,6 +152,36 @@ func TestRoundAcceptorCriteriaComeFromTheJSONBlock(t *testing.T) {
 	}
 }
 
+// The reviewer's suggestions reach the round's result and record, and the
+// status snapshot shows them as the latest review's one-line suggestions.
+func TestRoundReviewerSuggestionsComeFromTheJSONBlock(t *testing.T) {
+	r := newRig(t)
+	r.plan(RoleReviewer, script("评审",
+		"text 评审完了\\n```json\\n{\"suggestions\":[{\"id\":\"S1\",\"text\":\"把长函数拆开\"},{\"id\":\"S2\",\"text\":\"补上边界测试\"}]}\\n```"))
+	res := r.wait(r.submit(RoleReviewer, "评审"))
+	assertStatus(t, res, StatusCompleted)
+	want := []Suggestion{{ID: "S1", Text: "把长函数拆开"}, {ID: "S2", Text: "补上边界测试"}}
+	if len(res.Suggestions) != len(want) {
+		t.Fatalf("suggestions = %+v, want %+v", res.Suggestions, want)
+	}
+	for i := range want {
+		if res.Suggestions[i] != want[i] {
+			t.Errorf("suggestions[%d] = %+v, want %+v", i, res.Suggestions[i], want[i])
+		}
+	}
+	run := r.runOf(r.id, res.Run)
+	if len(run.Suggestions) != len(want) || run.Suggestions[0] != want[0] || run.Suggestions[1] != want[1] {
+		t.Errorf("the record keeps suggestions %+v", run.Suggestions)
+	}
+	snap, err := r.m.Snapshot(r.id)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if len(snap.ReviewSuggestions) != len(want) || snap.ReviewSuggestions[0] != want[0] || snap.ReviewSuggestions[1] != want[1] {
+		t.Errorf("status reviewSuggestions = %+v", snap.ReviewSuggestions)
+	}
+}
+
 // The verdict of an acceptor's round is the conclusion its answer spells out;
 // the last one wins; an answer without one leaves the verdict unknown and the
 // whole answer with it.

@@ -595,17 +595,20 @@ type Run struct {
 	CommandsDenied        []DeniedCommand `json:"commandsDenied"`
 	// FilesChangedCount and CommandsDeniedCount are the true numbers behind
 	// the two lists, which are cut at their caps.
-	FilesChangedCount   int     `json:"filesChangedCount"`
-	CommandsDeniedCount int     `json:"commandsDeniedCount"`
-	Usage               *Usage  `json:"usage,omitempty"`
-	Verdict             *string `json:"verdict,omitempty"`
+	FilesChangedCount   int    `json:"filesChangedCount"`
+	CommandsDeniedCount int    `json:"commandsDeniedCount"`
+	Usage               *Usage `json:"usage,omitempty"`
+	// Notices: see Result.
+	Notices []string `json:"notices,omitempty"`
+	Verdict *string  `json:"verdict,omitempty"`
 	// Criteria are the acceptor's judgments of each criterion, read from the
 	// json block of its answer; VerdictNote says when they changed or made
 	// the verdict (AcceptanceOf).
 	Criteria    []Criterion `json:"criteria,omitempty"`
 	VerdictNote string      `json:"verdictNote,omitempty"`
-	// Escalations, TestsTouched and LockedTouched: see Result.
+	// Escalations, Suggestions, TestsTouched and LockedTouched: see Result.
 	Escalations   []Escalation  `json:"escalations,omitempty"`
+	Suggestions   []Suggestion  `json:"suggestions,omitempty"`
 	TestsTouched  []TestTouch   `json:"testsTouched,omitempty"`
 	LockedTouched []LockedTouch `json:"lockedTouched,omitempty"`
 	// LoopSignals: see Result.
@@ -659,9 +662,12 @@ type Result struct {
 	// Verify is the delegation's verify command as the bridge ran it after
 	// the round: objective evidence for the acceptor and the commander. Its
 	// failure does not change Status; the round did what it did.
-	Verify  *VerifyResult `json:"verify,omitempty"`
-	Usage   *Usage        `json:"usage"`
-	Verdict *string       `json:"verdict"`
+	Verify *VerifyResult `json:"verify,omitempty"`
+	Usage  *Usage        `json:"usage"`
+	// Notices are advisory lines attached to the round; they never change
+	// its state (a large implementer brief is one).
+	Notices []string `json:"notices,omitempty"`
+	Verdict *string  `json:"verdict"`
 	// Criteria and VerdictNote: the acceptor's judgment of each criterion
 	// and what corrected the verdict, when its answer listed them.
 	Criteria    []Criterion `json:"criteria,omitempty"`
@@ -669,6 +675,10 @@ type Result struct {
 	// Escalations are the questions an implementer handed to the commander
 	// instead of guessing; such a round does not count as a failed check.
 	Escalations []Escalation `json:"escalations,omitempty"`
+	// Suggestions are a reviewer's non-binding improvement notes, read from
+	// the json block of its answer. They are recorded only, never injected
+	// into a later round.
+	Suggestions []Suggestion `json:"suggestions,omitempty"`
 	// TestsTouched lists test files the delegation changed, deleted or
 	// weakened against its base commit (implementer rounds only).
 	TestsTouched []TestTouch `json:"testsTouched,omitempty"`

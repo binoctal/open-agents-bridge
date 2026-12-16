@@ -1,6 +1,7 @@
 package delegation
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -114,5 +115,48 @@ func TestVerifyEvidence(t *testing.T) {
 		if !strings.Contains(got, w) {
 			t.Errorf("%q lacks %q", got, w)
 		}
+	}
+}
+
+// sizedBrief is a brief with the requested numbers of live criteria and
+// changed-file lines.
+func sizedBrief(criteria, files int) string {
+	var b strings.Builder
+	b.WriteString("【用户原话】work\n【完成标准】\n")
+	for i := 1; i <= criteria; i++ {
+		fmt.Fprintf(&b, "C%d 第 %d 条——怎么验：看\n", i, i)
+	}
+	b.WriteString("【改动文件】\n")
+	for i := 1; i <= files; i++ {
+		fmt.Fprintf(&b, "internal/file%d.go\n", i)
+	}
+	return b.String()
+}
+
+func TestBriefSizeNoticeOnlyPastTheBounds(t *testing.T) {
+	large := sizedBrief(9, 13)
+	want := "任务书偏大（9 条标准 / 13 个文件），建议下次拆成多个委托"
+	if got := BriefSizeNotice(large); got != want {
+		t.Errorf("large notice = %q, want %q", got, want)
+	}
+	if got := BriefSizeNotice(sizedBrief(9, 0)); got != "任务书偏大（9 条标准 / 0 个文件），建议下次拆成多个委托" {
+		t.Errorf("criteria-only notice = %q", got)
+	}
+	if got := BriefSizeNotice(sizedBrief(1, 13)); got != "任务书偏大（1 条标准 / 13 个文件），建议下次拆成多个委托" {
+		t.Errorf("files-only notice = %q", got)
+	}
+	for name, msg := range map[string]string{
+		"both exactly at the bounds": sizedBrief(8, 12),
+		"eight criteria":             sizedBrief(8, 0),
+		"twelve files":               sizedBrief(1, 12),
+		"small":                      sizedBrief(1, 0),
+	} {
+		if got := BriefSizeNotice(msg); got != "" {
+			t.Errorf("%s: notice = %q, want none", name, got)
+		}
+	}
+	withdrawn := strings.Replace(sizedBrief(9, 0), "C9 第 9 条——怎么验：看", "C9 第 9 条——怎么验：看 作废：不要了", 1)
+	if got := BriefSizeNotice(withdrawn); got != "" {
+		t.Errorf("a withdrawn criterion still counted: %q", got)
 	}
 }
