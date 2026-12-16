@@ -135,10 +135,21 @@ type Call struct {
 	Decision   string
 	// Args are the words after -- of `delegate open`.
 	Args []string
-	// All is list's --all. View is how list prints: ViewText (the default),
-	// ViewJSON or ViewLine.
+	// All is list's --all. View is how list, plan and auth print: ViewText
+	// (the default), ViewJSON or ViewLine.
 	All  bool
 	View string
+	// PlanSet and PlanClear are plan's operations; PlanText is the whole
+	// replacement text. AuthAdd and AuthRemove are auth's operations; AuthID
+	// is the record to remove and Scope the recorded scope. Reason carries
+	// auth's verbatim user-said, as it does unlock's and lock-release's.
+	PlanSet    bool
+	PlanClear  bool
+	PlanText   string
+	AuthAdd    bool
+	AuthRemove bool
+	AuthID     string
+	Scope      string
 }
 
 // How `delegate list` prints its answer.
@@ -209,6 +220,13 @@ func (c *Client) Run(call Call) error {
 		ReasonKind:    call.ReasonKind,
 		Reason:        call.Reason,
 		Decision:      call.Decision,
+		PlanSet:       call.PlanSet,
+		PlanClear:     call.PlanClear,
+		PlanText:      call.PlanText,
+		AuthAdd:       call.AuthAdd,
+		AuthRemove:    call.AuthRemove,
+		AuthID:        call.AuthID,
+		Scope:         call.Scope,
 	}
 	// The platform and model the command's environment points at are the ones
 	// the main session inherited: the bridge cannot see them, the command
@@ -351,6 +369,12 @@ func (c *Client) finish(call Call, blob json.RawMessage, out, errw io.Writer, fa
 	}
 	if call.Command == CmdCriteria {
 		return printCriteria(call, blob, out, errw, fail)
+	}
+	if call.Command == CmdPlan {
+		return printPlan(call, blob, out, errw, fail)
+	}
+	if call.Command == CmdAuth {
+		return printAuth(call, blob, out, fail)
 	}
 	fmt.Fprintln(out, string(blob))
 	var head answerHead
