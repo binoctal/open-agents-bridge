@@ -247,3 +247,22 @@ func TestWaysOfWorkingExplainTheBriefCheckAndTheReadback(t *testing.T) {
 		}
 	}
 }
+
+// ADR 0018: the skill teaches writing a decision down with decision add the
+// moment the user decides, and the 【定案核对】 section of an implementer
+// brief whose paths a locked decision governs.
+func TestSkillTeachesDecisionAddAndTheLockedCheckSection(t *testing.T) {
+	working, _ := skillText(t)
+	if !strings.Contains(working, "decision add") || !strings.Contains(working, "当下") {
+		t.Error("the skill must tell the commander to run decision add the moment the user decides, not afterwards")
+	}
+	if !strings.Contains(working, "【定案核对】") || !strings.Contains(working, "沿用") || !strings.Contains(working, "变更") {
+		t.Error("the skill must explain the 【定案核对】 section with its 沿用/变更 lines")
+	}
+	if !strings.Contains(working, "只能写一行") {
+		t.Error("the skill must say 沿用 and 变更 for one id are mutually exclusive")
+	}
+	if !strings.Contains(working, "别删委托分支") || !strings.Contains(working, "squash 或 rebase") {
+		t.Error("the skill must state the manual-merge branch and squash/rebase limits")
+	}
+}

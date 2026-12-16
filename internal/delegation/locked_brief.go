@@ -274,3 +274,143 @@ func lockedRelativeToRoot(token, root string) (string, bool) {
 	}
 	return "", false
 }
+
+// lockedBriefGateHit is one active registry entry a brief names through its
+// governed paths. Path is the brief-side path that matched, for the refusal.
+type lockedBriefGateHit struct {
+	id       string
+	path     string
+	mode     string
+	decision LockedDecision
+}
+
+// checkLockedBriefGate is the deterministic brief gate of ADR 0018 §5. It
+// only judges the entries' paths, never their guards: the injection already
+// tells the implementer about guards, while this gate exists because the
+// brief itself named a governed path. Registries that cannot be read are
+// skipped, as the section requires.
+func checkLockedBriefGate(d Delegation, b Brief) (problems, warnings []string) {
+	tokens := lockedBriefGateTokens(b)
+	if len(tokens) == 0 {
+		return nil, nil
+	}
+	released := lockReleaseIDs(d.LockReleases)
+	seen := map[string]bool{}
+	var blockHits, warnHits []lockedBriefGateHit
+	for _, repo := range lockedReposOf(d) {
+		readLockedRepo(&repo)
+		if repo.readErr != nil || repo.loadErr != nil || repo.reg == nil {
+			continue
+		}
+		for _, decision := range repo.reg.Decisions {
+			seenKey := repo.rel + "\x00" + decision.ID
+			if decision.Retired || decision.ID == "" || seen[seenKey] {
+				continue
+			}
+			for _, token := range tokens {
+				path, hit := lockedFirstPathMatch(decision.Paths, lockedTokenCandidates(token, repo))
+				if !hit {
+					continue
+				}
+				seen[seenKey] = true
+				item := lockedBriefGateHit{id: decision.ID, path: lockedDisplayPath(repo.rel, path), mode: orEmpty(decision.Mode, "warn"), decision: decision}
+				if item.mode == "block" {
+					blockHits = append(blockHits, item)
+				} else {
+					warnHits = append(warnHits, item)
+				}
+				break
+			}
+		}
+	}
+
+	for _, hit := range warnHits {
+		warnings = append(warnings, fmt.Sprintf("任务书命中 warn 定案 %s（%s）；请核对是沿用还是经批准后变更，本条只提示不拒收", hit.id, hit.path))
+	}
+	if len(blockHits) == 0 {
+		return nil, warnings
+	}
+
+	reuse, change := lockedCheckLines(b.Sections[SectionLockedCheck])
+	hasSection := strings.TrimSpace(b.Sections[SectionLockedCheck]) != ""
+	for _, hit := range blockHits {
+		switch {
+		case !hasSection:
+			problems = append(problems, fmt.Sprintf("任务书命中 block 定案 %s（%s），但消息没有非空【%s】段；每个命中编号写一行「沿用 %s」或「变更 %s」", hit.id, hit.path, SectionLockedCheck, hit.id, hit.id))
+		case reuse[hit.id] && change[hit.id]:
+			problems = append(problems, fmt.Sprintf("任务书命中 block 定案 %s（%s），【%s】同时写了「沿用 %s」和「变更 %s」，只能保留一行", hit.id, hit.path, SectionLockedCheck, hit.id, hit.id))
+		case reuse[hit.id]:
+		case change[hit.id] && !released[hit.id]:
+			problems = append(problems, fmt.Sprintf("任务书命中 block 定案 %s（%s），【%s】写了「变更 %s」，但这个委托没有 %s 的 lock-release 记录", hit.id, hit.path, SectionLockedCheck, hit.id, hit.id))
+		case change[hit.id]:
+		default:
+			problems = append(problems, fmt.Sprintf("任务书命中 block 定案 %s（%s），【%s】缺一行「沿用 %s」或「变更 %s」", hit.id, hit.path, SectionLockedCheck, hit.id, hit.id))
+		}
+	}
+	return problems, warnings
+}
+
+// lockedBriefGateTokens reuses the brief path extraction, then applies the
+// gate's narrower input: only 【改动文件】 and the numbered criteria, and no
+// absolute paths or URLs. Relative and repository-root-relative tokens keep
+// the injection's matching rules through lockedTokenCandidates.
+func lockedBriefGateTokens(b Brief) []string {
+	parts := []string{b.Sections[SectionChangedFiles]}
+	for _, criterion := range b.Criteria {
+		parts = append(parts, criterion.Text)
+	}
+	var out []string
+	for _, token := range lockedBriefPathTokens(strings.Join(parts, "\n")) {
+		if lockedGateTokenExcluded(token) {
+			continue
+		}
+		out = append(out, token)
+	}
+	return out
+}
+
+func lockedGateTokenExcluded(token string) bool {
+	if filepath.IsAbs(token) || strings.Contains(token, "://") || strings.HasPrefix(token, `\\`) {
+		return true
+	}
+	if len(token) >= 3 && token[1] == ':' && (token[2] == '/' || token[2] == '\\') {
+		r := rune(token[0])
+		return unicode.IsLetter(r)
+	}
+	return false
+}
+
+func lockedFirstPathMatch(patterns, candidates []string) (string, bool) {
+	for _, candidate := range candidates {
+		for _, pattern := range patterns {
+			if matchGlob(normalizeGlobPath(pattern), normalizeGlobPath(candidate)) {
+				return candidate, true
+			}
+		}
+	}
+	return "", false
+}
+
+// lockedCheckLines reads the exact two verdict lines of 【定案核对】. A
+// markdown list mark is presentation, not content; anything else after the
+// id does not make the line count.
+func lockedCheckLines(section string) (reuse, change map[string]bool) {
+	reuse, change = map[string]bool{}, map[string]bool{}
+	for _, line := range strings.Split(section, "\n") {
+		line = strings.TrimSpace(line)
+		for _, mark := range []string{"- ", "* ", "+ "} {
+			line = strings.TrimPrefix(line, mark)
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		switch fields[0] {
+		case "沿用":
+			reuse[fields[1]] = true
+		case "变更":
+			change[fields[1]] = true
+		}
+	}
+	return reuse, change
+}

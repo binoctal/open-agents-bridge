@@ -1620,6 +1620,7 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		Readback:              r.req.Readback,
 		Verify:                r.verify,
 		LockedTouched:         r.lockedTouched,
+		LockedMergedWarning:   r.req.LockedMergedWarning,
 		Record:                r.m.opt.Store.RunPath(r.d.ID, r.n, r.req.Role),
 		ElapsedMs:             now.Sub(r.started).Milliseconds(),
 	}
@@ -1681,6 +1682,7 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 			res.Notices = []string{notice}
 		}
 	}
+	res.Notices = append(res.Notices, r.req.LockedBriefWarnings...)
 	if status == StatusCompleted && r.req.Role == RoleReviewer {
 		res.Suggestions = SuggestionsOf(r.answer.text())
 	}
@@ -1735,6 +1737,7 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		Readback:              r.req.Readback,
 		Verify:                r.verify,
 		LockedTouched:         r.lockedTouched,
+		LockedMergedWarning:   r.req.LockedMergedWarning,
 		Session:               kind,
 		Model:                 r.modelNow,
 		ConfiguredModel:       configuredModel,

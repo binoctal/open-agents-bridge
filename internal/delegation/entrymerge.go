@@ -65,6 +65,7 @@ func (e *Entry) merge(ctx context.Context, req EntryRequest, out replyWriter) {
 	if d, err := e.opt.Records.Load(req.DelegationID); err == nil {
 		now := time.Now()
 		d.MergedAt = &now
+		d.MergedLocked = precheck.snapshot()
 		// The session that merged joins the delegation's sessions (ADR 0011).
 		if req.SessionID != "" && !slices.Contains(d.CommanderSessions, req.SessionID) {
 			d.CommanderSessions = append(d.CommanderSessions, req.SessionID)

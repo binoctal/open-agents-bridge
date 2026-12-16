@@ -82,10 +82,15 @@ func (e *Entry) acceptance(command, id, requestID string, tk RoundTicket, src *S
 	if e.opt.Rounds.Running(id) == tk.Number() {
 		status = StatusRunning
 	}
-	return RemoteAcceptance{
+	acc := RemoteAcceptance{
 		Command: command, DelegationID: id, Run: tk.Number(),
 		Role: tk.Role(), Status: status, RequestID: requestID, Source: src,
+		LockedBriefWarnings: tk.LockedBriefWarnings(),
 	}
+	if d, err := e.opt.Records.Load(id); err == nil {
+		acc.LockedMergedWarning = postmergeLockedMarkOf(d, e.opt.Records).Warning
+	}
+	return acc
 }
 
 // follow streams the lines of a round and ends with its result, or with

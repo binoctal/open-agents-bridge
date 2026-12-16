@@ -39,6 +39,20 @@ func checkLockedMerge(d Delegation) lockedMergePrecheck {
 	return out
 }
 
+// snapshot is the merge-time record of every locked decision the precheck
+// found touched. It is never nil: a successful merge with no touch still
+// writes an empty snapshot, which is not the same as an old record without
+// one.
+func (p lockedMergePrecheck) snapshot() *MergedLockedSnapshot {
+	touches := []LockedTouch{}
+	for _, repo := range p.repos {
+		for _, item := range repo.assessment.decisions {
+			touches = append(touches, item.touch)
+		}
+	}
+	return &MergedLockedSnapshot{Touches: touches}
+}
+
 func lockedDecisionHasCandidates(d LockedDecision) bool {
 	return len(d.Guards) > 0 || len(d.Paths) > 0 || len(d.Pins) > 0
 }

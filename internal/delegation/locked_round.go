@@ -22,6 +22,7 @@ import (
 type lockedRepoState struct {
 	rel         string
 	worktree    string
+	branch      string
 	base        string
 	source      string
 	repoKey     string
@@ -32,6 +33,27 @@ type lockedRepoState struct {
 	readErr     error
 	snapshotErr error
 	released    map[string]bool
+	// readFile and fileExists are nil in the ordinary worktree comparison.
+	// A branch-tip comparison installs readers that answer from that commit,
+	// so pins and indirect guards keep the same judgment after archiving.
+	readFile   func(string) ([]byte, bool)
+	fileExists func(string) bool
+}
+
+func (repo lockedRepoState) contentOf(rel string) ([]byte, bool) {
+	if repo.readFile != nil {
+		return repo.readFile(rel)
+	}
+	body, err := os.ReadFile(filepath.Join(repo.worktree, filepath.FromSlash(rel)))
+	return body, err == nil
+}
+
+func (repo lockedRepoState) hasFile(rel string) bool {
+	if repo.fileExists != nil {
+		return repo.fileExists(rel)
+	}
+	info, err := os.Stat(filepath.Join(repo.worktree, filepath.FromSlash(rel)))
+	return err == nil && info.Mode().IsRegular()
 }
 
 // compareLockedCandidates is a variable so the no-registry test can prove
@@ -90,12 +112,12 @@ func readLockedRepo(repo *lockedRepoState) {
 // locked-decisions registry for this delegation.
 func lockedReposOf(d Delegation) []lockedRepoState {
 	repos := []lockedRepoState{{
-		rel: ".", worktree: d.Workspace, base: d.BaseCommit,
+		rel: ".", worktree: d.Workspace, branch: d.Branch, base: d.BaseCommit,
 		source: d.SourceRepo, repoKey: d.RepoKey,
 	}}
 	for _, repo := range d.Repos {
 		repos = append(repos, lockedRepoState{
-			rel: repo.Rel, worktree: repo.Path, base: repo.BaseCommit,
+			rel: repo.Rel, worktree: repo.Path, branch: repo.Branch, base: repo.BaseCommit,
 			source: repo.SourceRepo, repoKey: repo.RepoKey,
 		})
 	}
@@ -350,14 +372,14 @@ func assessLockedChanges(repo lockedRepoState, reg *LockedRegistry, changes []wo
 			switch {
 			case matchesAny(d.Guards, []string{change.Path}) || lockedGitlinkPrefixHit(d.Guards, change):
 				direct = append(direct, change)
-			case lockedIndirectHit(d, repo.worktree, change.Path):
+			case lockedIndirectHit(d, repo, change.Path):
 				indirect = append(indirect, change)
 			}
 			if matchesAny(d.Paths, []string{change.Path}) || lockedGitlinkPrefixHit(d.Paths, change) {
 				pathHits = append(pathHits, change)
 			}
 		}
-		pinFiles := lockedPinMisses(repo.worktree, d)
+		pinFiles := lockedPinMisses(repo, d)
 		if len(direct) == 0 && len(indirect) == 0 && len(pathHits) == 0 && len(pinFiles) == 0 {
 			continue
 		}
@@ -416,7 +438,7 @@ func evaluateLockedChanges(repo lockedRepoState, reg *LockedRegistry, changes []
 	return touches, guards, touchDetails
 }
 
-func lockedPinMisses(worktree string, d LockedDecision) []string {
+func lockedPinMisses(repo lockedRepoState, d LockedDecision) []string {
 	var out []string
 	for _, pin := range d.Pins {
 		rel, ok := lockedSafeRel(pin.File)
@@ -424,8 +446,8 @@ func lockedPinMisses(worktree string, d LockedDecision) []string {
 			out = append(out, pin.File)
 			continue
 		}
-		body, err := os.ReadFile(filepath.Join(worktree, filepath.FromSlash(rel)))
-		if err != nil || !bytes.Contains(body, []byte(pin.Contains)) {
+		body, present := repo.contentOf(rel)
+		if !present || !bytes.Contains(body, []byte(pin.Contains)) {
 			out = append(out, pin.File)
 		}
 	}
@@ -466,7 +488,7 @@ func lockedGitlinkPrefixHit(patterns []string, change workspace.LockedCandidateC
 	return false
 }
 
-func lockedIndirectHit(d LockedDecision, worktree, changed string) bool {
+func lockedIndirectHit(d LockedDecision, repo lockedRepoState, changed string) bool {
 	changed = normalizeGlobPath(changed)
 	for _, guard := range d.Guards {
 		dir := lockedGuardDir(guard)
@@ -484,7 +506,7 @@ func lockedIndirectHit(d LockedDecision, worktree, changed string) bool {
 				return true
 			}
 		}
-		root := lockedPackageRoot(worktree, dir)
+		root := lockedPackageRoot(repo, dir)
 		manifest := lockedJoinSlash(root, "package.json")
 		if changed == manifest {
 			return true
@@ -551,11 +573,10 @@ func lockedGuardDir(pattern string) string {
 	return pathpkg.Clean(strings.Join(prefix, "/"))
 }
 
-func lockedPackageRoot(worktree, start string) string {
+func lockedPackageRoot(repo lockedRepoState, start string) string {
 	start = normalizeGlobPath(start)
 	for {
-		manifest := filepath.Join(worktree, filepath.FromSlash(lockedJoinSlash(start, "package.json")))
-		if info, err := os.Stat(manifest); err == nil && info.Mode().IsRegular() {
+		if repo.hasFile(lockedJoinSlash(start, "package.json")) {
 			return start
 		}
 		if start == "." {

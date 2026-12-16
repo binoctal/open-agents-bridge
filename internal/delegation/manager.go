@@ -186,6 +186,13 @@ type Request struct {
 	// outside one: the spans report reads its transcript (ADR 0011).
 	CommanderSession string
 
+	// LockedMergedWarning and LockedBriefWarnings are facts known when the
+	// round was accepted. They ride the request so the round's final result
+	// still says what the acceptance said even when the registry changes
+	// while it runs.
+	LockedMergedWarning string
+	LockedBriefWarnings []string
+
 	// resume is the record of a round an earlier bridge left waiting for
 	// the usage budget; the round goes on from it (ADR 0008).
 	resume *Run
@@ -221,6 +228,13 @@ func (t *Ticket) Number() int { return t.j.number }
 
 // Role is the role that runs the round.
 func (t *Ticket) Role() string { return t.j.req.Role }
+
+// LockedBriefWarnings are the advisory brief-gate lines known when the round
+// was accepted. The acceptance and the round's final result share this same
+// snapshot even when the registry changes while the round runs.
+func (t *Ticket) LockedBriefWarnings() []string {
+	return append([]string(nil), t.j.req.LockedBriefWarnings...)
+}
 
 // Done is closed once the round is over and Result is set.
 func (t *Ticket) Done() <-chan struct{} { return t.j.done }
@@ -319,6 +333,10 @@ type Snapshot struct {
 	// between this running delegation and the others in the same source
 	// repositories (ADR 0018).
 	ChangeOverlaps []ChangeOverlap `json:"changeOverlaps,omitempty"`
+	// LockedMergedWarning is the post-merge locked-decision mark (ADR 0018).
+	LockedMergedWarning string `json:"lockedMergedWarning,omitempty"`
+	// LockedMergedNote says when the post-merge evidence cannot be recomputed.
+	LockedMergedNote string `json:"lockedMergedNote,omitempty"`
 }
 
 // Manager runs the delegated rounds of one bridge. Rounds of one delegation
@@ -518,10 +536,14 @@ func (m *Manager) Submit(req Request) (*Ticket, error) {
 	if err != nil {
 		return nil, fmt.Errorf("委托记录读不了：%w", err)
 	}
-	criteria, err := m.checkBrief(&d, req, runs)
+	criteria, briefWarnings, err := m.checkBrief(&d, req, runs)
 	if err != nil {
 		return nil, err
 	}
+	lockedMark := postmergeLockedMarkOf(d, m.opt.Store)
+	req.LockedMergedWarning = lockedMark.Warning
+	addMergedTips(&d, lockedMark.resolvedTips)
+	req.LockedBriefWarnings = briefWarnings
 	if req.Role == RoleImplementer && !req.Explore && !req.Readback {
 		if g := gateOf(d, runs, m.reworkLimit()); g.Blocked {
 			return nil, &GateError{Gate: g}
@@ -540,7 +562,13 @@ func (m *Manager) Submit(req Request) (*Ticket, error) {
 	if m.waiting(lane) >= QueueLimit {
 		return nil, ErrQueueFull
 	}
-	d.MaxRun++
+	nextRun := d.MaxRun + 1
+	for _, run := range runs {
+		if run.Number >= nextRun {
+			nextRun = run.Number + 1
+		}
+	}
+	d.MaxRun = nextRun
 	d.Criteria = criteria
 	// The session of the commander that asked for the round joins the
 	// delegation's sessions, oldest first, once (ADR 0011).
@@ -563,9 +591,10 @@ func (m *Manager) Submit(req Request) (*Ticket, error) {
 }
 
 // checkBrief holds the message to the brief check (ADR 0007) and answers the
-// criteria the delegation keeps once the round is taken. A refused message
-// is counted on the delegation and nothing else happens.
-func (m *Manager) checkBrief(d *Delegation, req Request, runs []Run) ([]BriefCriterion, error) {
+// criteria the delegation keeps once the round is taken, plus the warnings
+// that passed the deterministic locked-decision gate. A refused message is
+// counted on the delegation and nothing else happens.
+func (m *Manager) checkBrief(d *Delegation, req Request, runs []Run) ([]BriefCriterion, []string, error) {
 	kind := BriefKindOf(req)
 	b := ParseBrief(req.Message)
 	frozen := d.Criteria
@@ -596,20 +625,26 @@ func (m *Manager) checkBrief(d *Delegation, req Request, runs []Run) ([]BriefCri
 			problems = append(problems, why+"，第一轮实现的说明要带【"+SectionReadbackOK+"】，后面一句话写确认了什么")
 		}
 	}
+	var briefWarnings []string
+	if kind == BriefImplementer {
+		lockedProblems, warnings := checkLockedBriefGate(*d, b)
+		problems = append(problems, lockedProblems...)
+		briefWarnings = warnings
+	}
 	if len(problems) > 0 {
 		d.BriefRefusals++
 		if err := m.opt.Store.Save(*d); err != nil {
-			return nil, fmt.Errorf("委托记录写不了：%w", err)
+			return nil, nil, fmt.Errorf("委托记录写不了：%w", err)
 		}
-		return nil, &BriefError{Kind: kind, Problems: problems, DelegationID: d.ID}
+		return nil, nil, &BriefError{Kind: kind, Problems: problems, DelegationID: d.ID}
 	}
 	switch {
 	case frozen != nil:
-		return MergeFrozen(frozen, b.Criteria), nil
+		return MergeFrozen(frozen, b.Criteria), briefWarnings, nil
 	case kind == BriefImplementer:
-		return append([]BriefCriterion(nil), b.Criteria...), nil
+		return append([]BriefCriterion(nil), b.Criteria...), briefWarnings, nil
 	}
-	return nil, nil
+	return nil, nil, nil
 }
 
 // replayed answers a requestId that was seen before. The round is never run
@@ -743,16 +778,19 @@ func (m *Manager) Snapshot(delegationID string) (Snapshot, error) {
 	queued := m.queueNote(delegationID)
 	m.mu.Unlock()
 
+	lockedMark := postmergeLockedMarkOf(d, m.opt.Store)
 	snap := Snapshot{
-		DelegationID:   d.ID,
-		Workspace:      d.Workspace,
-		Branch:         d.Branch,
-		RecordDir:      m.opt.Store.Dir(delegationID),
-		RecentEvents:   []string{},
-		FilesChanged:   []string{},
-		CommandsDenied: []DeniedCommand{},
-		Rounds:         make([]RoundRow, 0, len(runs)),
-		Queued:         queued,
+		DelegationID:        d.ID,
+		Workspace:           d.Workspace,
+		Branch:              d.Branch,
+		RecordDir:           m.opt.Store.Dir(delegationID),
+		RecentEvents:        []string{},
+		FilesChanged:        []string{},
+		CommandsDenied:      []DeniedCommand{},
+		Rounds:              make([]RoundRow, 0, len(runs)),
+		Queued:              queued,
+		LockedMergedWarning: lockedMark.Warning,
+		LockedMergedNote:    lockedMark.Note,
 	}
 	gate := gateOf(d, runs, m.reworkLimit())
 	snap.Gate = &gate
@@ -1271,6 +1309,7 @@ func (m *Manager) resultOf(run Run) Result {
 		TestsTouched:            run.TestsTouched,
 		LockedTouched:           run.LockedTouched,
 		Details:                 run.Details,
+		LockedMergedWarning:     run.LockedMergedWarning,
 		LoopSignals:             run.LoopSignals,
 		CardChanged:             run.CardChanged,
 		ModelChange:             run.ModelChange,

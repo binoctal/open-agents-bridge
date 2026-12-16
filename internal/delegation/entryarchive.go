@@ -122,6 +122,7 @@ func (e *Entry) archiveOne(ctx context.Context, id string, force bool) ArchiveRe
 		res.Reason = "这个 bridge 不能归档委托"
 		return res
 	}
+	archiveTips := map[string]string{}
 	d, err := archiver.MarkArchived(id, time.Now(), func(d Delegation) error {
 		summary, err := e.runSummary(id)
 		if err != nil {
@@ -132,6 +133,11 @@ func (e *Entry) archiveOne(ctx context.Context, id string, force bool) ArchiveRe
 		res.Repos = states
 		if err != nil {
 			return err
+		}
+		for i, repo := range d.AllRepos() {
+			if i < len(states) && states[i].Tip != "" {
+				archiveTips[mergedRepoTreeTipKey(repo)] = states[i].Tip
+			}
 		}
 		if reasons := unsafeReasons(states); len(reasons) > 0 && !force {
 			return &errUnsafe{reasons}
@@ -154,6 +160,7 @@ func (e *Entry) archiveOne(ctx context.Context, id string, force bool) ArchiveRe
 		return res
 	}
 	res.ArchivedAt = d.ArchivedAt
+	rememberMergedTips(e.opt.Records, id, archiveTips)
 	if res.Summary == nil {
 		if summary, err := e.runSummary(id); err == nil {
 			res.Summary = &summary
