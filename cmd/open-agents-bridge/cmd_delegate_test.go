@@ -202,7 +202,7 @@ func TestDelegateHelpListsItsCommands(t *testing.T) {
 			listed = append(listed, fields[0])
 		}
 	}
-	want := []string{"archive", "cancel", "criteria", "decide", "init", "list", "lock-release", "log", "merge", "open", "prune", "regroup", "send", "setup", "start", "status", "statusline", "unlock", "wait"}
+	want := []string{"archive", "auth", "cancel", "criteria", "decide", "init", "list", "lock-release", "log", "merge", "open", "plan", "prune", "regroup", "send", "setup", "start", "status", "statusline", "unlock", "wait"}
 	if strings.Join(listed, " ") != strings.Join(want, " ") {
 		t.Fatalf("the help lists %q, not %q:\n%s", listed, want, c.out.String())
 	}
@@ -227,6 +227,7 @@ func TestDelegateCommandsTakeOnlyTheirOwnFlags(t *testing.T) {
 	c := newCLI(t)
 	want := map[string][]string{
 		"archive":      {"force", "help", "id", "machine"},
+		"auth":         {"add", "help", "id", "json", "machine", "remove", "scope", "user-said"},
 		"cancel":       {"help", "id", "machine"},
 		"decide":       {"help", "machine", "reason", "reason-kind", "repo", "self"},
 		"init":         {"group", "help", "id", "machine", "name", "no-verify-cmd", "only", "readback", "refresh", "repo", "title", "verify-cmd"},
@@ -236,6 +237,7 @@ func TestDelegateCommandsTakeOnlyTheirOwnFlags(t *testing.T) {
 		"log":          {"follow", "help", "id", "machine", "run"},
 		"merge":        {"commit-message", "help", "id", "machine"},
 		"open":         {"help", "id", "machine"},
+		"plan":         {"clear", "help", "json", "machine", "set"},
 		"prune":        {"help", "machine", "yes"},
 		"regroup":      {"group", "help", "id", "machine"},
 		"send":         {"explore", "fresh", "help", "id", "keep-running", "machine", "message", "readback", "role"},
@@ -662,6 +664,139 @@ func TestDelegateRegroupReachesTheBridge(t *testing.T) {
 	}
 	if got := len(b.asked(t)); got != 0 {
 		t.Fatalf("a wrong command line reached the bridge: %d requests", got)
+	}
+}
+
+// `delegate plan` passes its whole replacement text, its clear operation or
+// its bare read to the bridge; wrong combinations never leave the machine.
+func TestDelegatePlanReachesTheBridge(t *testing.T) {
+	answer := func(req delegation.EntryRequest) []string {
+		result, err := json.Marshal(map[string]any{
+			"command": "plan", "status": "ok", "project": "repo", "found": !req.PlanClear,
+			"text": req.PlanText, "updatedAt": "2026-02-03T04:05:06Z",
+		})
+		if err != nil {
+			return nil
+		}
+		return []string{`{"type":"result","result":` + string(result) + `}`}
+	}
+	text := "第一步：收官\n第二步：授权"
+	run := func(args ...string) (*cli, *fakeBridge, int) {
+		c := newCLI(t)
+		b := listenFakeBridge(t, c, answer)
+		return c, b, c.run(t, args...)
+	}
+	c, b, code := run("delegate", "plan", "-d", testMachineName, "--set", text)
+	if code != delegation.ExitOK {
+		t.Fatalf("set: exit code %d, output:\n%s%s", code, c.out.String(), c.errs.String())
+	}
+	if !strings.Contains(c.out.String(), text) || !strings.Contains(c.out.String(), "最后更新") {
+		t.Errorf("set printed:\n%s", c.out.String())
+	}
+	setAsked := b.asked(t)
+	if len(setAsked) != 1 || setAsked[0].Command != delegation.CmdPlan || !setAsked[0].PlanSet || setAsked[0].PlanText != text || setAsked[0].PlanClear {
+		t.Fatalf("set request = %+v", setAsked)
+	}
+
+	_, b, code = run("delegate", "plan", "-d", testMachineName, "--clear")
+	if code != delegation.ExitOK {
+		t.Fatalf("clear: exit code %d", code)
+	}
+	clearAsked := b.asked(t)
+	if len(clearAsked) != 1 || clearAsked[0].Command != delegation.CmdPlan || clearAsked[0].PlanSet || !clearAsked[0].PlanClear {
+		t.Fatalf("clear request = %+v", clearAsked)
+	}
+
+	_, b, code = run("delegate", "plan", "-d", testMachineName)
+	if code != delegation.ExitOK {
+		t.Fatalf("read: exit code %d", code)
+	}
+	readAsked := b.asked(t)
+	if len(readAsked) != 1 || readAsked[0].Command != delegation.CmdPlan || readAsked[0].PlanSet || readAsked[0].PlanClear || readAsked[0].PlanText != "" {
+		t.Fatalf("read request = %+v", readAsked)
+	}
+
+	for _, args := range [][]string{
+		{"delegate", "plan", "--set", text, "--clear"},
+		{"delegate", "plan", "--set", ""},
+	} {
+		c = newCLI(t)
+		b = listenFakeBridge(t, c, answer)
+		if code := c.run(t, args...); code != delegation.ExitUsage {
+			t.Errorf("%v: exit code %d, want %d", args, code, delegation.ExitUsage)
+		}
+		if got := len(b.asked(t)); got != 0 {
+			t.Errorf("%v reached the bridge: %d requests", args, got)
+		}
+	}
+}
+
+// `delegate auth` passes the scope and the user's exact words to the bridge,
+// and passes remove's standing-authorization id rather than a delegation id.
+func TestDelegateAuthReachesTheBridge(t *testing.T) {
+	answer := func(req delegation.EntryRequest) []string {
+		result, err := json.Marshal(map[string]any{
+			"command": "auth", "status": "ok", "records": []any{},
+			"record":  map[string]any{"id": "sa-a1b2c3", "scope": req.Scope, "userSaid": req.Reason, "at": "2026-02-03T04:05:06Z"},
+			"removed": req.AuthID,
+		})
+		if err != nil {
+			return nil
+		}
+		return []string{`{"type":"result","result":` + string(result) + `}`}
+	}
+	words := "  这批全部收官不用再问。  "
+	run := func(args ...string) (*cli, *fakeBridge, int) {
+		c := newCLI(t)
+		b := listenFakeBridge(t, c, answer)
+		return c, b, c.run(t, args...)
+	}
+	c, b, code := run("delegate", "auth", "-d", testMachineName, "--add", "--scope", "这批收官", "--user-said", words)
+	if code != delegation.ExitOK {
+		t.Fatalf("add: exit code %d, output:\n%s%s", code, c.out.String(), c.errs.String())
+	}
+	if !strings.Contains(c.out.String(), "原话："+words) {
+		t.Errorf("add printed:\n%s", c.out.String())
+	}
+	addAsked := b.asked(t)
+	if len(addAsked) != 1 || addAsked[0].Command != delegation.CmdAuth || !addAsked[0].AuthAdd || addAsked[0].Scope != "这批收官" || addAsked[0].Reason != words || addAsked[0].AuthID != "" || addAsked[0].DelegationID != "" {
+		t.Fatalf("add request = %+v", addAsked)
+	}
+
+	_, b, code = run("delegate", "auth", "-d", testMachineName, "--remove", "--id", "sa-a1b2c3")
+	if code != delegation.ExitOK {
+		t.Fatalf("remove: exit code %d", code)
+	}
+	removeAsked := b.asked(t)
+	if len(removeAsked) != 1 || removeAsked[0].Command != delegation.CmdAuth || !removeAsked[0].AuthRemove || removeAsked[0].AuthID != "sa-a1b2c3" || removeAsked[0].DelegationID != "" {
+		t.Fatalf("remove request = %+v", removeAsked)
+	}
+
+	_, b, code = run("delegate", "auth", "-d", testMachineName)
+	if code != delegation.ExitOK {
+		t.Fatalf("list: exit code %d", code)
+	}
+	listAsked := b.asked(t)
+	if len(listAsked) != 1 || listAsked[0].Command != delegation.CmdAuth || listAsked[0].AuthAdd || listAsked[0].AuthRemove || listAsked[0].Scope != "" || listAsked[0].Reason != "" {
+		t.Fatalf("list request = %+v", listAsked)
+	}
+
+	for _, args := range [][]string{
+		{"delegate", "auth", "--add", "--remove"},
+		{"delegate", "auth", "--add", "--user-said", "可以"},
+		{"delegate", "auth", "--add", "--scope", "这批"},
+		{"delegate", "auth", "--remove"},
+		{"delegate", "auth", "--remove", "--id", "dl-a1b2c3"},
+		{"delegate", "auth", "--scope", "这批"},
+	} {
+		c = newCLI(t)
+		b = listenFakeBridge(t, c, answer)
+		if code := c.run(t, args...); code != delegation.ExitUsage {
+			t.Errorf("%v: exit code %d, want %d", args, code, delegation.ExitUsage)
+		}
+		if got := len(b.asked(t)); got != 0 {
+			t.Errorf("%v reached the bridge: %d requests", args, got)
+		}
 	}
 }
 

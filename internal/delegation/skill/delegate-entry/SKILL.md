@@ -64,4 +64,7 @@ description: 和用户谈定了一项要改代码的需求、准备动手之前�
 
 其余时候不用等用户：按节奏发下一轮，每轮结束照 `delegate-task` 的格式向用户汇报。
 
+跨多个委托的整体计划用 `open-agents-bridge delegate plan` 查看，`--set "<文本>"` 整段替换、`--clear` 清除；只存本机，可在 `delegate list` 里看到摘要。
+用户明说持续授权时，用 `open-agents-bridge delegate auth --add --scope "<范围>" --user-said "<用户原话>"` 照抄记录；`auth` 查看、`auth --remove --id sa-xxxxxx` 删除，它只是凭据不是闸门。
+
 用户问进度、问“现在在跑什么”时，不用记编号：运行 `open-agents-bridge delegate list`，把它打印的内容原样贴给用户（详见 `delegate-progress` 技能）。

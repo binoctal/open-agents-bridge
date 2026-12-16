@@ -519,6 +519,12 @@ func TestEntryRequestIsWellFormedAsTheCommandLineSendsIt(t *testing.T) {
 		{"open in a workspace", EntryRequest{Command: CmdOpen, DelegationID: id, Cwd: "/work/delegate-web"}},
 		{"init of some repositories of a project", EntryRequest{Command: CmdInit, Repo: "/work/repo", Only: "lib,shared", NoVerify: true}},
 		{"criteria", EntryRequest{Command: CmdCriteria, DelegationID: id}},
+		{"plan read", EntryRequest{Command: CmdPlan, Cwd: "/work/repo"}},
+		{"plan set", EntryRequest{Command: CmdPlan, Cwd: "/work/repo", PlanSet: true, PlanText: "先做登录"}},
+		{"plan clear", EntryRequest{Command: CmdPlan, Cwd: "/work/repo", PlanClear: true}},
+		{"auth list", EntryRequest{Command: CmdAuth}},
+		{"auth add", EntryRequest{Command: CmdAuth, AuthAdd: true, Scope: "全部收官", Reason: "这批全部收官不用再问"}},
+		{"auth remove", EntryRequest{Command: CmdAuth, AuthRemove: true, AuthID: "sa-a1b2c3"}},
 		{"merge", EntryRequest{Command: CmdMerge, DelegationID: id, CommitMessage: "feat: x"}},
 		{"archive", EntryRequest{Command: CmdArchive, DelegationID: id, Force: true}},
 		{"prune", EntryRequest{Command: CmdPrune, Confirm: true}},
@@ -532,7 +538,7 @@ func TestEntryRequestIsWellFormedAsTheCommandLineSendsIt(t *testing.T) {
 			t.Errorf("%s: a well-formed request was refused: %s %s", c.name, code, message)
 		}
 	}
-	if got := strings.Join(EntryCommands, " "); got != "init start send wait status list criteria log cancel unlock lock-release decide open merge archive prune regroup" {
+	if got := strings.Join(EntryCommands, " "); got != "init start send wait status list criteria plan auth log cancel unlock lock-release decide open merge archive prune regroup" {
 		t.Fatalf("the commands are %q", got)
 	}
 	for _, command := range EntryCommands {
