@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // A problem is something the round ran into that the commander tells the
@@ -52,6 +53,19 @@ const problemWaitFloor = 2 * time.Second
 
 // maxProblemSamples is how many examples a counted problem quotes.
 const maxProblemSamples = 3
+
+// maxProblemDetailRunes is the api stats parser's cap for one detail. Cut
+// adds its mark past the cap it is given, so a detail that has to be cut is
+// cut shorter here and the mark still fits the parser's cap.
+const maxProblemDetailRunes = 1000
+
+func problemDetail(detail string) string {
+	line := oneLine(detail)
+	if utf8.RuneCountInString(line) <= maxProblemDetailRunes {
+		return line
+	}
+	return Cut(line, maxProblemDetailRunes-utf8.RuneCountInString(TruncatedMark))
+}
 
 // roundFacts is what a round came to, as far as its problems go.
 type roundFacts struct {
@@ -166,6 +180,9 @@ func problemsOf(f roundFacts) []Problem {
 	if f.bridgeStopped {
 		out = append(out, Problem{Kind: ProblemBridgeStopped,
 			Detail: "bridge 在这一轮中停止了；改动留在工作区，bridge 重启后重发这一轮"})
+	}
+	for i := range out {
+		out[i].Detail = problemDetail(out[i].Detail)
 	}
 	return out
 }

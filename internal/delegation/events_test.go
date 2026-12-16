@@ -95,6 +95,21 @@ func TestEventLinesHaveTheDocumentedShape(t *testing.T) {
 	}
 }
 
+func TestOneLineFoldsEveryLineBreak(t *testing.T) {
+	cases := []struct {
+		text, want string
+	}{
+		{"甲\n乙", "甲\\n乙"},
+		{"甲\r\n乙", "甲\\n乙"},
+		{"甲\r乙", "甲\\n乙"},
+	}
+	for _, tc := range cases {
+		if got := oneLine(tc.text); got != tc.want {
+			t.Errorf("oneLine(%q) = %q, want %q", tc.text, got, tc.want)
+		}
+	}
+}
+
 func TestEventLinesPadTheTypeToEightColumns(t *testing.T) {
 	for _, typ := range []string{EventRead, EventEdit, EventRun, EventDeny, RoleName(RoleImplementer), RoleName(RoleReviewer), RoleName(RoleAcceptor)} {
 		if width := displayWidth(padType(typ)); width != typeColumns {

@@ -10,10 +10,14 @@ import (
 )
 
 // The stats channel (ADR 0003, ADR 0016): the numbers and labels of rounds
-// that ended — never a prompt, an answer, a reason, a file name or a command
-// — worked out on this machine and answered where the web asks from; the
-// bridge no longer pushes them anywhere. A delegated session itself still
-// has no outlet; this reads the round records the bridge already wrote.
+// that ended — never a prompt, an answer or a command of its own — worked
+// out on this machine and answered where the web asks from; the bridge no
+// longer pushes them anywhere. A delegated session itself still has no
+// outlet; this reads the round records the bridge already wrote. A round's
+// problems are the one text that rides whole (v0.13.84): their one-line
+// details are the status snapshot's own wording, so they travel at the same
+// door and the same level — pulled on demand, never stored cloud-side (the
+// api folds the answer and keeps nothing).
 
 // ExperimentsPath is the device-token route experiment results go to (the
 // `experiment-report` command, run by hand).
@@ -74,6 +78,9 @@ type RunStat struct {
 	// QuotaPauses is how many times the round waited for the engine's
 	// usage budget (ADR 0008).
 	QuotaPauses int `json:"quotaPauses,omitempty"`
+	// Problems are what the round ran into (problems.go), whole — one line
+	// each, the status snapshot's own wording (see the channel note above).
+	Problems []Problem `json:"problems,omitempty"`
 	// Only model labels and the change kind cross the stats channel.
 	ModelChange *ModelChange `json:"modelChange,omitempty"`
 }
@@ -133,6 +140,7 @@ func StatFromRun(d Delegation, run Run) (RunStat, bool) {
 	st.LoopSignalCount = len(run.LoopSignals)
 	st.Readback = run.Readback
 	st.EscalationCount = len(run.Escalations)
+	st.Problems = orEmptyProblems(run.Problems)
 	for _, c := range run.Criteria {
 		if c.Status == CriterionUnverifiable {
 			st.UnverifiableCount++
