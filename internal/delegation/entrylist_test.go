@@ -248,6 +248,29 @@ func TestListShowsLockReleases(t *testing.T) {
 	}
 }
 
+func TestListTextEndsWithTheStateCounts(t *testing.T) {
+	queued := ListedProject{DelegationID: "dl-queued", Title: "排队的", State: ListStateActive, Stages: []ListStage{
+		{Run: 1, Kind: RoleImplementer, Status: StatusQueued, Live: true},
+	}}
+	waiting := ListedProject{DelegationID: "dl-waiting", Title: "等待的", State: ListStateIdle, Stages: []ListStage{
+		{Run: 1, Kind: RoleImplementer, Status: StatusCompleted},
+	}}
+	paused := ListedProject{DelegationID: "dl-paused", Title: "暂停的", State: ListStateActive, Stages: []ListStage{
+		{Run: 1, Kind: RoleImplementer, Status: StatusQuotaPaused, Live: true},
+	}}
+	now := time.Now()
+	merged := ListedProject{DelegationID: "dl-merged", Title: "合并的", State: ListStateMerged, MergedAt: &now}
+	cancelled := ListedProject{DelegationID: "dl-cancelled", Title: "取消的", State: ListStateIdle, Stages: []ListStage{
+		{Run: 1, Kind: RoleImplementer, Status: StatusCancelled},
+	}}
+	archived := ListedProject{DelegationID: "dl-archived", Title: "归档的", State: ListStateArchived, ArchivedAt: &now}
+	text := listText(ListResult{Project: "acme/app", Delegations: []ListedProject{queued, waiting, paused, merged, cancelled, archived}})
+	want := "在跑 1 · 等指挥者 1 · 额度暂停 1"
+	if !strings.HasSuffix(text, want) {
+		t.Errorf("the text does not end with %q:\n%s", want, text)
+	}
+}
+
 func TestListStatusWords(t *testing.T) {
 	now := time.Now()
 	merged := ListedProject{MergedAt: &now}

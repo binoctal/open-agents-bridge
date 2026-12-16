@@ -143,6 +143,42 @@ func TestReadbackIsReadOnlyAndLimited(t *testing.T) {
 	}
 }
 
+// A large implementer brief runs as always; only its result and record carry
+// the advisory notice, and a brief exactly at the bounds carries none.
+func TestLargeBriefNoticeReachesResultAndRecord(t *testing.T) {
+	r := newRig(t)
+	r.plan(RoleImplementer, script("work", "text 做完了"))
+	large := sizedBrief(1, 13)
+	res := r.wait(r.submit(RoleImplementer, large))
+	assertStatus(t, res, StatusCompleted)
+	want := []string{"任务书偏大（1 条标准 / 13 个文件），建议下次拆成多个委托"}
+	if !sameList(res.Notices, want...) {
+		t.Fatalf("notices = %q, want %q", res.Notices, want)
+	}
+	if run := r.run(res.Run); !sameList(run.Notices, want...) {
+		t.Errorf("the record's notices = %q, want %q", run.Notices, want)
+	}
+
+	atBounds := sizedBrief(1, 12)
+	res = r.wait(r.submit(RoleImplementer, atBounds))
+	assertStatus(t, res, StatusCompleted)
+	if len(res.Notices) != 0 {
+		t.Errorf("at the bound notices = %q, want none", res.Notices)
+	}
+}
+
+// The same notice applies to a readback brief with too many live criteria.
+func TestLargeReadbackBriefNoticeReachesResult(t *testing.T) {
+	r := newRig(t)
+	r.plan(RoleImplementer, script("work", "text 【我的理解】work"))
+	res := r.wait(r.submit(RoleImplementer, sizedBrief(9, 0), readback))
+	assertStatus(t, res, StatusCompleted)
+	want := "任务书偏大（9 条标准 / 0 个文件），建议下次拆成多个委托"
+	if len(res.Notices) != 1 || res.Notices[0] != want {
+		t.Errorf("notices = %q, want %q", res.Notices, want)
+	}
+}
+
 // The acceptor's brief gets the latest verify run appended by the bridge.
 func TestTheAcceptorGetsTheLatestVerify(t *testing.T) {
 	r := newRig(t)
