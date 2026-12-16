@@ -26,6 +26,7 @@ type ArchiveResult struct {
 	Repos        []workspace.RepoState `json:"repos"`
 	Removed      []string              `json:"removed"`
 	ArchivedAt   *time.Time            `json:"archivedAt,omitempty"`
+	Summary      *RunSummary           `json:"summary,omitempty"`
 	Reason       string                `json:"reason,omitempty"`
 }
 
@@ -122,6 +123,11 @@ func (e *Entry) archiveOne(ctx context.Context, id string, force bool) ArchiveRe
 		return res
 	}
 	d, err := archiver.MarkArchived(id, time.Now(), func(d Delegation) error {
+		summary, err := e.runSummary(id)
+		if err != nil {
+			return err
+		}
+		res.Summary = &summary
 		states, err := statesOf(ctx, d)
 		res.Repos = states
 		if err != nil {
@@ -148,6 +154,11 @@ func (e *Entry) archiveOne(ctx context.Context, id string, force bool) ArchiveRe
 		return res
 	}
 	res.ArchivedAt = d.ArchivedAt
+	if res.Summary == nil {
+		if summary, err := e.runSummary(id); err == nil {
+			res.Summary = &summary
+		}
+	}
 	// Archived: no round can start now. The worktrees go, submodules first,
 	// the main one last; a failure leaves the delegation archived, and
 	// archiving it again finishes the job.
