@@ -233,8 +233,10 @@ func (r *runner) checkLockedRepo(start lockedRepoState) {
 			r.lockedRegistryDetails = append(r.lockedRegistryDetails,
 				fmt.Sprintf("登记表快照缺失或对不上：%s：%v", registryPath, err))
 		case tampered:
-			r.lockedRegistryDetails = append(r.lockedRegistryDetails,
-				fmt.Sprintf("登记表被改：%s：本轮开始后的完整性快照对不上", registryPath))
+			if !lockedAuditChainCovers(r.m.opt.Store.ConfigDir(), start.repoKey, start.raw, reg.raw) {
+				r.lockedRegistryDetails = append(r.lockedRegistryDetails,
+					fmt.Sprintf("登记表被改：%s：本轮开始后的完整性快照对不上", registryPath))
+			}
 		}
 	}
 
