@@ -33,6 +33,9 @@ type ListResult struct {
 	Groups []ListGroup `json:"groups"`
 	// Hidden counts the archived delegations left out (shown with --all).
 	Hidden int `json:"hidden"`
+	// ChangeOverlaps are the display-only intersections of changed files
+	// between running delegations in the same source repositories (ADR 0018).
+	ChangeOverlaps []ChangeOverlap `json:"changeOverlaps,omitempty"`
 	// Text is the stage view, for a person; Line is one line, for a status
 	// bar — empty when the project has no delegation.
 	Text   string `json:"text"`
@@ -121,6 +124,7 @@ func (e *Entry) list(_ context.Context, req EntryRequest, out replyWriter) {
 			res.Plan = plan.Text
 		}
 	}
+	visible := make([]Delegation, 0, len(all))
 	for _, d := range all {
 		if !belongsTo(d, res.Project, dir) {
 			continue
@@ -129,8 +133,10 @@ func (e *Entry) list(_ context.Context, req EntryRequest, out replyWriter) {
 			res.Hidden++
 			continue
 		}
+		visible = append(visible, d)
 		res.Delegations = append(res.Delegations, e.listed(d))
 	}
+	res.ChangeOverlaps = computeChangeOverlaps(e.opt.Records, visible)
 	res.Groups = summarizeGroups(res.Delegations)
 	res.Text = listText(res)
 	res.Line = listLine(res)
@@ -527,6 +533,12 @@ func listText(res ListResult) string {
 				}
 				fmt.Fprintf(&b, "  遇到的问题：%s\n", strings.Join(details, "；"))
 			}
+		}
+	}
+	if len(res.ChangeOverlaps) > 0 {
+		b.WriteString("\n改动交集（只提示，不阻塞）：\n")
+		for _, overlap := range res.ChangeOverlaps {
+			fmt.Fprintf(&b, "  %s\n", overlap.Line())
 		}
 	}
 	running, waiting, paused := listCounts(res.Delegations)
