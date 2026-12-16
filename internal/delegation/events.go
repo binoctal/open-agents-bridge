@@ -635,7 +635,9 @@ func firstLine(text string) string {
 // oneLine folds the line breaks of a text into a visible mark, so an event
 // is one line however the engine wrote it.
 func oneLine(text string) string {
-	return strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\n", "\\n")
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	return strings.ReplaceAll(text, "\n", "\\n")
 }
 
 // padType pads the type of a line to its eight display columns.

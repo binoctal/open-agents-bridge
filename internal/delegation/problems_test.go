@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func kindsOf(ps []Problem) []string {
@@ -202,5 +203,36 @@ func TestContextHighIsReportedFromSeventyPercent(t *testing.T) {
 	}
 	if has(900000, 0) {
 		t.Error("an unknown window must not be reported")
+	}
+}
+
+// The locked-decisions evidence can carry Go errors and file names. Whatever
+// it brings, a detail leaves problemsOf as one line inside the api parser's
+// cap, truncation mark included.
+func TestProblemsOfKeepsLockedEvidenceDetailsOnOneLineInsideTheStatsCap(t *testing.T) {
+	long := "第一行\n" + strings.Repeat("长", 1200)
+	cases := []struct {
+		kind  string
+		facts roundFacts
+	}{
+		{ProblemRegistryTampered, roundFacts{status: StatusCompleted, registryTampered: long, registryTamperedCount: 1}},
+		{ProblemGuardModified, roundFacts{status: StatusCompleted, guardModified: long, guardModifiedCount: 1}},
+		{ProblemLockedTouched, roundFacts{status: StatusCompleted, lockedTouched: long, lockedTouchedCount: 1}},
+	}
+	for _, tc := range cases {
+		p := problemOf(problemsOf(tc.facts), tc.kind)
+		if p == nil {
+			t.Errorf("%s is missing", tc.kind)
+			continue
+		}
+		if strings.ContainsAny(p.Detail, "\r\n") {
+			t.Errorf("%s detail is not one line: %q", tc.kind, p.Detail)
+		}
+		if n := utf8.RuneCountInString(p.Detail); n > maxProblemDetailRunes {
+			t.Errorf("%s detail is %d runes, want at most %d", tc.kind, n, maxProblemDetailRunes)
+		}
+		if !strings.HasPrefix(p.Detail, "第一行\\n") || !strings.HasSuffix(p.Detail, TruncatedMark) {
+			t.Errorf("%s detail does not show the folded newline and the cut mark: %q", tc.kind, p.Detail)
+		}
 	}
 }
