@@ -376,6 +376,9 @@ func (c *Client) finish(call Call, blob json.RawMessage, out, errw io.Writer, fa
 	if call.Command == CmdAuth {
 		return printAuth(call, blob, out, fail)
 	}
+	if call.Command == CmdStatus {
+		printStatusOverlapLines(blob, out)
+	}
 	fmt.Fprintln(out, string(blob))
 	var head answerHead
 	if err := json.Unmarshal(blob, &head); err != nil {
@@ -424,6 +427,18 @@ func (c *Client) finish(call Call, blob json.RawMessage, out, errw io.Writer, fa
 		return nil
 	}
 	return &ExitError{Code: code, Message: call.Command + " 没有成功：" + what}
+}
+
+// printStatusOverlapLines prints the display-only overlap warnings of a
+// status answer before its JSON result. The last output line stays the JSON.
+func printStatusOverlapLines(blob json.RawMessage, out io.Writer) {
+	var res StatusResult
+	if err := json.Unmarshal(blob, &res); err != nil {
+		return
+	}
+	for _, overlap := range res.ChangeOverlaps {
+		fmt.Fprintln(out, overlap.Line())
+	}
 }
 
 // printList prints the answer of list the way --json or --line asks: the

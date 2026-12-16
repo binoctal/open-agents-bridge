@@ -315,6 +315,10 @@ type Snapshot struct {
 	Gate *Gate `json:"gate,omitempty"`
 	// Queued says why a queued round of the delegation has not started.
 	Queued string `json:"queued,omitempty"`
+	// ChangeOverlaps are the display-only intersections of changed files
+	// between this running delegation and the others in the same source
+	// repositories (ADR 0018).
+	ChangeOverlaps []ChangeOverlap `json:"changeOverlaps,omitempty"`
 }
 
 // Manager runs the delegated rounds of one bridge. Rounds of one delegation

@@ -230,6 +230,7 @@ func (e *Entry) status(ctx context.Context, req EntryRequest, out replyWriter) {
 		return
 	}
 	res := StatusResult{Command: CmdStatus, Status: "ok", Snapshot: snap}
+	res.ChangeOverlaps = changeOverlapsForDelegation(e.opt.Records, req.DelegationID)
 	_, _ = e.projectConfig(ctx, req, &res.ProjectLine)
 	_ = out.result(res)
 }
