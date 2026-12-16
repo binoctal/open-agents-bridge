@@ -77,6 +77,12 @@ const (
 	// Both are local records only: no gate, round or report consumes them.
 	CmdPlan = "plan"
 	CmdAuth = "auth"
+	// The decision commands maintain docs/decisions/LOCKED.yaml in a source
+	// checkout (ADR 0018). They are local entry commands only: neither the
+	// remote door nor the MCP tools expose them in this batch.
+	CmdDecisionAdd    = "decision-add"
+	CmdDecisionList   = "decision-list"
+	CmdDecisionRetire = "decision-retire"
 )
 
 // EntryCommands lists the commands in the order the help shows them.
@@ -183,11 +189,21 @@ type EntryRequest struct {
 	// spans report speak of the commander session (ADR 0011).
 	SessionID string `json:"sessionId,omitempty"`
 	// ReasonKind and Reason are the --reason-kind and --reason of decide;
-	// Reason is also unlock's and lock-release's --user-said. Decision is
-	// lock-release's comma-separated --decision list.
+	// Reason is also unlock's, lock-release's and decision-retire's
+	// --user-said. Decision is lock-release's comma-separated --decision
+	// list, decision-add's decision text, or decision-retire's one id.
 	ReasonKind string `json:"reasonKind,omitempty"`
 	Reason     string `json:"reason,omitempty"`
 	Decision   string `json:"decision,omitempty"`
+	// Paths, Guards, Pins, Mode, ReviewBy and Source are decision-add's
+	// registry fields as the command line received them. Repo already names
+	// the repository selection for all three decision commands.
+	Paths    string `json:"paths,omitempty"`
+	Guards   string `json:"guards,omitempty"`
+	Pins     string `json:"pins,omitempty"`
+	Mode     string `json:"mode,omitempty"`
+	ReviewBy string `json:"reviewBy,omitempty"`
+	Source   string `json:"source,omitempty"`
 	// PlanSet and PlanClear are plan's operations; PlanText is --set's whole
 	// text. AuthAdd and AuthRemove are auth's operations; AuthID is the
 	// record --remove names, Scope its scope, and Reason also carries auth's
@@ -351,6 +367,43 @@ func (r EntryRequest) problem() (code, message string) {
 			}
 		case r.Scope != "" || r.Reason != "" || r.AuthID != "":
 			return ErrCodeBadRequest, "scope、user-said 和 id 只能随 --add 或 --remove 给出"
+		}
+	case CmdDecisionAdd:
+		if !ValidID(r.DelegationID) {
+			return badID()
+		}
+		paths, pathErr := splitCommaList(r.Paths, "--paths")
+		guards, guardErr := splitCommaList(r.Guards, "--guards")
+		pins, pinErr := parseLockedPins(r.Pins)
+		if pathErr == nil && guardErr == nil && pinErr == nil {
+			if err := validateLockedDecisionAdd(lockedDecisionAddInput{
+				Decision: r.Decision, Paths: paths, Guards: guards, Pins: pins,
+				Mode: r.Mode, ReviewBy: r.ReviewBy, Source: r.Source,
+			}); err != nil {
+				return ErrCodeBadRequest, err.Error()
+			}
+		} else {
+			for _, err := range []error{pathErr, guardErr, pinErr} {
+				if err != nil {
+					return ErrCodeBadRequest, err.Error()
+				}
+			}
+		}
+	case CmdDecisionRetire:
+		switch {
+		case !ValidID(r.DelegationID):
+			return badID()
+		case strings.TrimSpace(r.Decision) == "":
+			return ErrCodeBadRequest, "--decision 是必填的：要 retire 的定案编号"
+		case strings.TrimSpace(r.Reason) == "":
+			return ErrCodeBadRequest, "--user-said 是必填的：用户原话"
+		}
+	case CmdDecisionList:
+		if r.DelegationID != "" && !ValidID(r.DelegationID) {
+			return badID()
+		}
+		if r.DelegationID == "" && r.Cwd != "" && !filepath.IsAbs(r.Cwd) {
+			return ErrCodeBadRequest, "cwd 必须是绝对路径：" + r.Cwd
 		}
 	case CmdPreTool:
 		switch {
@@ -846,6 +899,12 @@ func (e *Entry) dispatch(ctx context.Context, req EntryRequest, out replyWriter,
 		e.plan(req, out)
 	case CmdAuth:
 		e.auth(req, out)
+	case CmdDecisionAdd:
+		e.decisionAdd(req, out)
+	case CmdDecisionList:
+		e.decisionList(req, out)
+	case CmdDecisionRetire:
+		e.decisionRetire(req, out)
 	case CmdPreTool:
 		e.preTool(ctx, req, out)
 	}
