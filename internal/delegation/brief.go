@@ -30,6 +30,13 @@ const (
 // implementation round must follow a readback, asked for or not.
 const ReadbackThreshold = 5
 
+// Bounds past which a brief is called large. Crossing them only adds a
+// notice to the round's result; the round is taken as always.
+const (
+	BriefLargeCriteria = 8
+	BriefLargeFiles    = 12
+)
+
 // MaxReadbacks is how many readback rounds one delegation may run.
 const MaxReadbacks = 3
 
@@ -154,6 +161,24 @@ func ParseBrief(message string) Brief {
 		}
 	}
 	return b
+}
+
+// BriefSizeNotice is the advisory notice for a large implementer brief, ""
+// when the brief stays within both bounds. The notice never keeps the round
+// from being accepted or run.
+func BriefSizeNotice(message string) string {
+	b := ParseBrief(message)
+	criteria := len(b.Live())
+	files := 0
+	for _, line := range strings.Split(b.Sections[SectionChangedFiles], "\n") {
+		if strings.TrimSpace(line) != "" {
+			files++
+		}
+	}
+	if criteria <= BriefLargeCriteria && files <= BriefLargeFiles {
+		return ""
+	}
+	return fmt.Sprintf("任务书偏大（%d 条标准 / %d 个文件），建议下次拆成多个委托", criteria, files)
 }
 
 // has tells whether a section is there and not empty.

@@ -305,6 +305,9 @@ type Snapshot struct {
 	CommandsDenied        []DeniedCommand `json:"commandsDenied"`
 	LastAssistantText     string          `json:"lastAssistantText"`
 	Rounds                []RoundRow      `json:"rounds"`
+	// ReviewSuggestions are the suggestions of the latest reviewer round,
+	// flattened and cut for one-line reading. They are local CLI output only.
+	ReviewSuggestions []Suggestion `json:"reviewSuggestions,omitempty"`
 	// Gate is the rework gate: failed checks in a row, and whether
 	// implementer rounds are held until a person unlocks on the web.
 	Gate *Gate `json:"gate,omitempty"`
@@ -759,6 +762,12 @@ func (m *Manager) Snapshot(delegationID string) (Snapshot, error) {
 			DeniedCount:       atLeast(run.CommandsDeniedCount, len(run.CommandsDenied)),
 			Problems:          run.Problems,
 		})
+	}
+	for i := len(runs) - 1; i >= 0; i-- {
+		if runs[i].Role == RoleReviewer {
+			snap.ReviewSuggestions = StatusSuggestions(runs[i].Suggestions)
+			break
+		}
 	}
 	if j != nil {
 		snap.Current = &CurrentRound{
@@ -1246,10 +1255,12 @@ func (m *Manager) resultOf(run Run) Result {
 		CommandsDeniedTruncated: run.CommandsDeniedCount > len(run.CommandsDenied),
 		Source:                  run.Source,
 		Usage:                   run.Usage,
+		Notices:                 run.Notices,
 		Verdict:                 run.Verdict,
 		Criteria:                run.Criteria,
 		VerdictNote:             run.VerdictNote,
 		Escalations:             run.Escalations,
+		Suggestions:             run.Suggestions,
 		TestsTouched:            run.TestsTouched,
 		LockedTouched:           run.LockedTouched,
 		LoopSignals:             run.LoopSignals,

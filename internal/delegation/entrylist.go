@@ -419,6 +419,25 @@ func lockReleasesText(releases []LockRelease) string {
 	return strings.Join(parts, "、")
 }
 
+// listCounts counts the listed delegations for the summary line. A queued
+// round is under way; a round waiting for its usage budget is counted apart.
+func listCounts(delegations []ListedProject) (running, waiting, paused int) {
+	for _, lp := range delegations {
+		if lp.State == ListStateActive {
+			if live := liveStage(lp.Stages); live != nil && live.Status == StatusQuotaPaused {
+				paused++
+			} else {
+				running++
+			}
+			continue
+		}
+		if lp.State == ListStateIdle && listStatus(lp) == "等指挥者" {
+			waiting++
+		}
+	}
+	return running, waiting, paused
+}
+
 // listText is the stage view of a project, for a person.
 func listText(res ListResult) string {
 	var b strings.Builder
@@ -463,6 +482,8 @@ func listText(res ListResult) string {
 			}
 		}
 	}
+	running, waiting, paused := listCounts(res.Delegations)
+	fmt.Fprintf(&b, "\n在跑 %d · 等指挥者 %d · 额度暂停 %d\n", running, waiting, paused)
 	return strings.TrimRight(b.String(), "\n")
 }
 

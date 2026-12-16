@@ -1658,6 +1658,14 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		res.CommandsDenied = res.CommandsDenied[:MaxDeniedCommands]
 		res.CommandsDeniedTruncated = true
 	}
+	if r.req.Role == RoleImplementer && !r.req.Explore {
+		if notice := BriefSizeNotice(r.req.Message); notice != "" {
+			res.Notices = []string{notice}
+		}
+	}
+	if status == StatusCompleted && r.req.Role == RoleReviewer {
+		res.Suggestions = SuggestionsOf(r.answer.text())
+	}
 	if status == StatusCompleted && r.req.Role == RoleAcceptor {
 		verdict, criteria, note := AcceptanceOf(r.answer.text())
 		res.Verdict, res.Criteria, res.VerdictNote = &verdict, criteria, note
@@ -1710,10 +1718,12 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		CommandsDenied:        res.CommandsDenied,
 		CommandsDeniedCount:   res.CommandsDeniedCount,
 		Usage:                 res.Usage,
+		Notices:               res.Notices,
 		Verdict:               res.Verdict,
 		Criteria:              res.Criteria,
 		VerdictNote:           res.VerdictNote,
 		Escalations:           res.Escalations,
+		Suggestions:           res.Suggestions,
 		TestsTouched:          res.TestsTouched,
 		LoopSignals:           res.LoopSignals,
 		CardChanged:           res.CardChanged,
