@@ -145,6 +145,24 @@ func (r *LockedRegistry) Match(paths []string) []LockedDecision {
 	return out
 }
 
+// Covers tells whether any active entry governs path through either its
+// paths or its guards. It reuses exactly the registry's glob semantics;
+// retired entries cover nothing.
+func (r *LockedRegistry) Covers(path string) bool {
+	if r == nil {
+		return false
+	}
+	for _, d := range r.Decisions {
+		if d.Retired {
+			continue
+		}
+		if matchesAny(d.Paths, []string{path}) || matchesAny(d.Guards, []string{path}) {
+			return true
+		}
+	}
+	return false
+}
+
 func matchesAny(patterns, paths []string) bool {
 	for _, pattern := range patterns {
 		pat := normalizeGlobPath(pattern)

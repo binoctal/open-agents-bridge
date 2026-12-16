@@ -70,6 +70,14 @@ type ListedProject struct {
 	LockReleases []LockRelease `json:"lockReleases,omitempty"`
 	// Note says what the round under way waits for, when it waits.
 	Note string `json:"note,omitempty"`
+
+	// lockedTouched, testsTouched and details are the latest implementation
+	// round's presentation evidence. They are deliberately not part of the
+	// list JSON contract: the human text folds everything except block
+	// touches into counts.
+	lockedTouched []LockedTouch
+	testsTouched  []TestTouch
+	details       *ResultDetails
 }
 
 // ListStage is one round of a delegation.
@@ -202,12 +210,19 @@ func (e *Entry) listed(d Delegation) ListedProject {
 	}
 	runs, _ := e.opt.Records.Runs(d.ID)
 	recorded := map[int]bool{}
+	latestImplementation := 0
 	for _, run := range runs {
 		recorded[run.Number] = true
 		lp.Stages = append(lp.Stages, ListStage{
 			Run: run.Number, Role: run.Role, Kind: runKind(run.Role, run.Explore, run.Readback),
 			Status: run.Status, Verdict: run.Verdict, ElapsedMs: run.ElapsedMs, ResumeAt: run.ResumeAt,
 		})
+		if run.Role == RoleImplementer && !run.Explore && !run.Readback && run.Number > latestImplementation {
+			latestImplementation = run.Number
+			lp.lockedTouched = run.LockedTouched
+			lp.testsTouched = run.TestsTouched
+			lp.details = run.Details
+		}
 	}
 	if len(runs) > 0 {
 		lp.Problems = orEmptyProblems(runs[len(runs)-1].Problems)
@@ -517,6 +532,9 @@ func listText(res ListResult) string {
 			if len(lp.LockReleases) > 0 {
 				fmt.Fprintf(&b, "  已解除定案：%s\n", lockReleasesText(lp.LockReleases))
 			}
+			for _, line := range evidencePresentationLines(lp.lockedTouched, lp.testsTouched, lp.details) {
+				fmt.Fprintf(&b, "  %s\n", line)
+			}
 			if lp.Note != "" {
 				fmt.Fprintf(&b, "  等待：%s\n", lp.Note)
 			}
@@ -532,6 +550,65 @@ func listText(res ListResult) string {
 	running, waiting, paused := listCounts(res.Delegations)
 	fmt.Fprintf(&b, "\n在跑 %d · 等指挥者 %d · 额度暂停 %d\n", running, waiting, paused)
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// evidencePresentationLines is the graded presentation of ADR 0018: every
+// block touch gets a line of its own, while the informational signals are
+// folded into one count line. None of this is a Problem.
+func evidencePresentationLines(locked []LockedTouch, tests []TestTouch, details *ResultDetails) []string {
+	var lines []string
+	otherLocked := 0
+	for _, touch := range locked {
+		if touch.Mode != "block" {
+			otherLocked++
+			continue
+		}
+		id := touch.ID
+		if id == "" {
+			id = "（无编号）"
+		}
+		lines = append(lines, fmt.Sprintf("定案 %s（block）触及：%s", id, lockedFileList(touch.Files)))
+	}
+
+	assertionLines := 0
+	for _, test := range tests {
+		assertionLines += len(test.AssertionsChanged)
+	}
+	overturnFiles, overturnNotes, registrationHints := 0, 0, 0
+	if details != nil {
+		overturnFiles = len(details.Overturns.Files)
+		if details.Overturns.Note != "" {
+			overturnNotes = 1
+		}
+		for _, file := range details.Overturns.Files {
+			if file.RegisterHint != "" {
+				registrationHints++
+			}
+		}
+	}
+	var counts []string
+	if otherLocked > 0 {
+		counts = append(counts, fmt.Sprintf("其他定案触及 %d 条", otherLocked))
+	}
+	if len(tests) > 0 {
+		counts = append(counts, fmt.Sprintf("测试文件 %d 个", len(tests)))
+	}
+	if assertionLines > 0 {
+		counts = append(counts, fmt.Sprintf("断言行改动 %d 条", assertionLines))
+	}
+	if overturnFiles > 0 {
+		counts = append(counts, fmt.Sprintf("近期推翻 %d 个文件", overturnFiles))
+	}
+	if registrationHints > 0 {
+		counts = append(counts, fmt.Sprintf("要不要登记成定案 %d 个文件", registrationHints))
+	}
+	if overturnNotes > 0 {
+		counts = append(counts, "推翻证据说明 1 条")
+	}
+	if len(counts) > 0 {
+		lines = append(lines, "其余信号："+strings.Join(counts, " · "))
+	}
+	return lines
 }
 
 // listLine is the project on one line, for a status bar: the delegations

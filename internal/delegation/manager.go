@@ -1266,6 +1266,7 @@ func (m *Manager) resultOf(run Run) Result {
 		Suggestions:             run.Suggestions,
 		TestsTouched:            run.TestsTouched,
 		LockedTouched:           run.LockedTouched,
+		Details:                 run.Details,
 		LoopSignals:             run.LoopSignals,
 		CardChanged:             run.CardChanged,
 		ModelChange:             run.ModelChange,

@@ -1577,6 +1577,23 @@ func (r *runner) bridgeStopping() bool {
 	}
 }
 
+// collectOverturnDetails gathers the third-batch overturn evidence. The
+// workspace helper already converts timeouts and failures into a note; the
+// round only decides whether there is anything worth serializing and adds
+// the registry-coverage hint.
+func (r *runner) collectOverturnDetails() *ResultDetails {
+	evidence := workspace.ProjectOverturns(r.d.Workspace, r.d.BaseCommit, r.d.Repos, workspace.DefaultOverturnTimeout)
+	if len(evidence.Files) == 0 && evidence.Note == "" {
+		return nil
+	}
+	r.markOverturnRegistrationHints(evidence.Files)
+	for i := range evidence.Files {
+		evidence.Files[i].RepoRel = ""
+		evidence.Files[i].RepoPath = ""
+	}
+	return &ResultDetails{Overturns: evidence}
+}
+
 // collect puts together what the round came to: the result the caller gets
 // and the record kept on this machine.
 func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
@@ -1690,8 +1707,16 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		}
 		// Evidence, not a verdict: a test file that could not be read
 		// leaves the list out rather than failing the round.
-		if touched, err := r.d.TestChanges(); err == nil && len(touched) > 0 {
-			res.TestsTouched = touched
+		if touched, note, err := r.d.TestChangesWithNote(); err == nil {
+			if len(touched) > 0 {
+				res.TestsTouched = touched
+			}
+			if note != "" {
+				res.Notices = append(res.Notices, note)
+			}
+		}
+		if details := r.collectOverturnDetails(); details != nil {
+			res.Details = details
 		}
 	}
 	started, ended := r.started, now
@@ -1736,6 +1761,7 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		EscalationNote:        res.EscalationNote,
 		Suggestions:           res.Suggestions,
 		TestsTouched:          res.TestsTouched,
+		Details:               res.Details,
 		LoopSignals:           res.LoopSignals,
 		CardChanged:           res.CardChanged,
 		Reason:                reason,

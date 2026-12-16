@@ -250,6 +250,9 @@ type LogResult struct {
 	FilesChanged         []string        `json:"filesChanged"`
 	FilesChangedAbsolute []string        `json:"filesChangedAbsolute"`
 	CommandsDenied       []DeniedCommand `json:"commandsDenied"`
+	TestsTouched         []TestTouch     `json:"testsTouched,omitempty"`
+	LockedTouched        []LockedTouch   `json:"lockedTouched,omitempty"`
+	Details              *ResultDetails  `json:"details,omitempty"`
 	Verdict              *string         `json:"verdict"`
 	Criteria             []Criterion     `json:"criteria,omitempty"`
 	VerdictNote          string          `json:"verdictNote,omitempty"`
@@ -366,6 +369,12 @@ func (e *Entry) log(req EntryRequest, out replyWriter, buf *lineBuffer) {
 		}
 	}
 	e.logResult(&res, number)
+	for _, line := range evidencePresentationLines(res.LockedTouched, res.TestsTouched, res.Details) {
+		res.Events++
+		if out.event(line) != nil {
+			return
+		}
+	}
 	_ = out.result(res)
 }
 
@@ -403,6 +412,9 @@ func (e *Entry) logResult(res *LogResult, number int) {
 	res.FilesChanged = orEmptyList(run.FilesChanged)
 	res.FilesChangedAbsolute = orEmptyList(run.FilesChangedAbsolute)
 	res.CommandsDenied = orEmptyDenied(run.CommandsDenied)
+	res.TestsTouched = run.TestsTouched
+	res.LockedTouched = run.LockedTouched
+	res.Details = run.Details
 	res.Verdict, res.Criteria, res.VerdictNote = run.Verdict, run.Criteria, run.VerdictNote
 	res.RecordDir = e.opt.Records.Dir(res.DelegationID)
 	res.Record = e.opt.Records.RunPath(res.DelegationID, number, run.Role)
