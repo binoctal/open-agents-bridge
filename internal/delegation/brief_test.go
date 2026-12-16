@@ -50,6 +50,11 @@ func TestCheckBriefPerKind(t *testing.T) {
 		{"reviewer without files", BriefReviewer, "【完成标准】\nC1 a", []string{"缺【改动文件】"}},
 		{"acceptor ok", BriefAcceptor, goodTask, nil},
 		{"acceptor with review", BriefAcceptor, goodTask + "\n【评审意见】必改项：无", []string{"评审的字样（必改项、评审意见）"}},
+		// The criteria section is the frozen text pasted verbatim; a review
+		// word inside its own wording must not fail an acceptance (dl-35r3ot's
+		// C2 title carried one and made every acceptance refusal).
+		{"acceptor criteria may quote review words", BriefAcceptor, "【用户原话】x\n【完成标准】\nC1 评审建议项落盘——怎么验：单测\n【验收重点】\n逐条核对", nil},
+		{"acceptor review words outside criteria still fail", BriefAcceptor, "【用户原话】x\n【完成标准】\nC1 稳定——怎么验：看\n【验收重点】\n必改项都没有", []string{"评审的字样（必改项）"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

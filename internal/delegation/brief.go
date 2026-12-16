@@ -159,6 +159,25 @@ func ParseBrief(message string) Brief {
 // has tells whether a section is there and not empty.
 func (b Brief) has(name string) bool { return strings.TrimSpace(b.Sections[name]) != "" }
 
+// rawWithout is the brief with one section's body cut out: its heading line
+// stays, the lines up to the next heading do not. It mirrors the walk of
+// ParseBrief, so the two cannot drift on what a heading is.
+func (b Brief) rawWithout(name string) string {
+	var out []string
+	skipping := false
+	for _, line := range strings.Split(strings.ReplaceAll(b.Raw, "\r\n", "\n"), "\n") {
+		if m := heading.FindStringSubmatch(line); m != nil {
+			skipping = strings.TrimSpace(m[1]) == name
+			out = append(out, line)
+			continue
+		}
+		if !skipping {
+			out = append(out, line)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
 // Live are the criteria that were not withdrawn.
 func (b Brief) Live() []BriefCriterion {
 	var live []BriefCriterion
@@ -263,9 +282,14 @@ func CheckBrief(kind string, b Brief, frozen []BriefCriterion) []string {
 	case BriefAcceptor:
 		needUserWords()
 		needCriteria(true)
+		// The criteria are the frozen text pasted verbatim; a word of the
+		// reviewer's vocabulary inside their own wording (dl-35r3ot's C2
+		// carried one in its title) must not fail an acceptance. Everything
+		// outside that section is the commander's own words and stays checked.
+		scan := b.rawWithout(SectionCriteria)
 		var found []string
 		for _, w := range reviewWords {
-			if strings.Contains(b.Raw, w) {
+			if strings.Contains(scan, w) {
 				found = append(found, w)
 			}
 		}
