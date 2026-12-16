@@ -14,13 +14,19 @@ import (
 // earlier ones are counted, not drawn.
 const listMaxStages = 8
 
+// listMaxPlanLines bounds the non-empty lines of the project plan drawn in
+// the text; the JSON keeps the whole text.
+const listMaxPlanLines = 12
+
 // ListResult is the answer of `delegate list`.
 type ListResult struct {
 	Command string `json:"command"`
 	Status  string `json:"status"`
 	// Project is the project of the command's directory; empty when the
 	// directory is in no repository.
-	Project     string          `json:"project"`
+	Project string `json:"project"`
+	// Plan is the commander plan of the project, whole and unshortened.
+	Plan        string          `json:"plan"`
 	Delegations []ListedProject `json:"delegations"`
 	// Groups are the totals of the delegations by their group, in the order
 	// each group first appears.
@@ -94,9 +100,6 @@ const (
 func (e *Entry) list(_ context.Context, req EntryRequest, out replyWriter) {
 	res := ListResult{Command: CmdList, Status: "ok", Delegations: []ListedProject{}, Groups: []ListGroup{}}
 	dir := req.Cwd
-	if dir != "" {
-		res.Project = projectOf(dir)
-	}
 	all, err := e.opt.Records.List()
 	if err != nil && len(all) == 0 {
 		res.Status, res.Reason = StatusFailed, "委托记录读不出来："+err.Error()
@@ -105,14 +108,17 @@ func (e *Entry) list(_ context.Context, req EntryRequest, out replyWriter) {
 		return
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].CreatedAt.After(all[j].CreatedAt) })
-	// Inside a delegation's workspace the project is that delegation's: a
-	// worktree's own name says nothing of the repository it came from.
-	for _, d := range all {
-		if dir != "" && insideWorkspace(d, dir) {
-			if p := delegationProject(d); p != "" {
-				res.Project = p
-			}
-			break
+	res.Project = projectForCommandDir(all, dir)
+	if res.Project != "" {
+		plan, found, err := ProjectPlanOf(e.opt.ConfigDir, res.Project)
+		if err != nil {
+			res.Status, res.Reason = StatusFailed, "计划记录读不出来："+err.Error()
+			res.Next = "检查 bridge 的日志，或先用 delegate plan --clear 清掉损坏的计划"
+			_ = out.result(res)
+			return
+		}
+		if found {
+			res.Plan = plan.Text
 		}
 	}
 	for _, d := range all {
@@ -137,6 +143,26 @@ func (e *Entry) list(_ context.Context, req EntryRequest, out replyWriter) {
 		res.Next = "看某一个的细节：open-agents-bridge delegate status --id <编号>；跟着当前一轮：delegate log --id <编号> --follow"
 	}
 	_ = out.result(res)
+}
+
+// projectForCommandDir is the project a directory-scoped command acts on:
+// the project of dir's repository, except inside a delegation's workspace,
+// where the delegation's recorded project is the one a worktree name cannot
+// carry. This is the project rule of list, shared by plan.
+func projectForCommandDir(all []Delegation, dir string) string {
+	if dir == "" {
+		return ""
+	}
+	project := projectOf(dir)
+	for _, d := range all {
+		if insideWorkspace(d, dir) {
+			if p := delegationProject(d); p != "" {
+				project = p
+			}
+			break
+		}
+	}
+	return project
 }
 
 // belongsTo says whether a delegation belongs to the project of dir: the same
@@ -456,6 +482,27 @@ func listText(res ListResult) string {
 		fmt.Fprintf(&b, "（另有 %d 个已归档，--all 显示）", res.Hidden)
 	}
 	b.WriteString("\n")
+	if res.Plan != "" {
+		var lines []string
+		for _, line := range strings.Split(res.Plan, "\n") {
+			if strings.TrimSpace(line) != "" {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) > 0 {
+			b.WriteString("计划：\n")
+			shown := lines
+			if len(shown) > listMaxPlanLines {
+				shown = shown[:listMaxPlanLines]
+			}
+			for _, line := range shown {
+				fmt.Fprintf(&b, "  %s\n", line)
+			}
+			if len(lines) > listMaxPlanLines {
+				fmt.Fprintf(&b, "  …共 %d 行\n", len(lines))
+			}
+		}
+	}
 	groups := res.Groups
 	if len(groups) == 0 && len(res.Delegations) > 0 {
 		groups = summarizeGroups(res.Delegations)

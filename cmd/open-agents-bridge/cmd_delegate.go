@@ -283,6 +283,22 @@ Before the first implementation round nothing is frozen: the standard
 output stays empty and the standard error says so. --json prints the
 result as JSON instead. It reads only the record: nothing changes.`,
 			"machine", "id", "json"),
+		delegateCommand("plan [--set <text> | --clear] [--json]",
+			"Read, replace or clear the commander plan of this project",
+			`Reads the commander plan of the project this directory belongs to and
+prints it with its last update time. --set replaces the whole plan (1 to
+4000 runes, newlines allowed); --clear removes it. The plan is only a local
+record for the commander and the user: no gate, round or report consumes it.
+--json prints the result as JSON instead.`,
+			"machine", "set", "clear", "json"),
+		delegateCommand("auth [--add --scope <scope> --user-said <text> | --remove --id <id>] [--json]",
+			"Record or show standing authorizations the user explicitly said",
+			`Lists the standing authorizations recorded on this machine, newest last.
+--add records one: --scope says what it covers and --user-said carries the
+user's exact words, unrewritten. --remove removes one by its sa-xxxxxx id.
+These records are evidence for the commander and the user alone: no gate,
+round or report consumes them. --json prints the result as JSON instead.`,
+			"machine", "add", "remove", "id", "scope", "user-said", "json"),
 		delegateCommand("log --id <id> [--run <n>]",
 			"Show what was recorded of a round",
 			`Shows what was recorded of a round: its events, the answer of the
@@ -778,6 +794,8 @@ type delegateFlags struct {
 	all, asJSON, asLine                                  bool
 	only, commitMessage                                  string
 	reasonKind, reason, userSaid, decision               string
+	setText, scope                                       string
+	clear, add, remove                                   bool
 	run                                                  int
 }
 
@@ -788,7 +806,11 @@ func (f *delegateFlags) define(cmd *cobra.Command, name string) {
 	case "machine":
 		flags.StringVarP(&f.machine, "machine", "d", "", "Machine whose bridge runs the command (default: OPEN_AGENTS_MACHINE)")
 	case "id":
-		flags.StringVar(&f.id, "id", "", "Id of the delegation, as printed by delegate init")
+		description := "Id of the delegation, as printed by delegate init"
+		if strings.HasPrefix(cmd.Use, "auth ") {
+			description = "Id of the standing authorization to remove (sa-xxxxxx)"
+		}
+		flags.StringVar(&f.id, "id", "", description)
 	case "name":
 		flags.StringVar(&f.name, "name", "", "Short name of the delegation; its workspace and branch are named after it")
 	case "title":
@@ -842,7 +864,20 @@ func (f *delegateFlags) define(cmd *cobra.Command, name string) {
 		if strings.HasPrefix(cmd.Use, "lock-release ") {
 			description = "The user's words approving the locked-decision change (kept with the release)"
 		}
+		if strings.HasPrefix(cmd.Use, "auth ") {
+			description = "The user's exact words giving the standing authorization (stored unrewritten)"
+		}
 		flags.StringVar(&f.userSaid, "user-said", "", description)
+	case "set":
+		flags.StringVar(&f.setText, "set", "", "Replace the project plan with this whole text (1 to 4000 runes)")
+	case "clear":
+		flags.BoolVar(&f.clear, "clear", false, "Clear the project plan")
+	case "add":
+		flags.BoolVar(&f.add, "add", false, "Add a standing authorization")
+	case "remove":
+		flags.BoolVar(&f.remove, "remove", false, "Remove a standing authorization")
+	case "scope":
+		flags.StringVar(&f.scope, "scope", "", "What the standing authorization covers (at most 120 runes)")
 	case "decision":
 		flags.StringVar(&f.decision, "decision", "", "Locked decision ids to release, separated by commas (e.g. D1,D2)")
 	case "reason":
@@ -874,6 +909,12 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 	call.ReasonKind, call.Reason = f.reasonKind, f.reason
 	call.Decision = f.decision
 	call.All = f.all
+	call.PlanSet, call.PlanClear, call.PlanText = cmd.Flags().Changed("set"), f.clear, f.setText
+	call.AuthAdd, call.AuthRemove, call.AuthID, call.Scope = f.add, f.remove, f.id, f.scope
+	if call.Command == delegation.CmdAuth {
+		// auth's --id names a standing authorization, not a delegation.
+		call.DelegationID = ""
+	}
 	switch {
 	case f.asJSON:
 		call.View = delegation.ViewJSON
@@ -916,6 +957,41 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 			return f.usage(cmd, "--id is required: the id printed by delegate init")
 		case !cmd.Flags().Changed("group"):
 			return f.usage(cmd, "--group is required: a group name, or \"\" to clear it")
+		}
+	case delegation.CmdPlan:
+		setGiven := cmd.Flags().Changed("set")
+		switch {
+		case setGiven && f.clear:
+			return f.usage(cmd, "--set and --clear do not go together")
+		case setGiven && f.setText == "":
+			return f.usage(cmd, "--set requires the plan text")
+		}
+	case delegation.CmdAuth:
+		scopeGiven, userSaidGiven, idGiven := cmd.Flags().Changed("scope"), cmd.Flags().Changed("user-said"), cmd.Flags().Changed("id")
+		switch {
+		case f.add && f.remove:
+			return f.usage(cmd, "--add and --remove do not go together")
+		case f.add:
+			switch {
+			case idGiven:
+				return f.usage(cmd, "--add does not take --id")
+			case !scopeGiven || f.scope == "":
+				return f.usage(cmd, "--scope is required: what the standing authorization covers")
+			case !userSaidGiven || f.userSaid == "":
+				return f.usage(cmd, "--user-said is required: the user's exact words")
+			}
+			call.Reason = f.userSaid
+		case f.remove:
+			switch {
+			case scopeGiven || userSaidGiven:
+				return f.usage(cmd, "--remove does not take --scope or --user-said")
+			case !idGiven || f.id == "":
+				return f.usage(cmd, "--id is required: the standing authorization to remove")
+			case !delegation.ValidStandingAuthorizationID(f.id):
+				return f.usage(cmd, "--id must be sa- plus six lower-case letters or digits")
+			}
+		case scopeGiven || userSaidGiven || idGiven:
+			return f.usage(cmd, "--scope, --user-said and --id go with --add or --remove")
 		}
 	case delegation.CmdUnlock:
 		switch {

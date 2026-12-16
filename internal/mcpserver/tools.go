@@ -41,11 +41,18 @@ type Arguments struct {
 	UserSaid      string `json:"user_said,omitempty"`
 	Decision      string `json:"decision,omitempty"`
 	All           bool   `json:"all,omitempty"`
+	Set           string `json:"set,omitempty"`
+	Clear         bool   `json:"clear,omitempty"`
+	Add           bool   `json:"add,omitempty"`
+	Remove        bool   `json:"remove,omitempty"`
+	Scope         string `json:"scope,omitempty"`
 	groupGiven    bool
+	setGiven      bool
 }
 
-// UnmarshalJSON remembers whether group was present: an empty group is a
-// value of its own for regroup, not a missing argument.
+// UnmarshalJSON remembers whether group and set were present: an empty group
+// is a value of its own for regroup, and an empty set is a missing plan text
+// rather than a read.
 func (a *Arguments) UnmarshalJSON(data []byte) error {
 	type wire Arguments
 	var decoded wire
@@ -60,6 +67,7 @@ func (a *Arguments) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	_, a.groupGiven = present["group"]
+	_, a.setGiven = present["set"]
 	return nil
 }
 
@@ -76,7 +84,7 @@ type tool struct {
 // propSchemas are the JSON schemas of the arguments.
 var propSchemas = map[string]map[string]any{
 	"machine":        {"type": "string", "description": "电脑名（配对时的名字）；只配对了一台或只有一台的 bridge 在跑时不用给"},
-	"id":             {"type": "string", "description": "委托编号，例如 dl-a1b2c3"},
+	"id":             {"type": "string", "description": "编号：多数工具是委托编号（如 dl-a1b2c3）；delegate_auth 中是持续授权编号（sa-a1b2c3）"},
 	"role":           {"type": "string", "enum": []string{delegation.RoleImplementer, delegation.RoleReviewer, delegation.RoleAcceptor}, "description": "交给哪个角色：implementer 执行者、reviewer 评审者、acceptor 验收者"},
 	"message":        {"type": "string", "description": "任务书全文"},
 	"fresh":          {"type": "boolean", "description": "执行者开一个新会话，不接着上一轮"},
@@ -94,15 +102,26 @@ var propSchemas = map[string]map[string]any{
 	"force":          {"type": "boolean", "description": "工作区里还有没提交或没合回的工作也删（会丢掉这些工作）"},
 	"reason_kind":    {"type": "string", "enum": delegation.SelfDecisionKinds, "description": "为什么自己做：small 事小、discussion 只是讨论、user_asked 用户点名要你做、delegation_infra 委托基础设施本身、other 其他"},
 	"reason":         {"type": "string", "description": "一句话说明为什么自己做（只留在这台机器上，只有类别在平台询问时离开本机）"},
-	"user_said":      {"type": "string", "description": "用户在对话里同意继续或变更定案的原话，照抄记下"},
+	"user_said":      {"type": "string", "description": "用户在对话里同意继续、变更定案或给出持续授权的原话，照抄记下"},
 	"decision":       {"type": "string", "description": "要解除的定案编号，逗号分隔，如 D1,D2"},
 	"all":            {"type": "boolean", "description": "连已归档的委托也列出来"},
+	"set":            {"type": "string", "description": "整段替换当前项目计划，1 到 4000 码点，可多行"},
+	"clear":          {"type": "boolean", "description": "清除当前项目的计划"},
+	"add":            {"type": "boolean", "description": "新增一条持续授权记录"},
+	"remove":         {"type": "boolean", "description": "删除 id 指出的持续授权记录"},
+	"scope":          {"type": "string", "description": "持续授权覆盖的范围，最多 120 码点"},
 }
 
 var tools = []tool{
 	{name: "delegate_list", command: delegation.CmdList,
 		description: "列出当前项目（按会话所在目录判断）的委托，不用知道编号：每个委托的各轮阶段（实现/评审/验收，✓ ✗ ● ⏸ ○）、正在跑的那一轮、它在等什么、遇到的问题。结果里的 text 是给用户看的阶段图，原样贴给用户，再解释问题和下一步。",
 		props:       []string{"all", "machine"}},
+	{name: "delegate_plan", command: delegation.CmdPlan,
+		description: "读、整段替换或清除当前项目的多委托计划。计划只是本机记录，给你和用户查；bridge 不判断它、不拿它接闸门，也不会上报。",
+		props:       []string{"set", "clear", "machine"}},
+	{name: "delegate_auth", command: delegation.CmdAuth,
+		description: "记录、列出或删除用户明说过的持续授权。add 时 scope 写范围，user_said 必须照抄用户对话原话，bridge 不生成也不改写；它只是凭据，不是闸门，没有任何代码拿它放行。",
+		props:       []string{"add", "remove", "id", "scope", "user_said", "machine"}},
 	{name: "delegate_status", command: delegation.CmdStatus,
 		description: "看一个委托的现状：有没有轮次在跑、各轮怎么结束的、遇到了什么问题（problems）。不给 id 时说这台电脑现在能不能开始委托。",
 		props:       []string{"id", "machine"}},
@@ -185,6 +204,7 @@ func (t tool) call(a Arguments) (delegation.Call, string, string) {
 		"commit_message": a.CommitMessage != "", "force": a.Force,
 		"reason_kind": a.ReasonKind != "", "reason": a.Reason != "", "user_said": a.UserSaid != "",
 		"decision": a.Decision != "", "all": a.All,
+		"set": a.setGiven, "clear": a.Clear, "add": a.Add, "remove": a.Remove, "scope": a.Scope != "",
 	}
 	takes := map[string]bool{}
 	for _, p := range t.props {
@@ -227,9 +247,20 @@ func (t tool) call(a Arguments) (delegation.Call, string, string) {
 		Decision:      a.Decision,
 		Machine:       a.Machine,
 		All:           a.All,
+		PlanSet:       a.setGiven,
+		PlanClear:     a.Clear,
+		PlanText:      a.Set,
+		AuthAdd:       a.Add,
+		AuthRemove:    a.Remove,
+		AuthID:        a.ID,
+		Scope:         a.Scope,
 	}
-	if t.command == delegation.CmdUnlock || t.command == delegation.CmdLockRelease {
+	if t.command == delegation.CmdUnlock || t.command == delegation.CmdLockRelease || t.command == delegation.CmdAuth {
 		call.Reason = a.UserSaid
+	}
+	if t.command == delegation.CmdAuth {
+		// auth's id names a standing authorization, not a delegation.
+		call.DelegationID = ""
 	}
 	if t.command == delegation.CmdList {
 		call.View = delegation.ViewJSON

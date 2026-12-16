@@ -178,7 +178,7 @@ func TestInitializeAnswersTheClientsVersionAndTools(t *testing.T) {
 			}
 		}
 	}
-	want := "delegate_list delegate_status delegate_init delegate_regroup delegate_start delegate_send delegate_wait delegate_criteria delegate_cancel delegate_unlock delegate_lock_release delegate_merge delegate_archive delegate_decide"
+	want := "delegate_list delegate_plan delegate_auth delegate_status delegate_init delegate_regroup delegate_start delegate_send delegate_wait delegate_criteria delegate_cancel delegate_unlock delegate_lock_release delegate_merge delegate_archive delegate_decide"
 	if strings.Join(names, " ") != want {
 		t.Fatalf("tools = %v", names)
 	}
@@ -283,6 +283,79 @@ func TestRegroupTool(t *testing.T) {
 	}
 	if tr := s.tool(3, "delegate_regroup", map[string]any{"id": "dl-a1b2c3"}); !tr.IsError || !strings.Contains(tr.Content[0].Text, "缺少参数：group") {
 		t.Fatalf("regroup without a group = %+v", tr)
+	}
+}
+
+// delegate_plan turns into the plan command: a set keeps even an empty
+// string marked as given, while clear and a bare read are their own forms.
+func TestPlanTool(t *testing.T) {
+	s := newSession(t, ok)
+	text := "第一步：收官\n第二步：授权"
+	for id, args := range []map[string]any{
+		{"set": text},
+		{"set": ""},
+		{"clear": true},
+		{},
+	} {
+		if tr := s.tool(id+1, "delegate_plan", args); tr.IsError {
+			t.Fatalf("plan %v = %+v", args, tr)
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.calls) != 4 {
+		t.Fatalf("calls = %+v", s.calls)
+	}
+	for i, call := range s.calls {
+		if call.Command != delegation.CmdPlan {
+			t.Fatalf("call %d = %+v", i, call)
+		}
+	}
+	if !s.calls[0].PlanSet || s.calls[0].PlanText != text || s.calls[0].PlanClear {
+		t.Errorf("set call = %+v", s.calls[0])
+	}
+	if !s.calls[1].PlanSet || s.calls[1].PlanText != "" {
+		t.Errorf("empty set did not stay a set: %+v", s.calls[1])
+	}
+	if s.calls[2].PlanSet || !s.calls[2].PlanClear {
+		t.Errorf("clear call = %+v", s.calls[2])
+	}
+	if s.calls[3].PlanSet || s.calls[3].PlanClear || s.calls[3].PlanText != "" {
+		t.Errorf("read call = %+v", s.calls[3])
+	}
+}
+
+// delegate_auth turns into the auth command. user_said is passed verbatim as
+// the call's reason; the record commands are local evidence, not gate input.
+func TestAuthTool(t *testing.T) {
+	s := newSession(t, ok)
+	words := "  这批全部收官不用再问。  "
+	for id, args := range []map[string]any{
+		{"add": true, "scope": "这批收官", "user_said": words},
+		{"remove": true, "id": "sa-a1b2c3"},
+		{},
+	} {
+		if tr := s.tool(id+1, "delegate_auth", args); tr.IsError {
+			t.Fatalf("auth %v = %+v", args, tr)
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.calls) != 3 {
+		t.Fatalf("calls = %+v", s.calls)
+	}
+	add, remove, list := s.calls[0], s.calls[1], s.calls[2]
+	if add.Command != delegation.CmdAuth || !add.AuthAdd || add.Scope != "这批收官" || add.Reason != words || add.AuthID != "" {
+		t.Errorf("add call = %+v", add)
+	}
+	if remove.Command != delegation.CmdAuth || !remove.AuthRemove || remove.AuthID != "sa-a1b2c3" || remove.Scope != "" || remove.Reason != "" {
+		t.Errorf("remove call = %+v", remove)
+	}
+	if list.Command != delegation.CmdAuth || list.AuthAdd || list.AuthRemove || list.Scope != "" || list.Reason != "" || list.AuthID != "" {
+		t.Errorf("list call = %+v", list)
+	}
+	if tr := s.tool(4, "delegate_auth", map[string]any{"add": true, "force": true}); !tr.IsError || !strings.Contains(tr.Content[0].Text, "不接受这些参数：force") {
+		t.Errorf("auth with an argument it does not take = %+v", tr)
 	}
 }
 

@@ -2,6 +2,9 @@ package delegation
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -366,5 +369,64 @@ func TestListThroughTheCommandLine(t *testing.T) {
 	}
 	if cc.out.Len() != 0 {
 		t.Errorf("line elsewhere = %q", cc.out.String())
+	}
+}
+
+// The project plan follows the project line: short enough in full, past
+// twelve non-empty lines shortened with a count, while the JSON keeps the
+// original text whole.
+func TestListShowsTheProjectPlan(t *testing.T) {
+	er := newEntryRig(t)
+	project := projectOf(er.repo)
+	short := "先做计划命令\n再做授权记录"
+	if _, err := SetProjectPlan(er.cfgDir, project, short); err != nil {
+		t.Fatal(err)
+	}
+	res := askList(t, er, er.repo, false)
+	if res.Plan != short {
+		t.Fatalf("json plan = %q, want %q", res.Plan, short)
+	}
+	projectLine := strings.Index(res.Text, "项目 "+project+"：")
+	planAt := strings.Index(res.Text, "计划：\n  先做计划命令\n  再做授权记录\n")
+	groupAt := strings.Index(res.Text, "归属：")
+	if projectLine < 0 || planAt < 0 || groupAt < 0 || !(projectLine < planAt && planAt < groupAt) {
+		t.Fatalf("the short plan is not after the project line:\n%s", res.Text)
+	}
+
+	var lines []string
+	for i := 1; i <= listMaxPlanLines+2; i++ {
+		lines = append(lines, "第 "+strconv.Itoa(i)+" 行")
+		if i == 2 {
+			lines = append(lines, "", "   ")
+		}
+	}
+	long := strings.Join(lines, "\n")
+	if _, err := SetProjectPlan(er.cfgDir, project, long); err != nil {
+		t.Fatal(err)
+	}
+	res = askList(t, er, er.repo, false)
+	if res.Plan != long {
+		t.Fatalf("the json plan was shortened or rewritten:\n%q", res.Plan)
+	}
+	if !strings.Contains(res.Text, "  第 12 行\n  …共 14 行\n") || strings.Contains(res.Text, "第 13 行") || strings.Contains(res.Text, "第 14 行") {
+		t.Fatalf("the long plan is not shortened as counted:\n%s", res.Text)
+	}
+}
+
+// A damaged plan is loud: list fails instead of silently leaving the plan
+// block out.
+func TestListFailsLoudlyWhenThePlanIsDamaged(t *testing.T) {
+	er := newEntryRig(t)
+	project := projectOf(er.repo)
+	path := projectPlanPath(er.cfgDir, project)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := askList(t, er, er.repo, false)
+	if res.Status != StatusFailed || !strings.Contains(res.Reason, "计划记录读不出来") {
+		t.Fatalf("a damaged plan: %+v", res)
 	}
 }
