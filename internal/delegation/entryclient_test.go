@@ -611,8 +611,12 @@ func TestClientLogAndStatusAgainstTheEntry(t *testing.T) {
 	if log.Run != 1 || log.Status != StatusCompleted || log.Events == 0 {
 		t.Fatalf("the result is %+v", log)
 	}
-	if got := len(splitLines(cc.errs.String())); got != log.Events {
+	printed := splitLines(cc.errs.String())
+	if got := len(printed); got != log.Events {
 		t.Errorf("%d lines are on the standard error, the result counts %d", got, log.Events)
+	}
+	if len(printed) == 0 || !strings.HasPrefix(printed[0], "共 1 轮（实现 1·评审 0·验收 0）") {
+		t.Errorf("the first printed line is not the round data: %q", printed)
 	}
 
 	// The report without an id ends with 0 when a round could start now, and

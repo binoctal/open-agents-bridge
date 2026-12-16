@@ -801,15 +801,27 @@ func TestEntryLogShowsARecordedRound(t *testing.T) {
 	for _, req := range []EntryRequest{latest, byNumber} {
 		c := dialEntry(t, er.entry)
 		lines, blob := c.round(req)
-		if !sameList(lines, recorded...) {
-			t.Fatalf("the lines are not the record's:\n%q\n%q", lines, recorded)
+		shown := lines
+		wantEvents := len(recorded)
+		if req.Run == 0 {
+			wantEvents++
+			if len(lines) == 0 || !strings.HasPrefix(lines[0], "共 1 轮（实现 1·评审 0·验收 0）· 返工 0 · 指挥者间隔 ") || !strings.Contains(lines[0], " · 首轮起 ") {
+				t.Fatalf("the first line is not the round data: %q", lines)
+			}
+			shown = lines[1:]
+		}
+		if !sameList(shown, recorded...) {
+			t.Fatalf("the lines are not the record's:\n%q\n%q", shown, recorded)
 		}
 		decode(t, blob, &res)
 		if res.Command != CmdLog || res.DelegationID != r.id || res.Run != 1 || res.Role != RoleImplementer || res.Status != StatusCompleted {
 			t.Fatalf("result = %s", blob)
 		}
-		if res.Followed || res.Events != len(recorded) || !strings.Contains(res.FinalMessage, "做完了") {
+		if res.Followed || res.Events != wantEvents || !strings.Contains(res.FinalMessage, "做完了") {
 			t.Fatalf("result = %s", blob)
+		}
+		if res.Summary == nil || res.Summary.Total != 1 || res.Summary.Implementer != 1 || res.Summary.Reviewer != 0 || res.Summary.Acceptor != 0 || res.Summary.Explore != 0 || res.Summary.Readback != 0 || res.Summary.Rework != 0 || res.Summary.CommanderMs != 0 || res.Summary.SpanMs <= 0 {
+			t.Fatalf("summary = %+v in %s", res.Summary, blob)
 		}
 		if res.Record != r.store.RunPath(r.id, 1, RoleImplementer) || res.RecordDir != r.store.Dir(r.id) || !fileExists(res.Record) {
 			t.Fatalf("record = %q, directory = %q", res.Record, res.RecordDir)
@@ -842,8 +854,12 @@ func TestEntryLogFollowsARunningRound(t *testing.T) {
 		t.Fatalf("result = %s", blob)
 	}
 	recorded := r.lines(1)
-	if !sameList(lines, recorded...) {
-		t.Fatalf("the followed lines are not the round's lines:\n%q\n%q", lines, recorded)
+	if len(lines) == 0 || !strings.HasPrefix(lines[0], "共 1 轮（实现 1·评审 0·验收 0）") {
+		t.Fatalf("the first followed line is not the round data: %q", lines)
+	}
+	shown := lines[1:]
+	if !sameList(shown, recorded...) {
+		t.Fatalf("the followed lines are not the round's lines:\n%q\n%q", shown, recorded)
 	}
 	for _, want := range []string{"一", "二", "第 1 轮结束：完成"} {
 		if !hasLine(lines, want) {
@@ -886,7 +902,7 @@ func TestEntryLogFollowsARunningRound(t *testing.T) {
 		if !res.Followed || res.Status != StatusCompleted || res.Run != 1 {
 			t.Fatalf("result = %s", got.blob)
 		}
-		if len(got.lines) == 0 || !strings.HasPrefix(got.lines[0], "委托 "+later+"  第 1 轮  执行者 glm-x") {
+		if len(got.lines) < 2 || !strings.HasPrefix(got.lines[0], "共 1 轮（实现 1·评审 0·验收 0）") || !strings.HasPrefix(got.lines[1], "委托 "+later+"  第 1 轮  执行者 glm-x") {
 			t.Fatalf("the follower came in late: %q", got.lines)
 		}
 	case <-time.After(testTimeout):
