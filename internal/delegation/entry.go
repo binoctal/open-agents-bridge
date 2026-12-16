@@ -422,6 +422,8 @@ type EntryOptions struct {
 	Records *Store
 	// PullConfig fetches the config from the cloud.
 	PullConfig func(ctx context.Context, project string) (*Config, error)
+	// ReportProject runs asynchronously, independently of the command's result.
+	ReportProject func(project string)
 	// Engines are the engines this bridge knows, by id.
 	Engines map[string]engine.Engine
 	// ProcessEnv is the environment the bridge process runs in.
@@ -445,6 +447,7 @@ type Entry struct {
 	opt    EntryOptions
 	path   string
 	models *ModelCache
+	seen   map[string]time.Time // guarded by mu
 
 	// peerUID is the only user whose connections are read. The kernel says
 	// who connects; a test sets another value to see the refusal.
@@ -994,4 +997,44 @@ func (e *Entry) requestProject(req EntryRequest) string {
 		return ""
 	}
 	return projectOf(dir)
+}
+
+func (e *Entry) reportProject(project string, now time.Time) {
+	if project == "" || e.opt.ReportProject == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if now.Sub(e.seen[project]) < time.Hour {
+		return
+	}
+	if e.seen == nil {
+		e.seen = make(map[string]time.Time)
+	}
+	for name, at := range e.seen {
+		if now.Sub(at) >= time.Hour {
+			delete(e.seen, name)
+		}
+	}
+	e.seen[project] = now
+	go e.opt.ReportProject(project)
+}
+
+// Only init and status discover projects. Other configuration pulls stay read-only.
+func (e *Entry) projectConfig(ctx context.Context, req EntryRequest, line *string) (*Config, error) {
+	project := e.requestProject(req)
+	e.reportProject(project, time.Now())
+	cfg, err := e.opt.PullConfig(ctx, project)
+	if project != "" {
+		label := strings.NewReplacer("\r", " ", "\n", " ").Replace(project)
+		message := "configuration unavailable"
+		if err == nil && cfg != nil {
+			message = "no match, using account default members"
+			if cfg.Source == "project" {
+				message = "matched project card"
+			}
+		}
+		*line = "Project " + label + " -> " + message
+	}
+	return cfg, err
 }

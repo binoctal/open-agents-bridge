@@ -576,6 +576,9 @@ type cloudBlindSpot struct {
 	forbidden []string
 	events    int
 	http      int
+
+	wantDiscovery string
+	discoveryAt   int
 }
 
 // cloudBlindHTTPAllow is the HTTP traffic a bridge makes with no session of
@@ -677,7 +680,7 @@ func (s *replaySink) assertCloudBlind(t *testing.T, phase string, spot cloudBlin
 			t.Errorf("%s: the cloud received %s in %s %s: %.240s", phase, strings.Join(carries, ", "), ev.Channel, ev.Type, raw)
 		}
 	}
-	for _, rec := range s.httpSnapshot()[spot.http:] {
+	for i, rec := range s.httpSnapshot()[spot.http:] {
 		var carries []string
 		body := rec.Body
 		for _, secret := range spot.forbidden {
@@ -685,12 +688,21 @@ func (s *replaySink) assertCloudBlind(t *testing.T, phase string, spot cloudBlin
 				carries = append(carries, secret)
 			}
 		}
-		if reason := cloudBlindHTTPAllow[httpAllowKey(rec)]; reason == "" {
+		if spot.wantDiscovery != "" && rec.Method == "POST" && rec.Path == "/api/bridge/delegation-project-seen" {
+			if body != spot.wantDiscovery {
+				t.Errorf("%s: expected only the project label %s, got %.240s", phase, spot.wantDiscovery, body)
+			}
+			spot.discoveryAt = spot.http + i
+			spot.wantDiscovery = ""
+		} else if reason := cloudBlindHTTPAllow[httpAllowKey(rec)]; reason == "" {
 			carries = append(carries, "a request that is neither the config pull nor the bridge's own traffic: "+httpAllowKey(rec))
 		}
 		if len(carries) > 0 {
 			t.Errorf("%s: the cloud received %s over HTTP: %.240s", phase, strings.Join(carries, ", "), rec.Method+" "+rec.Path+" "+rec.Body)
 		}
+	}
+	if spot.wantDiscovery != "" {
+		t.Fatalf("%s: missing project discovery POST", phase)
 	}
 	spot.events, spot.http = s.mark()
 	return spot
@@ -789,6 +801,9 @@ func TestDelegationOffTheWire(t *testing.T) {
 		secret,                   // the credential of the profile
 	}
 	time.Sleep(offWireSettle)
+	// Project discovery is an ADR 0016 exception approved by the commander on 2026-12-16 (see task brief).
+	// Only init may send this exact label once; the server supplies the timestamp.
+	spot.wantDiscovery = `{"project":"` + filepath.Base(repo) + `"}`
 	spot = sink.assertCloudBlind(t, "init (the workspace is created)", spot)
 
 	// Round 1: a complete implementer turn.
@@ -839,7 +854,10 @@ func TestDelegationOffTheWire(t *testing.T) {
 	spot = sink.assertCloudBlind(t, "round 1 (执行者跑完一轮后云端一无所知)", spot)
 	// ADR 0016: not even the numbers of the round — a round ending no longer
 	// uploads anything; the stats are answered when the web asks.
-	for _, rec := range sink.httpSnapshot() {
+	for i, rec := range sink.httpSnapshot() {
+		if i == spot.discoveryAt {
+			continue // Only the exact request already checked during init.
+		}
 		path, _, _ := strings.Cut(rec.Path, "?")
 		if strings.HasPrefix(path, "/api/bridge/delegation-") && path != delegation.ConfigPath {
 			t.Errorf("round 1 ended and the bridge still reported to %s (ADR 0016)", rec.Path)

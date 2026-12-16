@@ -329,6 +329,8 @@ func (c *Client) readAnswers(call Call, conn net.Conn, out, errw io.Writer, fail
 
 // answerHead is what a result says about how the command ended.
 type answerHead struct {
+	ProjectLine string `json:"projectLine,omitempty"`
+
 	Command  string `json:"command"`
 	Status   string `json:"status"`
 	Ready    *bool  `json:"ready"`
@@ -354,6 +356,9 @@ func (c *Client) finish(call Call, blob json.RawMessage, out, errw io.Writer, fa
 	var head answerHead
 	if err := json.Unmarshal(blob, &head); err != nil {
 		return fail(ExitFailed, "bridge 的结果读不懂：%s", strings.TrimSpace(string(blob)))
+	}
+	if head.ProjectLine != "" && (call.Command == CmdInit || call.Command == CmdStatus) {
+		fmt.Fprintln(errw, head.ProjectLine)
 	}
 	code, what := ExitOK, ""
 	switch {

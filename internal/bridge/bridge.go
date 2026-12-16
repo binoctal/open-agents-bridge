@@ -1583,8 +1583,8 @@ func listDirectories(path string) ([]dirEntry, bool, error) {
 	}
 	var candidates []candidate
 	for _, entry := range entries {
-		// Only include directories
-		if !entry.IsDir() {
+		// Exclude hidden directories before probing access and truncating.
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
 

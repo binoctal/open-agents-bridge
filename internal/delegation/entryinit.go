@@ -18,6 +18,7 @@ import (
 // delegation goes out on a line of its own before it, so a command knows the
 // id even when the installing of the dependencies fails.
 type InitResult struct {
+	ProjectLine  string `json:"projectLine,omitempty"`
 	Command      string `json:"command"`
 	Status       string `json:"status"`
 	DelegationID string `json:"delegationId,omitempty"`
@@ -95,7 +96,7 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 		_ = out.result(res)
 	}
 
-	cfg, err := e.opt.PullConfig(ctx, e.requestProject(req))
+	cfg, err := e.projectConfig(ctx, req, &res.ProjectLine)
 	if err != nil {
 		fail("拉不到委托配置：" + err.Error())
 		return

@@ -11,6 +11,11 @@ func TestListDirectories_Basic(t *testing.T) {
 	tmp := t.TempDir()
 	os.Mkdir(filepath.Join(tmp, "aaa"), 0755)
 	os.Mkdir(filepath.Join(tmp, "bbb"), 0755)
+	for _, name := range []string{".git", ".cache", ".local"} {
+		if err := os.Mkdir(filepath.Join(tmp, name), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Create a file - should be excluded
 	os.WriteFile(filepath.Join(tmp, "readme.md"), []byte("hi"), 0644)
 

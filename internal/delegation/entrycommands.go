@@ -211,6 +211,8 @@ func refusedResult(delegationID, role string, err error) Result {
 // StatusResult is the answer of `delegate status --id`: the snapshot of the
 // delegation, behind the fields every answer of the entry carries.
 type StatusResult struct {
+	ProjectLine string `json:"projectLine,omitempty"`
+
 	Command string `json:"command"`
 	Status  string `json:"status"`
 	Reason  string `json:"reason,omitempty"`
@@ -227,7 +229,9 @@ func (e *Entry) status(ctx context.Context, req EntryRequest, out replyWriter) {
 		_ = out.result(StatusResult{Command: CmdStatus, Status: StatusFailed, Reason: err.Error(), Snapshot: Snapshot{DelegationID: req.DelegationID}})
 		return
 	}
-	_ = out.result(StatusResult{Command: CmdStatus, Status: "ok", Snapshot: snap})
+	res := StatusResult{Command: CmdStatus, Status: "ok", Snapshot: snap}
+	_, _ = e.projectConfig(ctx, req, &res.ProjectLine)
+	_ = out.result(res)
 }
 
 // LogResult is the answer of `delegate log`: the round's status and full
