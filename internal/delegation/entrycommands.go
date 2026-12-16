@@ -245,6 +245,7 @@ type LogResult struct {
 	Status               string          `json:"status"`
 	Events               int             `json:"events"`
 	Followed             bool            `json:"followed"`
+	Summary              *RunSummary     `json:"summary,omitempty"`
 	FinalMessage         string          `json:"finalMessage"`
 	FilesChanged         []string        `json:"filesChanged"`
 	FilesChangedAbsolute []string        `json:"filesChangedAbsolute"`
@@ -302,6 +303,20 @@ func (e *Entry) log(req EntryRequest, out replyWriter, buf *lineBuffer) {
 		}
 		_ = out.result(res)
 		return
+	}
+
+	summary, err := e.runSummary(req.DelegationID)
+	if err != nil {
+		res.Status, res.Reason = StatusFailed, err.Error()
+		_ = out.result(res)
+		return
+	}
+	res.Summary = &summary
+	if req.Run == 0 {
+		res.Events++
+		if out.event(summaryLine(summary)) != nil {
+			return
+		}
 	}
 
 	var lines <-chan Event

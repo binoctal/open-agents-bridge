@@ -58,6 +58,9 @@ func TestArchiveRemovesTheWorktreeAndKeepsTheBranchAndRecords(t *testing.T) {
 	if res.Status != "ok" || res.ArchivedAt == nil || len(res.Removed) != 1 || res.Removed[0] != d.Workspace {
 		t.Fatalf("archive = %+v", res)
 	}
+	if res.Summary == nil || res.Summary.Total != 1 || res.Summary.Implementer != 1 || res.Summary.Reviewer != 0 || res.Summary.Acceptor != 0 || res.Summary.Explore != 0 || res.Summary.Readback != 0 || res.Summary.Rework != 0 || res.Summary.CommanderMs != 0 || res.Summary.SpanMs <= 0 {
+		t.Fatalf("archive summary = %+v", res.Summary)
+	}
 	if exists(d.Workspace) {
 		t.Fatalf("the worktree %s is still there", d.Workspace)
 	}
@@ -94,6 +97,8 @@ func TestArchiveRemovesTheWorktreeAndKeepsTheBranchAndRecords(t *testing.T) {
 	}
 	if again := archiveVia(t, er, "req-b", er.id, false); again.Status != "ok" {
 		t.Fatalf("second archive = %+v", again)
+	} else if again.Summary == nil || again.Summary.Total != 1 || again.Summary.Implementer != 1 {
+		t.Fatalf("second archive summary = %+v", again.Summary)
 	}
 }
 
