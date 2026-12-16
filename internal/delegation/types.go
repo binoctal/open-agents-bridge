@@ -604,10 +604,11 @@ type Run struct {
 	// the verdict (AcceptanceOf).
 	Criteria    []Criterion `json:"criteria,omitempty"`
 	VerdictNote string      `json:"verdictNote,omitempty"`
-	// Escalations, TestsTouched and LockedTouched: see Result.
-	Escalations   []Escalation  `json:"escalations,omitempty"`
-	TestsTouched  []TestTouch   `json:"testsTouched,omitempty"`
-	LockedTouched []LockedTouch `json:"lockedTouched,omitempty"`
+	// Escalations, EscalationNote, TestsTouched and LockedTouched: see Result.
+	Escalations    []Escalation  `json:"escalations,omitempty"`
+	EscalationNote string        `json:"escalationNote,omitempty"`
+	TestsTouched   []TestTouch   `json:"testsTouched,omitempty"`
+	LockedTouched  []LockedTouch `json:"lockedTouched,omitempty"`
 	// LoopSignals: see Result.
 	LoopSignals []LoopSignal `json:"loopSignals,omitempty"`
 	// CardChanged: see Result.
@@ -666,9 +667,12 @@ type Result struct {
 	// and what corrected the verdict, when its answer listed them.
 	Criteria    []Criterion `json:"criteria,omitempty"`
 	VerdictNote string      `json:"verdictNote,omitempty"`
-	// Escalations are the questions an implementer handed to the commander
-	// instead of guessing; such a round does not count as a failed check.
-	Escalations []Escalation `json:"escalations,omitempty"`
+	// Escalations are the questions an implementer, readback or explore round
+	// handed to the commander instead of guessing; such a round does not count
+	// as a failed check. EscalationNote says when some of them were dropped by
+	// the round's cap.
+	Escalations    []Escalation `json:"escalations,omitempty"`
+	EscalationNote string       `json:"escalationNote,omitempty"`
 	// TestsTouched lists test files the delegation changed, deleted or
 	// weakened against its base commit (implementer rounds only).
 	TestsTouched []TestTouch `json:"testsTouched,omitempty"`
@@ -676,7 +680,8 @@ type Result struct {
 	// indirect guards or pinned literals the round touched (ADR 0018).
 	LockedTouched []LockedTouch `json:"lockedTouched,omitempty"`
 	// LoopSignals are the patterns of the round that looked like going in
-	// circles (loopsignals.go); evidence, the round's status stays its own.
+	// circles (loopsignals.go). Whether one also ends the round follows the
+	// LoopCancel and explore-round rules there.
 	LoopSignals []LoopSignal `json:"loopSignals,omitempty"`
 	// CardChanged lists what of the delegation page's card changed since the
 	// delegation's last round; this round already ran on the new card (hot

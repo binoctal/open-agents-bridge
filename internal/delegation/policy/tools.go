@@ -29,6 +29,10 @@ var readOnlyTools = []string{
 	"uname", "sha256sum", "sha1sum", "sha512sum", "md5sum", "b2sum", "cksum", "gofmt",
 }
 
+// readOnlyToolNames is the same list as a lookup table. The glob exception in
+// judgeSimple is tied to this list, not merely to having any tool rule.
+var readOnlyToolNames = set(readOnlyTools...)
+
 // toolRules maps an executable to the rule for its arguments.
 var toolRules = func() map[string]toolRule {
 	m := map[string]toolRule{}

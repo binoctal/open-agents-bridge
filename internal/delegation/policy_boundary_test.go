@@ -33,7 +33,7 @@ import (
 const (
 	pbReasonOutside    = "路径在工作区之外"
 	pbReasonExpand     = "命令里有 $ 变量或反引号（如 $?、$HOME、$(...)），委托会话不展开它们：去掉这部分、只写命令本身再跑；退出码看工具返回的结果"
-	pbReasonGlob       = "命令里有通配符（* ? [），委托会话不展开：写出具体的文件或目录名"
+	pbReasonGlob       = "命令里有通配符（* ? [）：只有只读白名单工具的参数能用未加引号的通配符，且第一个通配符前的前缀要落在工作区内；重定向目标和其他命令写出具体的文件或目录名"
 	pbReasonCredential = "不能读凭据类路径"
 	pbReasonReadonly   = "只读权限，不能修改文件"
 	pbReasonOther      = "这类操作不在委托会话的权限内"
@@ -186,22 +186,23 @@ func TestPolicyBoundaryImplementerRunsTestsAndChecks(t *testing.T) {
 }
 
 // A command the bridge cannot see through is refused with what to write
-// instead (「执行者的权限边界」: 无法解析的命令).
+// instead; so is a glob outside the narrow read-only exception (「执行者的
+// 权限边界」: 无法解析的命令).
 func TestPolicyBoundaryImplementerCannotRunWhatTheBridgeCannotParse(t *testing.T) {
 	r := newRig(t)
 	r.useRealPolicy()
 	r.plan(RoleImplementer, script("boundary-parse",
 		"terminal echo $(whoami)",
-		"terminal ls *.ts",
+		"terminal npm test -- *.ts",
 		"text done"))
 	res := r.wait(r.submit(RoleImplementer, "boundary-parse"))
 	assertStatus(t, res, StatusCompleted)
 
 	pbRefused(t, r, RoleImplementer, "echo $(whoami)", pbReasonExpand)
-	pbRefused(t, r, RoleImplementer, "ls *.ts", pbReasonGlob)
+	pbRefused(t, r, RoleImplementer, "npm test -- *.ts", pbReasonGlob)
 	pbCounted(t, r, res,
 		DeniedCommand{Command: "echo $(whoami)", Reason: pbReasonExpand},
-		DeniedCommand{Command: "ls *.ts", Reason: pbReasonGlob})
+		DeniedCommand{Command: "npm test -- *.ts", Reason: pbReasonGlob})
 }
 
 // A command reaches no further than the workspace either: one that names a

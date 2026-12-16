@@ -384,7 +384,7 @@ func (r *runner) prepare() {
 	r.d = d
 	r.prepareLocked()
 	r.stream.workspace = d.Workspace
-	r.loops = newLoopTracker(r.req.Explore || r.req.Readback, d.Workspace)
+	r.loops = newLoopTracker(r.req.Explore, r.req.Explore || r.req.Readback, d.Workspace)
 	r.hooks = filepath.Join(r.m.opt.Store.Dir(d.ID), hooksDirName)
 	if r.req.resume != nil {
 		r.waitRestart(*r.req.resume)
@@ -1105,7 +1105,8 @@ func (r *runner) handle(ls *liveSession, msg protocol.Message) {
 
 // watchLoops counts a tool call of the task session. A pattern that crosses
 // its threshold gets a line; with Options.LoopCancel set, one that reaches
-// twice its threshold ends the round.
+// twice its threshold ends the round. An explore round's repeated read ends
+// it at the first threshold without waiting for that switch.
 func (r *runner) watchLoops(tc protocol.ToolCall) {
 	if r.loops == nil {
 		return
@@ -1114,7 +1115,7 @@ func (r *runner) watchLoops(tc protocol.ToolCall) {
 	if fresh != nil {
 		r.stream.Note(loopReason(*fresh))
 	}
-	if over != "" && r.m.opt.LoopCancel && !r.aborting {
+	if over != "" && (r.m.opt.LoopCancel || r.req.Explore) && !r.aborting {
 		r.aborting = true
 		for _, ls := range r.opened {
 			r.m.closeSession(ls.id)
@@ -1662,6 +1663,15 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		verdict, criteria, note := AcceptanceOf(r.answer.text())
 		res.Verdict, res.Criteria, res.VerdictNote = &verdict, criteria, note
 	}
+	if r.req.Explore && status == StatusCompleted {
+		// An explore report may hand questions back the way an implementer
+		// does, but the commander only has room for two of them.
+		escalations, dropped := escalationsOf(r.answer.text(), maxExploreEscalations)
+		res.Escalations = escalations
+		if dropped > 0 {
+			res.EscalationNote = fmt.Sprintf("调研轮 escalations 至多保留 %d 条，丢弃了 %d 条", maxExploreEscalations, dropped)
+		}
+	}
 	if r.req.Readback && status == StatusCompleted {
 		// The questions of a readback come back the way escalations do.
 		res.Escalations = EscalationsOf(r.answer.text())
@@ -1714,6 +1724,7 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		Criteria:              res.Criteria,
 		VerdictNote:           res.VerdictNote,
 		Escalations:           res.Escalations,
+		EscalationNote:        res.EscalationNote,
 		TestsTouched:          res.TestsTouched,
 		LoopSignals:           res.LoopSignals,
 		CardChanged:           res.CardChanged,

@@ -136,9 +136,11 @@ type Options struct {
 	// tool calls runs before each of them, for one delegation and role
 	// (pretool.go). Empty or unset, no hook is installed.
 	ToolHook func(delegationID, role string) string
-	// LoopCancel turns on phase two of loop detection: a round whose loop
-	// signal reaches twice its threshold is ended as failed. Off, signals
-	// are only recorded.
+	// LoopCancel turns on phase two of loop detection for implementer
+	// rounds: a round whose loop signal reaches twice its threshold is ended
+	// as failed. Off, those signals are only recorded. An explore round's
+	// repeated read ends it at the first threshold independently of this
+	// switch.
 	LoopCancel bool
 	// MaxConcurrentRounds caps the rounds under way on the machine; zero
 	// means DefaultMaxConcurrentRounds (ADR 0012).
@@ -1250,6 +1252,7 @@ func (m *Manager) resultOf(run Run) Result {
 		Criteria:                run.Criteria,
 		VerdictNote:             run.VerdictNote,
 		Escalations:             run.Escalations,
+		EscalationNote:          run.EscalationNote,
 		TestsTouched:            run.TestsTouched,
 		LockedTouched:           run.LockedTouched,
 		LoopSignals:             run.LoopSignals,
