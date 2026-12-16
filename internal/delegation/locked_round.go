@@ -200,6 +200,15 @@ func (r *runner) checkLocked(status string) {
 	for _, start := range r.lockedRepos {
 		r.checkLockedRepo(start)
 	}
+	// Presentation ranks block touches first. This ordering is evidence only;
+	// the aggregate and order of Problems stay untouched.
+	sortLockedTouchedBlockFirst(r.lockedTouched)
+}
+
+func sortLockedTouchedBlockFirst(touches []LockedTouch) {
+	sort.SliceStable(touches, func(i, j int) bool {
+		return touches[i].Mode == "block" && touches[j].Mode != "block"
+	})
 }
 
 func (r *runner) checkLockedRepo(start lockedRepoState) {
@@ -567,6 +576,29 @@ func lockedTestConfigName(base string) bool {
 	base = strings.ToLower(base)
 	return strings.HasPrefix(base, "vitest.config.") || strings.HasPrefix(base, "jest.config.") ||
 		strings.Contains(base, ".setup.") || strings.HasPrefix(base, "setuptests.")
+}
+
+// markOverturnRegistrationHints adds the "register this as a decision?"
+// hint only to files no active registry entry covers. A registry that cannot
+// be read or parsed is unknown and conservatively gets no hint.
+func (r *runner) markOverturnRegistrationHints(files []workspace.OverturnFile) {
+	if len(files) == 0 {
+		return
+	}
+	states := map[string]lockedRepoState{}
+	for _, repo := range lockedReposOf(r.d) {
+		readLockedRepo(&repo)
+		states[repo.rel] = repo
+	}
+	for i := range files {
+		repo, ok := states[files[i].RepoRel]
+		if !ok || repo.readErr != nil || repo.loadErr != nil || repo.reg == nil {
+			continue
+		}
+		if !repo.reg.Covers(files[i].RepoPath) {
+			files[i].RegisterHint = workspace.OverturnRegisterHint
+		}
+	}
 }
 
 // lockedRenamePairing pairs direct guard deletions with added files from the
