@@ -530,10 +530,24 @@ type LockedTouch struct {
 	Indirect bool     `json:"indirect"`
 }
 
+// ResultDetails is the collapsible evidence layer of a result. The third
+// batch keeps only overturns here; assertion excerpts stay inside their own
+// testsTouched entry as the single source of truth (ADR 0018).
+type ResultDetails struct {
+	Overturns workspace.OverturnsEvidence `json:"overturns"`
+}
+
 // TestChanges lists the test files of every worktree that differ from the
 // delegation's base commits.
 func (d Delegation) TestChanges() ([]TestTouch, error) {
-	return workspace.ProjectTestChanges(d.Workspace, d.BaseCommit, d.Repos)
+	out, _, err := workspace.ProjectTestChangesWithNote(d.Workspace, d.BaseCommit, d.Repos)
+	return out, err
+}
+
+// TestChangesWithNote is TestChanges with the evidence note that says when
+// a repository's diff was cut at its byte cap.
+func (d Delegation) TestChangesWithNote() ([]TestTouch, string, error) {
+	return workspace.ProjectTestChangesWithNote(d.Workspace, d.BaseCommit, d.Repos)
 }
 
 // Fingerprint sums up every worktree of the delegation.
@@ -606,13 +620,14 @@ type Run struct {
 	// the verdict (AcceptanceOf).
 	Criteria    []Criterion `json:"criteria,omitempty"`
 	VerdictNote string      `json:"verdictNote,omitempty"`
-	// Escalations, EscalationNote, Suggestions, TestsTouched and
-	// LockedTouched: see Result.
-	Escalations    []Escalation  `json:"escalations,omitempty"`
-	EscalationNote string        `json:"escalationNote,omitempty"`
-	Suggestions    []Suggestion  `json:"suggestions,omitempty"`
-	TestsTouched   []TestTouch   `json:"testsTouched,omitempty"`
-	LockedTouched  []LockedTouch `json:"lockedTouched,omitempty"`
+	// Escalations, EscalationNote, Suggestions, TestsTouched, LockedTouched
+	// and Details: see Result.
+	Escalations    []Escalation   `json:"escalations,omitempty"`
+	EscalationNote string         `json:"escalationNote,omitempty"`
+	Suggestions    []Suggestion   `json:"suggestions,omitempty"`
+	TestsTouched   []TestTouch    `json:"testsTouched,omitempty"`
+	LockedTouched  []LockedTouch  `json:"lockedTouched,omitempty"`
+	Details        *ResultDetails `json:"details,omitempty"`
 	// LoopSignals: see Result.
 	LoopSignals []LoopSignal `json:"loopSignals,omitempty"`
 	// CardChanged: see Result.
@@ -690,6 +705,9 @@ type Result struct {
 	// LockedTouched lists the active locked decisions whose paths, guards,
 	// indirect guards or pinned literals the round touched (ADR 0018).
 	LockedTouched []LockedTouch `json:"lockedTouched,omitempty"`
+	// Details is collapsible evidence that is not part of Problems. At this
+	// stage it carries only overturns, including a timeout or failure note.
+	Details *ResultDetails `json:"details,omitempty"`
 	// LoopSignals are the patterns of the round that looked like going in
 	// circles (loopsignals.go). Whether one also ends the round follows the
 	// LoopCancel and explore-round rules there.
