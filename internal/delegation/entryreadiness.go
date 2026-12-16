@@ -42,6 +42,8 @@ const (
 // only worth knowing, the model list of each role's platform, and the
 // delegations that exist.
 type Readiness struct {
+	ProjectLine string `json:"projectLine,omitempty"`
+
 	Command  string             `json:"command"`
 	Ready    bool               `json:"ready"`
 	Checks   map[string]bool    `json:"checks"`
@@ -128,7 +130,7 @@ func (e *Entry) readiness(ctx context.Context, req EntryRequest) Readiness {
 		}
 	}
 
-	cfg, err := e.opt.PullConfig(ctx, e.requestProject(req))
+	cfg, err := e.projectConfig(ctx, req, &res.ProjectLine)
 	pulled := err == nil
 	configured := HasSavedConfig(err)
 	if err != nil {

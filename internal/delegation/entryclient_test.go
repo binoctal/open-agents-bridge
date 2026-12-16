@@ -114,6 +114,60 @@ func refusedLine(t *testing.T, lines []string, id, role, reason string) {
 // Task 6.4, 6.5. Spec delegation-local-entry requirement "输出按后台命令的
 // 习惯约定": the id of the delegation is the first line, the result the
 // last, and the lines of the round go to the standard error as they come.
+func TestClientProjectDiscovery(t *testing.T) {
+	for _, source := range []string{"project", "account"} {
+		t.Run(source, func(t *testing.T) {
+			reports := make(chan string, 5)
+			er := newEntryRigWith(t, func(_ *rig, _ *Options, opt *EntryOptions) {
+				opt.ReportProject = func(name string) { reports <- name }
+			})
+			cfg := validConfig()
+			cfg.Source = source
+			er.setConfig(cfg)
+			project := filepath.Base(er.repo)
+			want := "Project " + project + " -> no match, using account default members"
+			calls := []Call{{Command: CmdInit, Repo: er.repo, Name: "web"}, {Command: CmdStatus}, {Command: CmdStatus, DelegationID: er.id}}
+			if source == "project" {
+				want = "Project " + project + " -> matched project card"
+				calls[0], calls[1] = calls[1], calls[0]
+			}
+			for i, call := range calls {
+				cc := newClient(t, er)
+				cc.Dir = er.repo
+				err := cc.Run(call)
+				if !json.Valid([]byte(lastOf(t, cc.outLines()))) || strings.Count(cc.errs.String(), want+"\n") != 1 {
+					t.Fatalf("%s: %v, stdout=%q stderr=%q", call.Command, err, cc.out.String(), cc.errs.String())
+				}
+				if i == 0 {
+					select {
+					case name := <-reports:
+						if name != project {
+							t.Fatalf("reported %q, want %q", name, project)
+						}
+					case <-time.After(time.Second):
+						t.Fatalf("%s did not report", call.Command)
+					}
+				}
+			}
+			er.entry.mu.Lock()
+			at := er.entry.seen[project]
+			er.entry.mu.Unlock()
+			er.entry.reportProject(project, at.Add(time.Hour-time.Second))
+			select {
+			case name := <-reports:
+				t.Fatalf("duplicate report: %s", name)
+			case <-time.After(50 * time.Millisecond):
+			}
+			er.entry.reportProject(project, at.Add(time.Hour))
+			select {
+			case <-reports:
+			case <-time.After(time.Second):
+				t.Fatal("did not report again after an hour")
+			}
+		})
+	}
+}
+
 func TestClientStartPrintsTheIDFirstAndTheResultLast(t *testing.T) {
 	er := newEntryRig(t)
 	cc := newClient(t, er)

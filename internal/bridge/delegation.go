@@ -145,6 +145,14 @@ func (b *Bridge) wireDelegation() {
 		Rounds:     mgr.Rounds(),
 		Records:    store,
 		PullConfig: pullConfig,
+		ReportProject: func(project string) {
+			if serverproof.Ensure(b.config.ServerURL, nil) == nil {
+				// Fire-and-forget: the hourly throttle self-heals, so failures only need a trace to debug "why is the project missing on the web".
+				if _, _, err := b.apiClient.PostWithStatusTimeout("/api/bridge/delegation-project-seen", map[string]string{"project": project}, 5*time.Second); err != nil {
+					logger.Debug("[%s] The project-seen report for %s failed: %v", modDelegation, project, err)
+				}
+			}
+		},
 		Engines:    engines,
 		ProcessEnv: processEnv,
 		PathEnv:    os.Getenv("PATH"),
