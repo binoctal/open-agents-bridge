@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
+
+	"github.com/binoctal/open-agents-bridge/internal/delegation/workspace"
 )
 
 func statsRig(t *testing.T) (*Store, Delegation) {
@@ -281,4 +284,240 @@ func TestStatOfOpenRunShapesTheRunningRow(t *testing.T) {
 	if _, ok := StatOfOpenRun(d, ended, time.Now()); ok {
 		t.Fatal("an ended round made an open stat")
 	}
+}
+
+func mustStatFromRun(t *testing.T, d Delegation, run Run) RunStat {
+	t.Helper()
+	st, ok := StatFromRun(d, run)
+	if !ok {
+		t.Fatal("an ended round must produce a stat")
+	}
+	return st
+}
+
+func finishedImplementerRun(d Delegation, number int) Run {
+	return Run{DelegationID: d.ID, Number: number, Role: RoleImplementer, Status: StatusCompleted, Finished: true}
+}
+
+func requireTruncationNote(t *testing.T, notes []string, part string) {
+	t.Helper()
+	for _, note := range notes {
+		if strings.Contains(note, part) {
+			return
+		}
+	}
+	t.Fatalf("truncation notes %v do not mention %q", notes, part)
+}
+
+func requireBoundedTruncationNotes(t *testing.T, notes []string) {
+	t.Helper()
+	if len(notes) > maxStatTruncationNotes {
+		t.Fatalf("truncation notes = %d, want at most %d", len(notes), maxStatTruncationNotes)
+	}
+	for _, note := range notes {
+		if utf8.RuneCountInString(note) > maxStatTruncationNoteRunes {
+			t.Fatalf("truncation note is %d runes, want at most %d: %q", utf8.RuneCountInString(note), maxStatTruncationNoteRunes, note)
+		}
+	}
+}
+
+// ADR 0018 stats channel: locked-decision evidence rides the round row, cut
+// to the wire caps without changing the round record it was copied from.
+func TestStatFromRunCapsLockedTouchedForTheWire(t *testing.T) {
+	_, d := statsRig(t)
+	longDecision := strings.Repeat("决", maxStatLockedDecisionRunes+1)
+	longFile := strings.Repeat("f", maxStatLockedFileRunes+1)
+	touches := make([]LockedTouch, maxStatLockedTouched+4)
+	for i := range touches {
+		files := make([]string, maxStatLockedFiles+1)
+		files[0] = longFile
+		for j := 1; j < len(files); j++ {
+			files[j] = fmt.Sprintf("src/d%02d-%d.go", i, j)
+		}
+		touches[i] = LockedTouch{
+			ID: fmt.Sprintf("D%d", i+1), Decision: longDecision, Files: files,
+			Mode: "block", Unlocked: i%2 == 0, Indirect: true,
+		}
+	}
+	run := finishedImplementerRun(d, 1)
+	run.LockedTouched = touches
+
+	st := mustStatFromRun(t, d, run)
+	if len(st.LockedTouched) != maxStatLockedTouched {
+		t.Fatalf("lockedTouched = %d, want the cap %d", len(st.LockedTouched), maxStatLockedTouched)
+	}
+	first := st.LockedTouched[0]
+	if utf8.RuneCountInString(first.Decision) != maxStatLockedDecisionRunes {
+		t.Fatalf("decision = %d runes, want %d", utf8.RuneCountInString(first.Decision), maxStatLockedDecisionRunes)
+	}
+	if len(first.Files) != maxStatLockedFiles || utf8.RuneCountInString(first.Files[0]) != maxStatLockedFileRunes {
+		t.Fatalf("files = %d with first path %d runes, want %d and %d", len(first.Files), utf8.RuneCountInString(first.Files[0]), maxStatLockedFiles, maxStatLockedFileRunes)
+	}
+	if first.ID != "D1" || first.Mode != "block" || !first.Unlocked || !first.Indirect {
+		t.Fatalf("the locked touch shape changed: %+v", first)
+	}
+	requireTruncationNote(t, st.TruncationNotes, "lockedTouched")
+	requireBoundedTruncationNotes(t, st.TruncationNotes)
+	if len(run.LockedTouched) != maxStatLockedTouched+4 || len(run.LockedTouched[0].Files) != maxStatLockedFiles+1 {
+		t.Fatal("the stats caps mutated the round record's slices")
+	}
+}
+
+// The overturns evidence keeps its nested shape while the wire caps cut the
+// file list, ranges, path and note.
+func TestStatFromRunCapsOverturnDetailsForTheWire(t *testing.T) {
+	_, d := statsRig(t)
+	files := make([]workspace.OverturnFile, maxStatOverturnFiles+1)
+	for i := range files {
+		ranges := make([]workspace.OverturnRange, maxStatOverturnRanges+1)
+		for j := range ranges {
+			ranges[j] = workspace.OverturnRange{Start: j + 1, End: j + 2, Commit: fmt.Sprintf("c%d", j), Date: "2026-12-16"}
+		}
+		files[i] = workspace.OverturnFile{Path: fmt.Sprintf("src/%02d.go", i), Ranges: ranges, RegisterHint: workspace.OverturnRegisterHint}
+	}
+	files[0].Path = strings.Repeat("路", maxStatOverturnPathRunes+1)
+	run := finishedImplementerRun(d, 1)
+	run.Details = &ResultDetails{Overturns: workspace.OverturnsEvidence{
+		Files: files,
+		Note:  strings.Repeat("注", maxStatOverturnNoteRunes+1),
+	}}
+
+	st := mustStatFromRun(t, d, run)
+	if st.Details == nil {
+		t.Fatal("details were not carried")
+	}
+	got := st.Details.Overturns
+	if len(got.Files) != maxStatOverturnFiles || !got.Truncated {
+		t.Fatalf("overturn files = %d truncated %v, want %d and true", len(got.Files), got.Truncated, maxStatOverturnFiles)
+	}
+	first := got.Files[0]
+	if len(first.Ranges) != maxStatOverturnRanges || !first.RangesTruncated {
+		t.Fatalf("ranges = %d truncated %v, want %d and true", len(first.Ranges), first.RangesTruncated, maxStatOverturnRanges)
+	}
+	if utf8.RuneCountInString(first.Path) != maxStatOverturnPathRunes || utf8.RuneCountInString(got.Note) != maxStatOverturnNoteRunes {
+		t.Fatalf("path/note runes = %d/%d, want %d/%d", utf8.RuneCountInString(first.Path), utf8.RuneCountInString(got.Note), maxStatOverturnPathRunes, maxStatOverturnNoteRunes)
+	}
+	if first.RegisterHint != workspace.OverturnRegisterHint {
+		t.Fatalf("the overturn shape lost its register hint: %+v", first)
+	}
+	requireTruncationNote(t, st.TruncationNotes, "details.overturns")
+	requireBoundedTruncationNotes(t, st.TruncationNotes)
+	if len(run.Details.Overturns.Files) != maxStatOverturnFiles+1 || len(run.Details.Overturns.Files[0].Ranges) != maxStatOverturnRanges+1 {
+		t.Fatal("the stats caps mutated the round record's details")
+	}
+}
+
+// The post-merge warning is a short optional label of the round row.
+func TestStatFromRunCarriesLockedMergedWarning(t *testing.T) {
+	_, d := statsRig(t)
+	without := mustStatFromRun(t, d, finishedImplementerRun(d, 1))
+	if blob, _ := json.Marshal(without); strings.Contains(string(blob), "lockedMergedWarning") {
+		t.Fatalf("an empty warning must not be on the wire: %s", blob)
+	}
+
+	warningRun := finishedImplementerRun(d, 2)
+	warningRun.LockedMergedWarning = "已合并且推翻了未批准的定案：D1"
+	with := mustStatFromRun(t, d, warningRun)
+	if with.LockedMergedWarning != warningRun.LockedMergedWarning {
+		t.Fatalf("lockedMergedWarning = %q, want %q", with.LockedMergedWarning, warningRun.LockedMergedWarning)
+	}
+	if blob, _ := json.Marshal(with); !strings.Contains(string(blob), `"lockedMergedWarning":"已合并且推翻了未批准的定案：D1"`) {
+		t.Fatalf("the warning is not on the wire: %s", blob)
+	}
+
+	longRun := finishedImplementerRun(d, 3)
+	longRun.LockedMergedWarning = strings.Repeat("警", maxStatLockedMergedWarningRunes+1)
+	long := mustStatFromRun(t, d, longRun)
+	if utf8.RuneCountInString(long.LockedMergedWarning) != maxStatLockedMergedWarningRunes {
+		t.Fatalf("warning = %d runes, want %d", utf8.RuneCountInString(long.LockedMergedWarning), maxStatLockedMergedWarningRunes)
+	}
+}
+
+// Test evidence keeps the informational assertion excerpts exactly as the
+// collector wrote them; only the number of files is capped on this channel.
+func TestStatFromRunCapsTestsTouchedAndKeepsAssertions(t *testing.T) {
+	_, d := statsRig(t)
+	touches := make([]TestTouch, maxStatTestsTouched+1)
+	for i := range touches {
+		touches[i] = TestTouch{
+			Path:    fmt.Sprintf("pkg/%02d_test.go", i),
+			Change:  workspace.TestModified,
+			Removed: []string{fmt.Sprintf("TestOld%d", i)},
+			Skips:   1,
+			AssertionsChanged: []string{
+				fmt.Sprintf("expect(value%d).toBe(true)", i),
+				"assert response.code == 200",
+			},
+		}
+	}
+	run := finishedImplementerRun(d, 1)
+	run.TestsTouched = touches
+
+	st := mustStatFromRun(t, d, run)
+	if len(st.TestsTouched) != maxStatTestsTouched {
+		t.Fatalf("testsTouched = %d, want the cap %d", len(st.TestsTouched), maxStatTestsTouched)
+	}
+	first := st.TestsTouched[0]
+	if first.Path != "pkg/00_test.go" || first.Change != workspace.TestModified || first.Skips != 1 || len(first.Removed) != 1 || first.Removed[0] != "TestOld0" {
+		t.Fatalf("the test touch shape changed: %+v", first)
+	}
+	if len(first.AssertionsChanged) != 2 || first.AssertionsChanged[0] != "expect(value0).toBe(true)" || first.AssertionsChanged[1] != "assert response.code == 200" {
+		t.Fatalf("assertionsChanged was not carried exactly: %+v", first.AssertionsChanged)
+	}
+	requireTruncationNote(t, st.TruncationNotes, "testsTouched")
+	requireBoundedTruncationNotes(t, st.TruncationNotes)
+
+	st.TestsTouched[0].AssertionsChanged[0] = "mutated"
+	if run.TestsTouched[0].AssertionsChanged[0] == "mutated" {
+		t.Fatal("the stats copy shares the round record's assertions slice")
+	}
+}
+
+// The single-row byte guard sacrifices informational evidence first and the
+// round's problems last, saying every drop in order.
+func TestStatFromRunSizeGuardDropsEvidenceInOrder(t *testing.T) {
+	_, d := statsRig(t)
+	problems := make([]Problem, 70)
+	for i := range problems {
+		problems[i] = Problem{Kind: ProblemToolErrors, Detail: strings.Repeat("p", 1000), Count: 1}
+	}
+	files := make([]workspace.OverturnFile, maxStatOverturnFiles)
+	for i := range files {
+		files[i] = workspace.OverturnFile{
+			Path:         fmt.Sprintf("src/%02d.go", i),
+			Ranges:       []workspace.OverturnRange{{Start: 1, End: 2, Commit: "abc123", Date: "2026-12-16"}},
+			RegisterHint: strings.Repeat("h", 1000),
+		}
+	}
+	run := finishedImplementerRun(d, 1)
+	run.Problems = problems
+	run.TestsTouched = []TestTouch{{Path: "pkg/a_test.go", Change: workspace.TestModified, AssertionsChanged: []string{"expect(x).toBe(true)"}}}
+	run.Details = &ResultDetails{Overturns: workspace.OverturnsEvidence{Files: files}}
+	run.LockedTouched = []LockedTouch{{ID: "D1", Decision: "定案", Files: []string{"src/a.go"}, Mode: "block"}}
+
+	st := mustStatFromRun(t, d, run)
+	blob, _ := json.Marshal(st)
+	if len(blob) > maxRunStatBytes {
+		t.Fatalf("run stat = %d bytes, want at most %d", len(blob), maxRunStatBytes)
+	}
+	if st.TestsTouched != nil || st.Details != nil || len(st.LockedTouched) != 0 || len(st.Problems) != 0 {
+		t.Fatalf("the oversize row kept evidence or huge problems: %+v", st)
+	}
+	const prefix = "轮次 stats 超过 64KiB，已丢弃 "
+	var drops []string
+	for _, note := range st.TruncationNotes {
+		if strings.HasPrefix(note, prefix) {
+			drops = append(drops, strings.TrimPrefix(note, prefix))
+		}
+	}
+	want := []string{"testsTouched", "details", "lockedTouched", "problems"}
+	if len(drops) != len(want) {
+		t.Fatalf("drops = %v, want %v (notes %v)", drops, want, st.TruncationNotes)
+	}
+	for i := range want {
+		if drops[i] != want[i] {
+			t.Fatalf("drops = %v, want %v", drops, want)
+		}
+	}
+	requireBoundedTruncationNotes(t, st.TruncationNotes)
 }
