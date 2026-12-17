@@ -9,15 +9,17 @@ import (
 	"github.com/binoctal/open-agents-bridge/internal/delegation/workspace"
 )
 
-// The stats channel (ADR 0003, ADR 0016): the numbers and labels of rounds
-// that ended — never a prompt, an answer or a command of its own — worked
+// The stats channel (ADR 0003, ADR 0016): the numbers, labels and bounded
+// evidence of rounds that ended — never a prompt, an answer or a command of
+// its own — worked
 // out on this machine and answered where the web asks from; the bridge no
 // longer pushes them anywhere. A delegated session itself still has no
 // outlet; this reads the round records the bridge already wrote. A round's
-// problems are the one text that rides whole (v0.13.84): their one-line
-// details are the status snapshot's own wording, so they travel at the same
-// door and the same level — pulled on demand, never stored cloud-side (the
-// api folds the answer and keeps nothing).
+// problems are operational text that rides whole (v0.13.84): their one-line
+// details are the status snapshot's own wording. ADR 0018 adds the round's
+// bounded locked-decision and test evidence, relative paths only. Everything
+// travels at the same door and the same level — pulled on demand, never
+// stored cloud-side (the api folds the answer and keeps nothing).
 
 // ExperimentsPath is the device-token route experiment results go to (the
 // `experiment-report` command, run by hand).
@@ -36,6 +38,24 @@ const (
 	maxStatName    = 64
 	maxStatModel   = 128
 	maxStatProject = 128
+)
+
+// Caps of the ADR 0018 evidence the stats channel carries. They keep one
+// round's row inside the wire budget while preserving the evidence's shape.
+const (
+	maxStatLockedTouched            = 16
+	maxStatLockedDecisionRunes      = 200
+	maxStatLockedFiles              = 8
+	maxStatLockedFileRunes          = 200
+	maxStatOverturnFiles            = 16
+	maxStatOverturnRanges           = 4
+	maxStatOverturnPathRunes        = 200
+	maxStatOverturnNoteRunes        = 500
+	maxStatLockedMergedWarningRunes = 300
+	maxStatTestsTouched             = 16
+	maxStatTruncationNotes          = 8
+	maxStatTruncationNoteRunes      = 200
+	maxRunStatBytes                 = 64 * 1024
 )
 
 // RunStat is one ended round as the stats channel carries it.
@@ -81,6 +101,13 @@ type RunStat struct {
 	// Problems are what the round ran into (problems.go), whole — one line
 	// each, the status snapshot's own wording (see the channel note above).
 	Problems []Problem `json:"problems,omitempty"`
+	// The ADR 0018 evidence of the round, copied from its record and capped
+	// for the wire. TruncationNotes says what the caps or the byte guard cut.
+	LockedTouched       []LockedTouch  `json:"lockedTouched,omitempty"`
+	Details             *ResultDetails `json:"details,omitempty"`
+	LockedMergedWarning string         `json:"lockedMergedWarning,omitempty"`
+	TestsTouched        []TestTouch    `json:"testsTouched,omitempty"`
+	TruncationNotes     []string       `json:"truncationNotes,omitempty"`
 	// Only model labels and the change kind cross the stats channel.
 	ModelChange *ModelChange `json:"modelChange,omitempty"`
 }
@@ -141,6 +168,16 @@ func StatFromRun(d Delegation, run Run) (RunStat, bool) {
 	st.Readback = run.Readback
 	st.EscalationCount = len(run.Escalations)
 	st.Problems = orEmptyProblems(run.Problems)
+	var truncationNotes []string
+	var note string
+	st.LockedTouched, note = statLockedTouched(run.LockedTouched)
+	truncationNotes = appendStatTruncationNote(truncationNotes, note)
+	st.Details, note = statDetails(run.Details)
+	truncationNotes = appendStatTruncationNote(truncationNotes, note)
+	st.LockedMergedWarning = cutRunes(run.LockedMergedWarning, maxStatLockedMergedWarningRunes)
+	st.TestsTouched, note = statTestsTouched(run.TestsTouched)
+	truncationNotes = appendStatTruncationNote(truncationNotes, note)
+	st.TruncationNotes = truncationNotes
 	for _, c := range run.Criteria {
 		if c.Status == CriterionUnverifiable {
 			st.UnverifiableCount++
@@ -173,6 +210,7 @@ func StatFromRun(d Delegation, run Run) (RunStat, bool) {
 			Source:       src,
 		}
 	}
+	enforceRunStatSize(&st)
 	return st, true
 }
 
@@ -182,6 +220,161 @@ func cutRunes(s string, max int) string {
 	}
 	r := []rune(s)
 	return string(r[:max])
+}
+
+// statLockedTouched copies the round record's locked-decision evidence into
+// the stats shape. The caps are wire caps only; the record itself is unchanged.
+func statLockedTouched(in []LockedTouch) ([]LockedTouch, string) {
+	if len(in) == 0 {
+		return nil, ""
+	}
+	truncated := false
+	if len(in) > maxStatLockedTouched {
+		in = in[:maxStatLockedTouched]
+		truncated = true
+	}
+	out := make([]LockedTouch, 0, len(in))
+	for _, item := range in {
+		if utf8.RuneCountInString(item.Decision) > maxStatLockedDecisionRunes {
+			truncated = true
+		}
+		files := item.Files
+		if len(files) > maxStatLockedFiles {
+			files = files[:maxStatLockedFiles]
+			truncated = true
+		}
+		copiedFiles := make([]string, 0, len(files))
+		for _, file := range files {
+			if utf8.RuneCountInString(file) > maxStatLockedFileRunes {
+				truncated = true
+			}
+			copiedFiles = append(copiedFiles, cutRunes(file, maxStatLockedFileRunes))
+		}
+		out = append(out, LockedTouch{
+			ID:       item.ID,
+			Decision: cutRunes(item.Decision, maxStatLockedDecisionRunes),
+			Files:    copiedFiles,
+			Mode:     item.Mode,
+			Unlocked: item.Unlocked,
+			Indirect: item.Indirect,
+		})
+	}
+	if truncated {
+		return out, "lockedTouched 超过上传上限，已截断"
+	}
+	return out, ""
+}
+
+// statDetails copies the collapsible overturn evidence. Stats-level file and
+// range caps reuse the evidence's own truncated marks; the note itself stays
+// the collector's note, only cut to the wire cap.
+func statDetails(in *ResultDetails) (*ResultDetails, string) {
+	if in == nil {
+		return nil, ""
+	}
+	evidence := in.Overturns
+	truncated := false
+	filesTruncated := len(evidence.Files) > maxStatOverturnFiles
+	files := evidence.Files
+	if filesTruncated {
+		files = files[:maxStatOverturnFiles]
+		truncated = true
+	}
+	outFiles := make([]workspace.OverturnFile, 0, len(files))
+	for _, file := range files {
+		copied := file
+		ranges := append([]workspace.OverturnRange(nil), file.Ranges...)
+		if len(ranges) > maxStatOverturnRanges {
+			ranges = ranges[:maxStatOverturnRanges]
+			copied.RangesTruncated = true
+			truncated = true
+		}
+		copied.Ranges = ranges
+		if utf8.RuneCountInString(copied.Path) > maxStatOverturnPathRunes {
+			truncated = true
+		}
+		copied.Path = cutRunes(copied.Path, maxStatOverturnPathRunes)
+		outFiles = append(outFiles, copied)
+	}
+	if utf8.RuneCountInString(evidence.Note) > maxStatOverturnNoteRunes {
+		truncated = true
+	}
+	out := &ResultDetails{Overturns: workspace.OverturnsEvidence{
+		Files:     outFiles,
+		Note:      cutRunes(evidence.Note, maxStatOverturnNoteRunes),
+		Truncated: evidence.Truncated || filesTruncated,
+	}}
+	if truncated {
+		return out, "details.overturns 超过上传上限，已截断"
+	}
+	return out, ""
+}
+
+// statTestsTouched copies the test evidence without cutting its informational
+// assertions again; the stats channel only caps how many files ride one row.
+func statTestsTouched(in []TestTouch) ([]TestTouch, string) {
+	if len(in) == 0 {
+		return nil, ""
+	}
+	truncated := len(in) > maxStatTestsTouched
+	if truncated {
+		in = in[:maxStatTestsTouched]
+	}
+	out := make([]TestTouch, 0, len(in))
+	for _, item := range in {
+		copied := item
+		copied.Removed = append([]string(nil), item.Removed...)
+		copied.AssertionsChanged = append([]string(nil), item.AssertionsChanged...)
+		out = append(out, copied)
+	}
+	if truncated {
+		return out, "testsTouched 超过 16 个文件上限，已截断"
+	}
+	return out, ""
+}
+
+func appendStatTruncationNote(notes []string, note string) []string {
+	if note == "" || len(notes) >= maxStatTruncationNotes {
+		return notes
+	}
+	return append(notes, cutRunes(oneLine(note), maxStatTruncationNoteRunes))
+}
+
+// enforceRunStatSize keeps one round's row inside its wire budget. Evidence
+// is sacrificed before problems, which are the channel's original user-facing
+// text; each loss is said explicitly rather than making the row invalid.
+func enforceRunStatSize(st *RunStat) {
+	if runStatJSONBytes(st) <= maxRunStatBytes {
+		return
+	}
+	drops := []struct {
+		name  string
+		empty func() bool
+		drop  func()
+	}{
+		{"testsTouched", func() bool { return len(st.TestsTouched) == 0 }, func() { st.TestsTouched = nil }},
+		{"details", func() bool { return st.Details == nil }, func() { st.Details = nil }},
+		{"lockedTouched", func() bool { return len(st.LockedTouched) == 0 }, func() { st.LockedTouched = nil }},
+		{"problems", func() bool { return len(st.Problems) == 0 }, func() { st.Problems = nil }},
+	}
+	for _, drop := range drops {
+		if runStatJSONBytes(st) <= maxRunStatBytes {
+			return
+		}
+		if drop.empty() {
+			continue
+		}
+		drop.drop()
+		st.TruncationNotes = appendStatTruncationNote(st.TruncationNotes, "轮次 stats 超过 64KiB，已丢弃 "+drop.name)
+	}
+}
+
+func runStatJSONBytes(st *RunStat) int {
+	blob, err := json.Marshal(st)
+	if err != nil {
+		return 0
+	}
+	return len(blob)
 }
 
 // StatOfOpenRun is the stat of a round still under way: status "running",

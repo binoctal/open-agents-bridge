@@ -607,6 +607,7 @@ var statsRunFields = map[string]bool{
 	"source": true, "session": true, "model": true, "configuredModel": true, "authKind": true,
 	"startedAt": true, "endedAt": true, "elapsedMs": true, "limitMs": true, "usage": true,
 	"filesChangedCount": true, "commandsDeniedCount": true, "verdict": true,
+	"lockedTouched": true, "details": true, "lockedMergedWarning": true, "testsTouched": true, "truncationNotes": true,
 }
 
 var statsUsageFields = map[string]bool{
