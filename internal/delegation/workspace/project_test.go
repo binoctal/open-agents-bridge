@@ -46,3 +46,39 @@ func TestProjectNameUsesOriginThenTheDirectory(t *testing.T) {
 		t.Fatal("a new workspace must carry its project")
 	}
 }
+
+func TestProjectNameForWorkDir(t *testing.T) {
+	isolateGit(t)
+
+	withOrigin := newRepo(t, map[string]string{"a.txt": "a"})
+	gitIn(t, withOrigin, "remote", "add", "origin", "git@github.com:acme/web.git")
+	got := ProjectNameForWorkDir(withOrigin)
+	if got != "acme/web" {
+		t.Errorf("with origin: got %q, want acme/web", got)
+	}
+	for _, forbidden := range []string{"@", "://", "/tmp"} {
+		if strings.Contains(got, forbidden) {
+			t.Errorf("project %q must not contain %q", got, forbidden)
+		}
+	}
+
+	withoutOrigin := newRepo(t, map[string]string{"a.txt": "a"})
+	if got, want := ProjectNameForWorkDir(withoutOrigin), filepath.Base(withoutOrigin); got != want {
+		t.Errorf("without origin: got %q, want %q", got, want)
+	}
+
+	worktree := filepath.Join(t.TempDir(), "random-worktree-name")
+	gitIn(t, withoutOrigin, "worktree", "add", "--detach", worktree)
+	if got, want := ProjectNameForWorkDir(worktree), filepath.Base(withoutOrigin); got != want {
+		t.Errorf("linked worktree: got %q, want source repository name %q", got, want)
+	}
+	writeFile(t, filepath.Join(worktree, "child", "x.txt"), "x")
+	if got, want := ProjectNameForWorkDir(filepath.Join(worktree, "child")), filepath.Base(withoutOrigin); got != want {
+		t.Errorf("linked worktree child: got %q, want source repository name %q", got, want)
+	}
+
+	plain := t.TempDir()
+	if got, want := ProjectNameForWorkDir(plain), filepath.Base(plain); got != want {
+		t.Errorf("outside git: got %q, want %q", got, want)
+	}
+}

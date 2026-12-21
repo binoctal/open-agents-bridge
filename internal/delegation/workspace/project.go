@@ -1,9 +1,11 @@
 package workspace
 
 import (
+	"context"
 	"net/url"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // maxProjectLength is the cap of a project name; the stats API enforces the same.
@@ -27,6 +29,42 @@ func ProjectName(repo string) string {
 		root = top
 	}
 	return capProject(filepath.Base(filepath.Clean(root)))
+}
+
+// ProjectNameForWorkDir names the project a session working directory belongs
+// to. Unlike ProjectName — whose input is already a repository — a linked
+// worktree without an origin is traced back to the source checkout through
+// the shared git directory, so the random worktree directory name never
+// becomes the project name.
+func ProjectNameForWorkDir(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	if remote, err := projectGitOutput(dir, "remote", "get-url", "origin"); err == nil {
+		if name := NormalizeRemote(remote); name != "" {
+			return name
+		}
+	}
+	root, err := projectGitOutput(dir, "rev-parse", "--show-toplevel")
+	if err != nil || root == "" {
+		return capProject(filepath.Base(filepath.Clean(dir)))
+	}
+	if common, err := projectGitOutput(dir, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil && common != "" {
+		common = filepath.Clean(common)
+		if filepath.Base(common) == ".git" {
+			root = filepath.Dir(common)
+		}
+	}
+	return capProject(filepath.Base(filepath.Clean(root)))
+}
+
+// projectGitOutput is a git lookup bounded to three seconds: session
+// reporting runs off the request path, but an unbounded git child could still
+// pin a reporting goroutine forever.
+func projectGitOutput(dir string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return gitOutputCtx(ctx, dir, args...)
 }
 
 // NormalizeRemote reduces a git remote to the path on its host, without
