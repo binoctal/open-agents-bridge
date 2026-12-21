@@ -92,7 +92,7 @@ var propSchemas = map[string]map[string]any{
 	"readback":       {"type": "boolean", "description": "执行者先复述任务、等你确认再动手"},
 	"repo":           {"type": "string", "description": "源仓库路径；不给就用当前目录"},
 	"name":           {"type": "string", "description": "工作区名（英文短名）"},
-	"title":          {"type": "string", "description": "给人看的标题，≤30 字"},
+	"title":          {"type": "string", "description": "给人看的标题，≤40 字"},
 	"group":          {"type": "string", "description": "委托归属的事情，≤20 字"},
 	"verify_cmd":     {"type": "string", "description": "执行者每轮之后 bridge 在工作区跑的验证命令；不给则按仓库自动识别"},
 	"no_verify_cmd":  {"type": "boolean", "description": "不跑验证命令"},

@@ -26,8 +26,12 @@ func initRequest(requestID, repo, name, id string) EntryRequest {
 	req := request(CmdInit, requestID, id)
 	req.Repo, req.Name = repo, name
 	// A new delegation says whether it has a verify command (ADR 0005); the
-	// tests that are about it set one.
+	// tests that are about it set one. It also has a title unless the test
+	// clears it; init --id must not carry one.
 	req.NoVerify = id == ""
+	if id == "" {
+		req.Title = "测试委托"
+	}
 	return req
 }
 
@@ -63,13 +67,13 @@ func mustGit(t *testing.T, r *rig, dir string, args ...string) string {
 
 // workspaces is how many delegation workspaces lie under the configuration
 // directory for the repository of the rig: the rig's own, made in the legacy
-// worktrees/<key>/delegate-* layout, plus one short wt/<key>/<id> directory
+// worktrees/<key>/delegate-* layout, plus one wt/<project>-<name> directory
 // per delegation made since.
 func workspaces(t *testing.T, er *entryRig) int {
 	t.Helper()
 	n := 0
 	for _, pattern := range []string{
-		filepath.Join(er.cfgDir, "wt", er.tree.RepoKey[:8], "*"),
+		filepath.Join(er.cfgDir, "wt", "*"),
 		filepath.Join(er.cfgDir, "worktrees", er.tree.RepoKey, "delegate-*"),
 	} {
 		entries, err := filepath.Glob(pattern)
@@ -108,10 +112,10 @@ func TestEntryInitMakesAWorkspace(t *testing.T) {
 	}
 
 	// A linked worktree of the repository, under the configuration directory,
-	// at the commit the repository was at, in the short directory named after
-	// the delegation id.
-	if want := filepath.Join(er.cfgDir, "wt", r.tree.RepoKey[:8], strings.TrimPrefix(res.DelegationID, "dl-")); res.Workspace != want {
-		t.Fatalf("the workspace is %s; want the short path %s", res.Workspace, want)
+	// at the commit the repository was at, in a short directory that names
+	// the project and the delegation.
+	if filepath.Dir(res.Workspace) != filepath.Join(er.cfgDir, "wt") || !strings.HasSuffix(filepath.Base(res.Workspace), "-web") {
+		t.Fatalf("the workspace is %s; want a wt/<project>-web directory", res.Workspace)
 	}
 	if !fileExists(filepath.Join(res.Workspace, "README.md")) {
 		t.Fatalf("%s is not a checkout of the repository", res.Workspace)
@@ -494,7 +498,8 @@ func TestEntryInitDetectsTheVerifyCommand(t *testing.T) {
 }
 
 // A delegation carries a title people can read: init saves it on one line of
-// at most 30 characters, and init --id answers with the one it has.
+// at most 40 characters, and init --id answers with the one it has. A new
+// delegation without one makes nothing.
 func TestEntryInitSavesTheTitle(t *testing.T) {
 	er := newEntryRig(t)
 	er.installCommand("mkdir -p node_modules")
@@ -512,10 +517,31 @@ func TestEntryInitSavesTheTitle(t *testing.T) {
 		t.Fatalf("init --id = %+v; want the saved title", again)
 	}
 
-	untitled := initRequest("req-3", er.repo, "api", "")
-	_, res, _ = readInit(t, dialEntry(t, er.entry), untitled)
-	if res.Status != "ok" || res.Title != "" {
-		t.Fatalf("init without a title = %+v; want none", res)
+	for _, title := range []string{"", " \n\t "} {
+		beforeWorkspaces := workspaces(t, er)
+		beforeRecords, err := filepath.Glob(filepath.Join(er.cfgDir, "delegations", "dl-*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		untitled := initRequest("req-3", er.repo, "api", "")
+		untitled.Title = title
+		before, res, _ := readInit(t, dialEntry(t, er.entry), untitled)
+		if res.Status != StatusFailed || !strings.Contains(res.Reason, "--title") || res.DelegationID != "" {
+			t.Fatalf("init with title %q = %+v; want a --title refusal", title, res)
+		}
+		if !strings.Contains(res.Next, "--title \"<标题>\"") {
+			t.Fatalf("next %q does not include the required title placeholder", res.Next)
+		}
+		if len(before) != 0 {
+			t.Fatalf("a refused init answered before its result: %+v", before)
+		}
+		afterRecords, err := filepath.Glob(filepath.Join(er.cfgDir, "delegations", "dl-*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(afterRecords) != len(beforeRecords) || workspaces(t, er) != beforeWorkspaces {
+			t.Fatalf("a refused init left records %d→%d or workspaces %d→%d", len(beforeRecords), len(afterRecords), beforeWorkspaces, workspaces(t, er))
+		}
 	}
 }
 

@@ -163,6 +163,7 @@ func TestServeRemoteInitCarriesTheGroup(t *testing.T) {
 	cmd := remoteCommand(CmdInit, "req-init", "")
 	cmd.Args.Repo = er.repo
 	cmd.Args.Name = "web"
+	cmd.Args.Title = "远程委托"
 	cmd.Args.Group = "  日志\n改进  "
 	cmd.Args.NoVerify = true
 	reply := remoteCall(t, er.entry, cmd)

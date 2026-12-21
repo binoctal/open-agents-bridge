@@ -296,6 +296,8 @@ type RoundRow struct {
 	Source            *Source `json:"source,omitempty"`
 	ElapsedMs         int64   `json:"elapsedMs"`
 	Verdict           *string `json:"verdict"`
+	Engine            string  `json:"engine,omitempty"`
+	IdentitySource    string  `json:"identitySource,omitempty"`
 	FilesChangedCount int     `json:"filesChangedCount"`
 	DeniedCount       int     `json:"deniedCount"`
 	// Problems are what the round ran into (problems.go).
@@ -802,6 +804,8 @@ func (m *Manager) Snapshot(delegationID string) (Snapshot, error) {
 			Source:            run.Source,
 			ElapsedMs:         run.ElapsedMs,
 			Verdict:           run.Verdict,
+			Engine:            run.Engine,
+			IdentitySource:    run.IdentitySource,
 			FilesChangedCount: atLeast(run.FilesChangedCount, len(run.FilesChanged)),
 			DeniedCount:       atLeast(run.CommandsDeniedCount, len(run.CommandsDenied)),
 			Problems:          run.Problems,

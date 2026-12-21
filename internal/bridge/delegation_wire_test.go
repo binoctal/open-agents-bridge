@@ -789,7 +789,7 @@ func TestDelegationOffTheWire(t *testing.T) {
 	// init creates the workspace on this device.
 	repo := offWireRepo(t)
 	created := offWireParse[delegation.InitResult](t, offWireCall(t, b, eng, delegation.Call{
-		Command: delegation.CmdInit, Repo: repo, Name: "offwire", NoVerify: true}))
+		Command: delegation.CmdInit, Repo: repo, Name: "offwire", Title: "离线上报检查", NoVerify: true}))
 	if created.DelegationID == "" || created.Workspace == "" {
 		t.Fatalf("init answered without an id or a workspace: %+v", created)
 	}

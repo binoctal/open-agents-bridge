@@ -727,6 +727,9 @@ func TestEntryStatusReportsADelegation(t *testing.T) {
 	if res.Current != nil || len(res.Rounds) != 1 || res.Rounds[0].Run != 1 || res.Rounds[0].Status != StatusCancelled {
 		t.Fatalf("status after the round = %s", blob)
 	}
+	if res.Rounds[0].Engine != fakeEngineID || res.Rounds[0].IdentitySource != "profile:GLM" {
+		t.Fatalf("round engine/identitySource = %q/%q: %s", res.Rounds[0].Engine, res.Rounds[0].IdentitySource, blob)
+	}
 	if len(res.RecentEvents) == 0 || !hasLine(res.RecentEvents, "第 1 轮结束：已取消") {
 		t.Fatalf("the lines of the last round are not shown: %q", res.RecentEvents)
 	}
@@ -819,6 +822,9 @@ func TestEntryLogShowsARecordedRound(t *testing.T) {
 		}
 		if res.Followed || res.Events != wantEvents || !strings.Contains(res.FinalMessage, "做完了") {
 			t.Fatalf("result = %s", blob)
+		}
+		if res.Engine != fakeEngineID || res.IdentitySource != "profile:GLM" {
+			t.Fatalf("engine/identitySource = %q/%q in %s", res.Engine, res.IdentitySource, blob)
 		}
 		if res.Summary == nil || res.Summary.Total != 1 || res.Summary.Implementer != 1 || res.Summary.Reviewer != 0 || res.Summary.Acceptor != 0 || res.Summary.Explore != 0 || res.Summary.Readback != 0 || res.Summary.Rework != 0 || res.Summary.CommanderMs != 0 || res.Summary.SpanMs <= 0 {
 			t.Fatalf("summary = %+v in %s", res.Summary, blob)

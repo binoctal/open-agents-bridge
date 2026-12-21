@@ -252,16 +252,28 @@ func TestStatCarriesTheGroupWhenThereIsOne(t *testing.T) {
 }
 
 func TestNormalizeTitleKeepsOneShortLine(t *testing.T) {
-	long := strings.Repeat("长", TitleMaxRunes+5)
-	for in, want := range map[string]string{
-		"":                        "",
-		"  待办\n加 优先级\t ":          "待办 加 优先级",
-		long:                      strings.Repeat("长", TitleMaxRunes),
-		"Fix login redirect loop": "Fix login redirect loop",
-	} {
-		if got := NormalizeTitle(in); got != want {
-			t.Errorf("NormalizeTitle(%q) = %q, want %q", in, got, want)
-		}
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"empty", "", ""},
+		{"whitespace is compressed", "  待办\n加 优先级\t ", "待办 加 优先级"},
+		{"exactly forty is kept", strings.Repeat("长", TitleMaxRunes), strings.Repeat("长", TitleMaxRunes)},
+		{"long Chinese is cut with an ellipsis", strings.Repeat("长", TitleMaxRunes+5), strings.Repeat("长", TitleMaxRunes-1) + "…"},
+		{"short English is kept", "Fix login redirect loop", "Fix login redirect loop"},
+		{"a split English word is left out", "abcdefghijklmnopqrstuvwx " + strings.Repeat("x", 20), "abcdefghijklmnopqrstuvwx …"},
+		{"a short prefix does not back up", "abc " + strings.Repeat("x", 40), "abc " + strings.Repeat("x", 35) + "…"},
+		{"one long word is hard cut", strings.Repeat("a", TitleMaxRunes+1), strings.Repeat("a", TitleMaxRunes-1) + "…"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := NormalizeTitle(tc.in); got != tc.want {
+				t.Errorf("NormalizeTitle(%q) = %q, want %q", tc.in, got, tc.want)
+			} else if utf8.RuneCountInString(got) > TitleMaxRunes {
+				t.Errorf("NormalizeTitle(%q) has %d runes", tc.in, utf8.RuneCountInString(got))
+			}
+		})
 	}
 }
 

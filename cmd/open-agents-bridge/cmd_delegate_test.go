@@ -608,7 +608,7 @@ func TestDelegateTalksToTheBridgeOfTheMachine(t *testing.T) {
 		t.Fatalf("status: exit code %d, output:\n%s%s", code, c.out.String(), c.errs.String())
 	}
 	// `init` hears the id of the delegation before its result.
-	if code := c.run(t, "delegate", "init", "-d", testMachineName, "--verify-cmd", "go test ./...", "--group", "日志改进"); code != delegation.ExitOK {
+	if code := c.run(t, "delegate", "init", "-d", testMachineName, "--verify-cmd", "go test ./...", "--group", "日志改进", "--title", "日志改进"); code != delegation.ExitOK {
 		t.Fatalf("init: exit code %d, output:\n%s%s", code, c.out.String(), c.errs.String())
 	}
 	if asked = b.asked(t); asked[len(asked)-1].VerifyCommand != "go test ./..." || asked[len(asked)-1].Group != "日志改进" {
@@ -1191,7 +1191,7 @@ func TestDelegateInitVerifyFlags(t *testing.T) {
 	}
 	// With --id the delegation exists, and a new one detects its command:
 	// no verify flag is needed either way.
-	for _, args := range [][]string{{"--id", testDelegation}, {"--name", "web"}} {
+	for _, args := range [][]string{{"--id", testDelegation}, {"--name", "web", "--title", "测试委托"}} {
 		c := newCLI(t)
 		listenFakeBridge(t, c, answering)
 		if code := c.run(t, append([]string{"delegate", "init", "-d", testMachineName}, args...)...); code != delegation.ExitOK {

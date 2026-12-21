@@ -126,7 +126,7 @@ func TestClientProjectDiscovery(t *testing.T) {
 			er.setConfig(cfg)
 			project := filepath.Base(er.repo)
 			want := "Project " + project + " -> no match, using account default members"
-			calls := []Call{{Command: CmdInit, Repo: er.repo, Name: "web"}, {Command: CmdStatus}, {Command: CmdStatus, DelegationID: er.id}}
+			calls := []Call{{Command: CmdInit, Repo: er.repo, Name: "web", Title: "测试委托"}, {Command: CmdStatus}, {Command: CmdStatus, DelegationID: er.id}}
 			if source == "project" {
 				want = "Project " + project + " -> matched project card"
 				calls[0], calls[1] = calls[1], calls[0]
@@ -468,11 +468,27 @@ func TestClientInitCarriesTheGroup(t *testing.T) {
 		return `{"type":"delegation","delegationId":"dl-a1b2c3"}` + "\n" +
 			`{"type":"result","result":{"command":"init","status":"ok"}}` + "\n"
 	})
-	if err := cc.Run(Call{Command: CmdInit, Group: "日志改进"}); err != nil {
+	if err := cc.Run(Call{Command: CmdInit, Group: "日志改进", Title: "测试委托"}); err != nil {
 		t.Fatalf("init: %v", err)
 	}
 	if sent.Command != CmdInit || sent.Group != "日志改进" {
 		t.Fatalf("the request was %+v, want the group passed on", sent)
+	}
+}
+
+// A new init without a title ends the way the command line's other failed
+// init results end: exit 1 with the failed result as the last line.
+func TestClientInitWithoutTitleEndsAsAFailedInit(t *testing.T) {
+	er := newEntryRig(t)
+	cc := newClient(t, er)
+	e := exitOf(t, cc.Run(Call{Command: CmdInit, Repo: er.repo, Name: "web", NoVerify: true}))
+	if e.Code != ExitFailed || !strings.Contains(e.Message, "--title") {
+		t.Fatalf("the command ended with %d %q, want a --title failure", e.Code, e.Message)
+	}
+	var res InitResult
+	decode(t, json.RawMessage(lastOf(t, cc.outLines())), &res)
+	if res.Status != StatusFailed || !strings.Contains(res.Reason, "--title") || res.DelegationID != "" {
+		t.Fatalf("the last line is %+v, want a --title refusal", res)
 	}
 }
 

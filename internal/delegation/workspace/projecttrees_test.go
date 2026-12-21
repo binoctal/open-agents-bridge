@@ -82,7 +82,7 @@ func TestCreateProjectWithoutSiblingsKeepsTheSingleRepositoryLayout(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Root != p.Main.Path || filepath.Base(p.Main.Path) != "b2c3d4" {
+	if p.Root != p.Main.Path || filepath.Base(p.Main.Path) != "app-x" {
 		t.Fatalf("root %s main %s", p.Root, p.Main.Path)
 	}
 	if len(p.Repos) != 1 || p.Repos[0].Rel != "lib" {
@@ -104,12 +104,10 @@ func TestOnlyKeepsTheNamedRepositoriesAndRefusesUnknownNames(t *testing.T) {
 	}
 }
 
-// The short workspace directory (2026-12-05): a new delegation's worktrees go
-// in wt/<the first eight of the repo key>/<the id without dl->, so the path
-// below the workspace stays short — dl-ey3kkv ran past a file system's name
-// limit with the old worktrees/<key>/delegate-<name>-<timestamp> layout. The
-// branch keeps its old name, and a directory that is taken gets a suffix.
-func TestCreateProjectUsesAShortDirectoryNamedAfterTheDelegation(t *testing.T) {
+// A new delegation's worktrees go in wt/<project>-<name>: readable, short,
+// and safe as one path component. The branch keeps its old name, and a
+// directory that is taken gets a suffix.
+func TestCreateProjectUsesAShortDirectoryNamedAfterTheProjectAndDelegation(t *testing.T) {
 	_, app, _, _ := newProjectFixture(t)
 	configDir := t.TempDir()
 	freezeTime(t, time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC))
@@ -121,25 +119,54 @@ func TestCreateProjectUsesAShortDirectoryNamedAfterTheDelegation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Join("wt", repoKey(app)[:8], "9z8y7x"); rel != want {
+	if want := filepath.Join("wt", "app-gate-hook"); rel != want {
 		t.Fatalf("the workspace directory is %s, want %s", rel, want)
 	}
-	if len(rel) > 32 {
-		t.Fatalf("the workspace directory %s is longer than 32 bytes", rel)
+	base := filepath.Base(p.Root)
+	if strings.ContainsAny(base, "/ \t\r\n") || strings.Contains(base, "..") || len(base) > maxNameLength {
+		t.Fatalf("the workspace directory component %q is not safe or short", base)
 	}
 	// The branch is named the way it always was.
 	if p.Main.Branch != "delegate/gate-hook-20261205-120000" {
 		t.Fatalf("the branch is %s", p.Main.Branch)
 	}
 
-	// A delegation of the same id whose directory is already there — an init
-	// that died before its record was written — gets a different directory.
-	second, err := CreateProject(ProjectSpec{ConfigDir: configDir, Repo: app, ID: "dl-9z8y7x", Name: "other"})
+	// A same-name delegation whose directory is already there — an init that
+	// died before its record was written — gets a numbered suffix.
+	second, err := CreateProject(ProjectSpec{ConfigDir: configDir, Repo: app, ID: "dl-z7y6x5", Name: "gate-hook"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second.Root == p.Root || !strings.HasPrefix(filepath.Base(second.Root), "9z8y7x-") {
-		t.Fatalf("the colliding workspace is %s, want a suffix on %s", second.Root, p.Root)
+	if filepath.Base(second.Root) != "app-gate-hook-2" {
+		t.Fatalf("the colliding workspace is %s, want app-gate-hook-2", second.Root)
+	}
+}
+
+func TestShortProjectDirNamesTheOriginRepositoryAndCapsTheParts(t *testing.T) {
+	configDir := t.TempDir()
+	if got, want := shortProjectDir(configDir, "open-agents", "labels-bridge"), filepath.Join(configDir, "wt", "open-agents-labels-bridge"); got != want {
+		t.Fatalf("shortProjectDir = %s, want %s", got, want)
+	}
+	got := shortProjectDir(configDir, strings.Repeat("p", 20), strings.Repeat("n", 25))
+	want := filepath.Join(configDir, "wt", strings.Repeat("p", 16)+"-"+strings.Repeat("n", 20))
+	if got != want {
+		t.Fatalf("capped shortProjectDir = %s, want %s", got, want)
+	}
+	messy := filepath.Base(shortProjectDir(configDir, "open agents", "labels/../bad name"))
+	if strings.ContainsAny(messy, "/ \t\r\n") || strings.Contains(messy, "..") {
+		t.Fatalf("an unsafe character survived in %q", messy)
+	}
+}
+
+func TestCreateProjectTakesTheProjectShortNameFromTheOriginRepository(t *testing.T) {
+	_, app, _, _ := newProjectFixture(t)
+	gitIn(t, app, "remote", "add", "origin", "git@github.com:acme/labels.git")
+	p, err := CreateProject(ProjectSpec{ConfigDir: t.TempDir(), Repo: app, ID: "dl-a9b8c7", Name: "bridge"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(p.Root) != "labels-bridge" {
+		t.Fatalf("the workspace directory is %s, want labels-bridge", p.Root)
 	}
 }
 

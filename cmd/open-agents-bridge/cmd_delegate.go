@@ -817,7 +817,7 @@ func (f *delegateFlags) define(cmd *cobra.Command, name string) {
 	case "name":
 		flags.StringVar(&f.name, "name", "", "Short name of the delegation; its workspace and branch are named after it")
 	case "title":
-		flags.StringVar(&f.title, "title", "", "What people read the delegation by, one line of at most 30 characters (e.g. the task in a few words)")
+		flags.StringVar(&f.title, "title", "", "What people read the delegation by, one line of at most 40 characters (e.g. the task in a few words)")
 	case "group":
 		flags.StringVar(&f.group, "group", "", "Thing the delegation belongs to, one line of at most 20 characters")
 	case "repo":

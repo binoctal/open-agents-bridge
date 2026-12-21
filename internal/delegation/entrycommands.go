@@ -262,6 +262,8 @@ type LogResult struct {
 	Verdict              *string         `json:"verdict"`
 	Criteria             []Criterion     `json:"criteria,omitempty"`
 	VerdictNote          string          `json:"verdictNote,omitempty"`
+	Engine               string          `json:"engine,omitempty"`
+	IdentitySource       string          `json:"identitySource,omitempty"`
 	RecordDir            string          `json:"recordDir"`
 	Record               string          `json:"record"`
 	Reason               string          `json:"reason,omitempty"`
@@ -422,6 +424,7 @@ func (e *Entry) logResult(res *LogResult, number int) {
 	res.LockedTouched = run.LockedTouched
 	res.Details = run.Details
 	res.Verdict, res.Criteria, res.VerdictNote = run.Verdict, run.Criteria, run.VerdictNote
+	res.Engine, res.IdentitySource = run.Engine, run.IdentitySource
 	res.RecordDir = e.opt.Records.Dir(res.DelegationID)
 	res.Record = e.opt.Records.RunPath(res.DelegationID, number, run.Role)
 }

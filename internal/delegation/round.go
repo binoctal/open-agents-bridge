@@ -793,6 +793,30 @@ func (r *runner) launchSource() string {
 	return r.source
 }
 
+// identitySource is the configuration source of the round as it may be
+// recorded: a local source by its kind, a cloud profile by its name (or id
+// when the cloud gave no name). It never names a credential or a path.
+func (r *runner) identitySource() string {
+	kind := r.row.Identity.Kind
+	if IsLocalSource(kind) {
+		return kind
+	}
+	if kind != IdentityProfile {
+		return ""
+	}
+	name := r.prof.Name
+	if name == "" {
+		name = r.prof.ID
+	}
+	if name == "" {
+		name = r.row.Identity.ProfileID
+	}
+	if name == "" {
+		return ""
+	}
+	return "profile:" + name
+}
+
 // sessionID mints the id of a session of the round. It names the delegation,
 // the round and the role, so a log line can be traced back.
 func (r *runner) sessionID(probe bool) string {
@@ -1741,6 +1765,8 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		Session:               kind,
 		Model:                 r.modelNow,
 		ConfiguredModel:       configuredModel,
+		Engine:                r.row.Engine,
+		IdentitySource:        r.identitySource(),
 		ModelChange:           res.ModelChange,
 		AuthKind:              r.authKind,
 		StartedAt:             &started,

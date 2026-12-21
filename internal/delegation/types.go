@@ -281,12 +281,33 @@ const (
 )
 
 // TitleMaxRunes is the longest title a delegation keeps; a longer one is cut.
-const TitleMaxRunes = 30
+const TitleMaxRunes = 40
 
 // NormalizeTitle is a title as a delegation keeps it: one line, trimmed, at
-// most TitleMaxRunes.
+// most TitleMaxRunes. A cut title ends in an ellipsis; when the cut would
+// split an ASCII word, the word is left out unless doing so leaves too little
+// of the title to read.
 func NormalizeTitle(title string) string {
-	return cutRunes(strings.Join(strings.Fields(title), " "), TitleMaxRunes)
+	one := strings.Join(strings.Fields(title), " ")
+	runes := []rune(one)
+	if len(runes) <= TitleMaxRunes {
+		return one
+	}
+	end := TitleMaxRunes - 1
+	if end > 0 && end < len(runes) && asciiWordRune(runes[end-1]) && asciiWordRune(runes[end]) {
+		start := end - 1
+		for start > 0 && asciiWordRune(runes[start-1]) {
+			start--
+		}
+		if start >= 20 {
+			end = start
+		}
+	}
+	return string(runes[:end]) + "…"
+}
+
+func asciiWordRune(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
 }
 
 // GroupMaxRunes is the longest group a delegation keeps; a longer one is cut.
@@ -611,6 +632,12 @@ type Run struct {
 	Session         string `json:"session,omitempty"`
 	Model           string `json:"model,omitempty"`
 	ConfiguredModel string `json:"configuredModel,omitempty"`
+	// Engine is the engine of the role's card row this round ran with.
+	Engine string `json:"engine,omitempty"`
+	// IdentitySource is where the role's configuration came from: project,
+	// global, or profile:<name> (profile:<id> when the name is missing). It
+	// never carries a credential, an environment value or a local path.
+	IdentitySource string `json:"identitySource,omitempty"`
 	// AuthKind is the identity the session reported for itself; null when it
 	// reported none. It is kept as a receipt, never used to refuse.
 	AuthKind              *string         `json:"authKind"`

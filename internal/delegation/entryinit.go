@@ -91,7 +91,7 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 			res.Next = "按 reason 处理后，运行 open-agents-bridge delegate init --id " + res.DelegationID +
 				"：工作区已经建好，这一条只把剩下的装完"
 		} else {
-			res.Next = "按 reason 处理后，运行 open-agents-bridge delegate init --repo <仓库路径> --verify-cmd \"<验证命令>\""
+			res.Next = "按 reason 处理后，运行 open-agents-bridge delegate init --repo <仓库路径> --title \"<标题>\" --verify-cmd \"<验证命令>\""
 		}
 		_ = out.result(res)
 	}
@@ -176,6 +176,10 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 		if repo == "" {
 			repo = req.Cwd
 		}
+		if NormalizeTitle(req.Title) == "" {
+			fail("新委托需要 --title：标题是人在列表、汇报和网页里认出这个委托的名字")
+			return
+		}
 		// The verify command is judged before anything is made: a refused one
 		// leaves no workspace behind.
 		command := strings.TrimSpace(req.VerifyCommand)
@@ -196,9 +200,8 @@ func (e *Entry) init(ctx context.Context, req EntryRequest, out replyWriter) {
 				res.Notices = append(res.Notices, "没给验证命令，按仓库认出："+detected+"（要换用 init --id <编号> --verify-cmd）")
 			}
 		}
-		// The id is minted before anything is made: the workspace's short
-		// directory is named after it, and a mint that cannot find a free id
-		// must leave no worktree behind.
+		// The id is minted before anything is made: a mint that cannot find a
+		// free id must leave no worktree behind.
 		id, err := e.opt.Records.MintID()
 		if err != nil {
 			fail("委托编号发不出来：" + err.Error())

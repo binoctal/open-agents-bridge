@@ -58,9 +58,9 @@ type ProjectSpec struct {
 	// Repo is the main repository, or a directory inside it; "" is the
 	// current directory.
 	Repo string
-	// ID is the delegation's id (dl-xxxxxx). The worktrees go in a short
-	// directory named after it, so the path below the workspace stays well
-	// inside a file system's name limits (2026-12-05, dl-ey3kkv).
+	// ID is the delegation's id (dl-xxxxxx). It is required even though the
+	// workspace directory is named after the project and Name: a project is
+	// made only for a minted delegation.
 	ID   string
 	Name string
 	// Siblings are the absolute paths of the sibling repositories. One that
@@ -192,9 +192,10 @@ func CreateProject(spec ProjectSpec) (*Project, error) {
 	// relative to the directory the source checkouts share.
 	key := repoKey(mainRoot)
 	if spec.ID == "" {
-		return nil, errors.New("没有给出委托编号，定不了委托工作区的短目录")
+		return nil, errors.New("没有给出委托编号，不能建委托工作区")
 	}
-	worktreesDir := shortProjectDir(configDir, key, spec.ID)
+	projectShort := repoPartOfProjectName(ProjectName(mainRoot))
+	worktreesDir := shortProjectDir(configDir, projectShort, spec.Name)
 	var mainRel string
 	if len(siblings) > 0 {
 		roots := []string{mainRoot}
@@ -350,18 +351,36 @@ func addWorktree(repo, path, branch, base string) error {
 	return nil
 }
 
-// shortProjectDir is where a new delegation's worktrees go: wt/<the first
-// eight of the repo key>/<the delegation id without its dl- prefix>. The old
-// layout — worktrees/<repoKey>/delegate-<name>-<timestamp> — put a name and a
-// timestamp in every path below the workspace, and a nested build directory
-// of a workspace with a long name ran past a file system's name limit
-// (dl-ey3kkv: 2026-12-05). Delegations recorded before the change keep
-// working: their records hold absolute paths.
-func shortProjectDir(configDir, key, id string) string {
-	if len(key) > 8 {
-		key = key[:8]
+// shortProjectDir is where a new delegation's worktrees go: wt/<project>-<name>,
+// both parts cleaned into one path component. The project part is the
+// repository part of its project name (owner/repo), at most 16 characters;
+// the delegation's name is at most 20. The whole component stays within 40
+// characters. Delegations recorded before this layout keep working: their
+// records hold absolute paths.
+func shortProjectDir(configDir, projectShort, name string) string {
+	projectShort = capNamePart(sanitizeName(projectShort), 16)
+	name = capNamePart(sanitizeName(name), 20)
+	dir := projectShort + "-" + name
+	return filepath.Join(configDir, "wt", dir)
+}
+
+// repoPartOfProjectName keeps the repository part of owner/repo; a project
+// without an origin is already only the repository directory's name.
+func repoPartOfProjectName(project string) string {
+	if at := strings.LastIndex(project, "/"); at >= 0 {
+		return project[at+1:]
 	}
-	return filepath.Join(configDir, "wt", key, strings.TrimPrefix(id, "dl-"))
+	return project
+}
+
+func capNamePart(name string, max int) string {
+	if len(name) > max {
+		name = strings.Trim(name[:max], "-._")
+	}
+	if name == "" {
+		return fallbackName
+	}
+	return name
 }
 
 // freeProjectName picks the directory and the branch of a new project
