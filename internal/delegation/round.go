@@ -40,7 +40,11 @@ var (
 
 const (
 	// pumpInterval is how often a round looks again when nothing wakes it.
-	pumpInterval = 50 * time.Millisecond
+	pumpInterval           = 50 * time.Millisecond
+	deadlineNoticeMinutes  = 5
+	timeoutActivityMinutes = 5
+	timeoutGraceMinutes    = 10
+	maxTimeoutGraces       = 2
 	// probePrompt is what the first-use check sends.
 	probePrompt = "只回复 OK"
 	// stderrKept is how many of the engine's last stderr lines a failure
@@ -89,7 +93,8 @@ type liveSession struct {
 	// said is when the round last handled something the session reported, and
 	// when it sent the prompt. It is what the round measures silence from
 	// when the engine keeps no time of its own.
-	said time.Time
+	said  time.Time
+	spoke bool
 	// over is true once the engine said the turn ended.
 	over bool
 	// stopReason is how the engine said the turn ended.
@@ -161,10 +166,13 @@ type runner struct {
 	hooks string
 	ctx   context.Context
 
-	stream   *eventStream
-	started  time.Time
-	deadline time.Time
-	headed   bool
+	stream        *eventStream
+	started       time.Time
+	deadline      time.Time
+	headed        bool
+	deadlineNoted bool
+	graceCount    int
+	graceFor      time.Duration
 
 	d    Delegation
 	cfg  *Config
@@ -317,7 +325,11 @@ func (r *runner) stopping() {
 	}
 }
 
-// halted tells whether the round must not go on waiting.
+// halted tells whether the round must not go on waiting. It is not a pure
+// predicate: when the deadline has passed it tries grace first, which can move
+// r.deadline, count the grace, and note it in the event stream before false is
+// returned. Callers must not probe it speculatively; every call at the deadline
+// is the decision itself.
 func (r *runner) halted() bool {
 	select {
 	case <-r.m.stopped:
@@ -329,7 +341,53 @@ func (r *runner) halted() bool {
 		return true
 	default:
 	}
-	return !r.deadline.IsZero() && !time.Now().Before(r.deadline)
+	now := time.Now()
+	if r.deadline.IsZero() || now.Before(r.deadline) {
+		return false
+	}
+	return !r.grace()
+}
+
+// grace gives an active implementer round one more slice of time. Only the
+// implementer is given it: review and acceptance judge what is already there
+// and keep their original budget, while the implementer may be in the middle
+// of work whose files stay useful. "Active" means the agent has produced
+// output after the prompt and the session still had protocol activity within
+// the activity window before the deadline: the first half keeps a prompt-only
+// turn or a mere echo from looking alive, the second stops a turn that
+// finished speaking long ago from being kept open. File edits count through
+// their tool-call messages, so no workspace fingerprint is needed. The
+// extension is applied here so the decision and its evidence — count,
+// duration, deadline, and event note — cannot drift apart.
+func (r *runner) grace() bool {
+	if r.req.Role != RoleImplementer || r.graceCount >= maxTimeoutGraces || r.task == nil || !r.task.spoke ||
+		r.deadline.Sub(r.task.said) > time.Duration(timeoutActivityMinutes)*timeoutUnit {
+		return false
+	}
+	extra := time.Duration(timeoutGraceMinutes) * timeoutUnit
+	r.graceCount++
+	r.graceFor += extra
+	r.deadline = r.deadline.Add(extra)
+	if r.stream != nil {
+		r.stream.Note(fmt.Sprintf("执行者最近仍有输出，宽限 10 分钟（第 %d 次/共 %d 次）；已改动的文件会保留", r.graceCount, maxTimeoutGraces))
+	}
+	return true
+}
+
+// noteDeadlineSoon warns once while there is still time to finish. The notice
+// is deliberately only a notice: the round keeps control of stopping at the
+// deadline, and rounds whose whole budget is not longer than the warning
+// window are spared a warning that would arrive at once.
+func (r *runner) noteDeadlineSoon() {
+	if r.deadlineNoted || r.deadline.IsZero() || r.limit <= time.Duration(deadlineNoticeMinutes)*timeoutUnit {
+		return
+	}
+	left := time.Until(r.deadline)
+	if left <= 0 || left > time.Duration(deadlineNoticeMinutes)*timeoutUnit {
+		return
+	}
+	r.deadlineNoted = true
+	r.stream.Note("还剩 5 分钟到时限，请尽快收尾；已改动的文件会保留")
 }
 
 // halt ends a wait the round's own limits cut short. It raises with the
@@ -352,7 +410,7 @@ func (r *runner) halt() {
 	}
 	if !r.deadline.IsZero() && !time.Now().Before(r.deadline) {
 		r.stopTurn("round time limit")
-		r.raise(StatusTimedOut, timeoutReason(r.limit))
+		r.raise(StatusTimedOut, timeoutReasonWithGrace(r.limit, r.graceCount))
 	}
 }
 
@@ -369,6 +427,17 @@ func (r *runner) stopTurn(reason string) {
 
 func timeoutReason(limit time.Duration) string {
 	return "到了 " + minutesSeconds(limit) + " 的时限，这一轮被停下；已经改动的文件留在工作区"
+}
+
+// timeoutReasonWithGrace keeps the original limit in the main sentence and
+// adds the graces afterwards: the record's LimitMs stays comparable across
+// rounds, while the caller still sees that extra time was already given.
+func timeoutReasonWithGrace(limit time.Duration, graces int) string {
+	reason := timeoutReason(limit)
+	if graces > 0 {
+		reason += fmt.Sprintf("；已宽限 %d 次", graces)
+	}
+	return reason
 }
 
 // prepare is the ordered way from the config to the answer. Every step that
@@ -1027,6 +1096,7 @@ func (r *runner) pump(ls *liveSession, until func() bool, limit time.Duration) o
 			}
 			continue
 		}
+		r.noteDeadlineSoon()
 		if r.halted() {
 			return outcomeHalted
 		}
@@ -1058,8 +1128,20 @@ func (r *runner) drain(ls *liveSession) {
 	r.answerAsks()
 	for _, msg := range r.j.take(ls.id) {
 		ls.said = time.Now()
+		if ls == r.task && r.sent && taskOutput(msg) {
+			ls.spoke = true
+		}
 		r.handle(ls, msg)
 	}
+}
+
+// taskOutput tells whether a session message is the agent's own output. User
+// content is the round's prompt or answer being relayed, not the agent
+// working; every other protocol message counts, which is also why file writes
+// are covered through tool-call messages without a separate workspace
+// fingerprint.
+func taskOutput(msg protocol.Message) bool {
+	return msg.Type != protocol.MessageTypeContent || msg.Meta["role"] != "user"
 }
 
 // watchSettings looks at the engine's own settings while a session of the
@@ -1383,6 +1465,9 @@ func (r *runner) end(status, reason string) {
 	// The verify command's time counts toward the round (ADR 0005); its
 	// wait for the project's verify slot is after the time limit (ADR 0012).
 	r.runVerify(status)
+	if status == StatusTimedOut {
+		reason = r.timeoutVerifyReason(reason)
+	}
 	r.checkLocked(status)
 	now := time.Now()
 	if !r.headed {
@@ -1427,14 +1512,14 @@ func (r *runner) end(status, reason string) {
 }
 
 // runVerify runs the delegation's verify command in the workspace after a
-// completed round of the implementer, explore rounds aside: they changed
-// nothing to verify. It runs under the rules of a delegated terminal and with
-// its git hooks, so it cannot do what the round itself was not allowed to.
-// Its outcome is evidence attached to the result, not a verdict: the round's
-// status stays as it is.
+// completed or timed-out round of the implementer, explore and readback rounds
+// aside: they changed nothing to verify. It runs under the rules of a delegated
+// terminal and with its git hooks, so it cannot do what the round itself was
+// not allowed to. Its outcome is evidence attached to the result, not a
+// verdict: the round's status stays as it is.
 func (r *runner) runVerify(status string) {
 	command := r.d.VerifyCommand
-	if command == "" || status != StatusCompleted || r.req.Role != RoleImplementer || r.readOnly() {
+	if command == "" || (status != StatusCompleted && status != StatusTimedOut) || r.req.Role != RoleImplementer || r.readOnly() {
 		return
 	}
 	v := &VerifyResult{Command: command, ExitCode: -1}
@@ -1479,6 +1564,32 @@ func (r *runner) runVerify(status string) {
 		}
 	}
 	r.verify = v
+}
+
+// timeoutVerifyReason adds the partial-work evidence to a timeout reason. The
+// caller often reads only that reason, so it must say how many files were left
+// changed and what the verify run honestly established instead of hiding the
+// evidence in the record alone.
+func (r *runner) timeoutVerifyReason(reason string) string {
+	if r.verify == nil || r.req.Role != RoleImplementer || r.readOnly() {
+		return reason
+	}
+	files, err := r.d.ChangedFiles()
+	if err != nil {
+		return joinReason(reason, "验证有结果了，但改动文件数看不清："+err.Error())
+	}
+	outcome := "验证没有跑完"
+	switch VerifyOutcomeOf(*r.verify) {
+	case VerifyPassed:
+		outcome = "验证通过"
+	case VerifyFailed:
+		outcome = "验证失败"
+	case VerifyEnvironment:
+		outcome = "验证遇到环境失败，未能判定"
+	case VerifyRefused:
+		outcome = "验证命令被命令规则拦下，没有运行"
+	}
+	return joinReason(reason, fmt.Sprintf("已改 %d 个文件、%s", len(files), outcome))
 }
 
 // checkExplore holds an explore round to the workspace it found: one that
@@ -1775,6 +1886,8 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		EndedAt:               &ended,
 		ElapsedMs:             res.ElapsedMs,
 		LimitMs:               r.limit.Milliseconds(),
+		GraceCount:            r.graceCount,
+		GraceMs:               r.graceFor.Milliseconds(),
 		FinalMessage:          res.FinalMessage,
 		FinalMessageLen:       utf8.RuneCountInString(r.final),
 		FilesChanged:          res.FilesChanged,

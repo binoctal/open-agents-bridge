@@ -659,6 +659,8 @@ type Run struct {
 	EndedAt               *time.Time      `json:"endedAt,omitempty"`
 	ElapsedMs             int64           `json:"elapsedMs"`
 	LimitMs               int64           `json:"limitMs"`
+	GraceCount            int             `json:"graceCount,omitempty"`
+	GraceMs               int64           `json:"graceMs,omitempty"`
 	FinalMessage          string          `json:"finalMessage"`
 	FinalMessageLen       int             `json:"finalMessageLength"`
 	FilesChanged          []string        `json:"filesChanged"`

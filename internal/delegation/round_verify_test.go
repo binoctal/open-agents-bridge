@@ -118,8 +118,8 @@ func TestAVerifyCommandTheRulesRefuseDoesNotRun(t *testing.T) {
 	}
 }
 
-// Reviewers, explore rounds and rounds that did not complete run no verify.
-func TestVerifyRunsOnlyAfterACompletedImplementerRound(t *testing.T) {
+// Verify runs only after implementer work that completed or timed out; reviewers and explore rounds run none.
+func TestVerifyRunsOnlyAfterCompletedOrTimedOutImplementerWork(t *testing.T) {
 	r := newRig(t)
 	withVerify(t, r, "echo verified")
 	r.plan(RoleImplementer, script("look", "text 看过了"))
