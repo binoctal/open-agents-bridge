@@ -106,6 +106,8 @@ func (b *Bridge) wireDelegation() {
 	}
 
 	store := delegation.NewStore(configDir)
+	b.delegationStore = store
+	b.delegationPullConfig = pullConfig
 	mgr, err := delegation.NewManager(delegation.Options{
 		Store:      store,
 		Sessions:   b.sessions,

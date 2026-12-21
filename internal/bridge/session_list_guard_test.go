@@ -37,6 +37,8 @@ var sessionListExemptions = []sessionListExemption{
 		why: "ast.CaseClause.List: the expressions of an AST case, not sessions"},
 	{file: "bridge.go", fn: "sessionReportMetadata", recv: "store",
 		why: "delegation.Store.List: delegation records, not sessions"},
+	{file: "delegation_localconfig.go", fn: "resolveLocalConfigRoot", recv: "b.delegationStore",
+		why: "delegation.Store.List: delegation records scanned to resolve a project label, not sessions"},
 }
 
 // cloudOutletEnumerators are the functions the design names as full

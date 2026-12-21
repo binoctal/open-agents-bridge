@@ -1,6 +1,8 @@
 package bridge
 
 import (
+	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -266,6 +268,16 @@ type Bridge struct {
 	// could not be made or is not listening. See delegation.go.
 	delegation      *delegation.Manager
 	delegationEntry *delegation.Entry
+	// delegationStore and delegationPullConfig are the two machine-local
+	// dependencies of the server-WS local-config channel (ADR 0019): the
+	// records a project label is resolved from, and the cloud-card pull an
+	// effective view is answered from.
+	delegationStore      *delegation.Store
+	delegationPullConfig func(context.Context, string, ...string) (*delegation.Config, error)
+	// localConfigWriteLocks serializes writes per repository root: two cloud
+	// commands may race, but they can never interleave one atomic replace.
+	localConfigWriteLocksMu sync.Mutex
+	localConfigWriteLocks   map[string]*sync.Mutex
 	// delegationStats works out the numbers of the rounds this machine ran
 	// (ADR 0003) when a delegation:query asks (ADR 0016); nothing uploads.
 	delegationStats *delegation.StatsReporter
@@ -979,14 +991,22 @@ func (b *Bridge) readLoop() {
 			continue
 		}
 
-		b.logDebug("[%s] Received raw data: length=%d, data=%s", logger.ModBridge, len(data), logger.Truncate(string(data), logger.MaxPayload))
-
 		var msg Message
 		if err := json.Unmarshal(data, &msg); err != nil {
+			if bytes.Contains(data, []byte("\"delegation:local_config\"")) {
+				b.logDebug("[%s] Received raw data: length=%d, data=[local config redacted]", logger.ModBridge, len(data))
+			} else {
+				b.logDebug("[%s] Received raw data: length=%d, data=%s", logger.ModBridge, len(data), logger.Truncate(string(data), logger.MaxPayload))
+			}
 			b.logDebug("[%s] Failed to parse message: %v", logger.ModBridge, err)
 			continue
 		}
 
+		if msg.Type == "delegation:local_config" {
+			b.logDebug("[%s] Received raw data: length=%d, data=[local config redacted]", logger.ModBridge, len(data))
+		} else {
+			b.logDebug("[%s] Received raw data: length=%d, data=%s", logger.ModBridge, len(data), logger.Truncate(string(data), logger.MaxPayload))
+		}
 		b.logDebug("[%s] Parsed message: type=%s", logger.ModBridge, msg.Type)
 
 		// Queue message for ordered processing without blocking readLoop.
@@ -1420,7 +1440,14 @@ func (b *Bridge) forwardSessionOutput(sessionID string, msg protocol.Message) {
 	}
 }
 func (b *Bridge) handleMessage(msg Message) {
-	b.logDebug("[%s] Received message type: %s, payload: %+v", logger.ModBridge, msg.Type, msg.Payload)
+	if msg.Type == "delegation:local_config" {
+		// The write payload is a whole configuration file. Even though its
+		// contract excludes credentials, its values belong on disk and in the
+		// answer — never in a debug log line.
+		b.logDebug("[%s] Received message type: %s, payload: [local config redacted]", logger.ModBridge, msg.Type)
+	} else {
+		b.logDebug("[%s] Received message type: %s, payload: %+v", logger.ModBridge, msg.Type, msg.Payload)
+	}
 	switch msg.Type {
 	case "session:start":
 		b.handleSessionStart(msg)
@@ -1504,6 +1531,12 @@ func (b *Bridge) handleMessage(msg Message) {
 		// reason as delegation:command: the spans read every commander
 		// session record, and the read loop keeps serving everything else.
 		go b.handleDelegationQuery(msg)
+	case "delegation:local_config":
+		// ADR 0019: the web reads or replaces the repository-local delegation
+		// file through this online bridge. Own goroutine beside delegation:query:
+		// the effective view can wait on the cloud card, and the reply carries a
+		// correlationId, so ordering with other traffic does not matter.
+		go b.handleDelegationLocalConfig(msg)
 	default:
 		b.logDebug("[%s] Unknown message type: %s", logger.ModBridge, msg.Type)
 	}
@@ -2803,7 +2836,11 @@ func (b *Bridge) sendMessage(msg Message) error {
 	// contract is the message the bridge decided to send, not the envelope.
 	b.recordGolden(msg.Type, msg)
 
-	b.logDebug("[%s] Sending: type=%s, size=%d, payload=%s", logger.ModBridge, msg.Type, len(data), logger.Truncate(string(data), logger.MaxPayload))
+	if msg.Type == "delegation:local_config_result" {
+		b.logDebug("[%s] Sending: type=%s, size=%d, payload=[local config redacted]", logger.ModBridge, msg.Type, len(data))
+	} else {
+		b.logDebug("[%s] Sending: type=%s, size=%d, payload=%s", logger.ModBridge, msg.Type, len(data), logger.Truncate(string(data), logger.MaxPayload))
+	}
 
 	// Read encryption keys under mu (brief)
 	b.mu.Lock()

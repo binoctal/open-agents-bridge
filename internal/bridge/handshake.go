@@ -121,6 +121,12 @@ func buildCapabilityReport(version, probeResult, probeDetail string, e2ee bool) 
 		// The API gates the ask on this key, because an old bridge
 		// silently ignores unknown message types and the page would hang.
 		"delegation_query": 1,
+		// delegation_local_config: this bridge answers
+		// delegation:local_config — the read/write command channel of the
+		// repository-local delegation file (ADR 0019, version 1). Same gate
+		// posture as delegation_query: an old bridge silently ignores unknown
+		// message types, so the API refuses early instead of hanging for 10s.
+		"delegation_local_config": 1,
 		// os: host operating system (runtime.GOOS) so the web machine
 		// insights can group by real platform instead of guessing from
 		// user-chosen machine names.

@@ -577,6 +577,18 @@ func pullEffectiveConfig(ctx context.Context, pull pullConfigFunc, project, repo
 	if file == nil {
 		return cloudConfigSource(cfg), nil, "", nil
 	}
+	effective, err := applyValidatedLocalConfig(cfg, file, path)
+	if err != nil {
+		return nil, nil, path, err
+	}
+	return effective, file, path, nil
+}
+
+// applyValidatedLocalConfig overlays the local file and verifies that every
+// profile the file names came back in the cloud answer. It is the merge half
+// of pullEffectiveConfig, separated so the server-WS command channel can
+// answer with the file even when the cloud half cannot be obtained.
+func applyValidatedLocalConfig(cfg *Config, file *LocalFile, path string) (*Config, error) {
 	effective := ApplyLocalConfig(cfg, file, path)
 	for _, role := range append([]string{RoleCommander}, DelegatedRoles...) {
 		row, ok := effective.Settings.Role(role)
@@ -584,11 +596,21 @@ func pullEffectiveConfig(ctx context.Context, pull pullConfigFunc, project, repo
 			continue
 		}
 		if _, ok := effective.NamedProfiles[row.Identity.Name]; !ok {
-			return nil, nil, path, &ConfigError{
+			return nil, &ConfigError{
 				Kind: ErrProfileMissing, Role: role, ProfileName: row.Identity.Name,
 				Message: "档案『" + row.Identity.Name + "』云端找不到，请到网页的委托页建立同名档案，或改用 project/global",
 			}
 		}
 	}
-	return effective, file, path, nil
+	return effective, nil
 }
+
+// LocalConfigRepoRoot is the root of the repository a directory belongs to,
+// with a linked worktree traced back to its source checkout. It exposes the
+// command channel's repository locator without duplicating repoRootOf.
+func LocalConfigRepoRoot(dir string) string { return repoRootOf(dir) }
+
+// LocalConfigSourceRoot is the source-checkout form of a recorded repository
+// path: the same trace as LocalConfigRepoRoot, falling back to the recorded
+// path when it is outside a readable git repository.
+func LocalConfigSourceRoot(dir string) string { return sourceRepoRoot(dir) }

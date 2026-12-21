@@ -201,10 +201,32 @@ func (e *Entry) configShow(ctx context.Context, project, root string, res Config
 	// The gate-check hook reads the effective setting — after the local
 	// file's field-level takeover — never the cloud card alone.
 	_ = WriteGateEnabled(e.opt.Records.ConfigDir(), cfg.Settings.GateOn())
+	shown := BuildConfigShow(cfg, file)
 	res.Status = "ok"
 	res.Path = path
-	res.Source = EffectiveConfigSource(cfg)
-	res.Roles = []ConfigRoleShow{}
+	res.Source = shown.Source
+	res.Roles = shown.Roles
+	res.TopFromFile = shown.TopFromFile
+	res.TopFromCloud = shown.TopFromCloud
+	res.Text = configShowText(res, cfg)
+	_ = out.result(res)
+}
+
+// ConfigShowData is the machine-readable form of `delegate config show`: the
+// effective values plus, field by field, whether each came from the local
+// file or stayed with the cloud card.
+type ConfigShowData struct {
+	Source       string           `json:"source"`
+	Roles        []ConfigRoleShow `json:"roles"`
+	TopFromFile  []string         `json:"topFromFile,omitempty"`
+	TopFromCloud []string         `json:"topFromCloud,omitempty"`
+}
+
+// BuildConfigShow works out the provenance view of an effective config. It is
+// the one implementation shared by the local `delegate config show` command
+// and the server-WS local-config command channel (ADR 0019).
+func BuildConfigShow(cfg *Config, file *LocalFile) ConfigShowData {
+	out := ConfigShowData{Source: EffectiveConfigSource(cfg), Roles: []ConfigRoleShow{}}
 	for _, role := range append([]string{RoleCommander}, DelegatedRoles...) {
 		row, _ := cfg.Settings.Role(role)
 		shown := ConfigRoleShow{
@@ -240,7 +262,7 @@ func (e *Entry) configShow(ctx context.Context, project, root string, res Config
 				shown.FromCloud = append(shown.FromCloud, field)
 			}
 		}
-		res.Roles = append(res.Roles, shown)
+		out.Roles = append(out.Roles, shown)
 	}
 	for _, field := range []string{"timeoutMinutes", "implementerPermission", "installCommand", "gateEnabled", "templates.task", "templates.review", "templates.acceptance"} {
 		fromFile := false
@@ -263,13 +285,12 @@ func (e *Entry) configShow(ctx context.Context, project, root string, res Config
 			}
 		}
 		if fromFile {
-			res.TopFromFile = append(res.TopFromFile, field)
+			out.TopFromFile = append(out.TopFromFile, field)
 		} else {
-			res.TopFromCloud = append(res.TopFromCloud, field)
+			out.TopFromCloud = append(out.TopFromCloud, field)
 		}
 	}
-	res.Text = configShowText(res, cfg)
-	_ = out.result(res)
+	return out
 }
 
 // configShowText is the human reading of show: the source and the file first,

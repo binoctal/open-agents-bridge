@@ -36,6 +36,9 @@ func TestBuildCapabilityReportPinsTheWireFields(t *testing.T) {
 		// ADR 0016: this bridge answers delegation:query — the on-demand
 		// stats/spans/attention ask. The API gates the ask on this key.
 		"delegation_query": 1,
+		// ADR 0019: this bridge answers delegation:local_config. The API
+		// gates the ask on this key for the same old-bridge reason.
+		"delegation_local_config": 1,
 		// The engines a delegation may run on, sorted ids — the web's
 		// engine dropdown reads this. v1 has exactly one.
 		"delegationEngines": []string{"claude-code", "devin"},
