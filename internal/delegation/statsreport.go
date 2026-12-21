@@ -72,6 +72,8 @@ type RunStat struct {
 	Session             string    `json:"session,omitempty"`
 	Model               string    `json:"model,omitempty"`
 	ConfiguredModel     string    `json:"configuredModel,omitempty"`
+	Engine              string    `json:"engine,omitempty"`
+	IdentitySource      string    `json:"identitySource,omitempty"`
 	AuthKind            string    `json:"authKind,omitempty"`
 	StartedAt           string    `json:"startedAt,omitempty"`
 	EndedAt             string    `json:"endedAt,omitempty"`
@@ -142,6 +144,8 @@ func StatFromRun(d Delegation, run Run) (RunStat, bool) {
 		Session:             run.Session,
 		Model:               cutRunes(run.Model, maxStatModel),
 		ConfiguredModel:     cutRunes(run.ConfiguredModel, maxStatModel),
+		Engine:              cutRunes(run.Engine, maxStatModel),
+		IdentitySource:      cutRunes(run.IdentitySource, maxStatModel),
 		ModelChange:         statModelChange(run.ModelChange),
 		ElapsedMs:           run.ElapsedMs,
 		LimitMs:             run.LimitMs,

@@ -55,6 +55,39 @@ func TestStatFromRunCarriesNumbersNeverContent(t *testing.T) {
 	}
 }
 
+func TestStatFromRunCarriesEngineAndIdentitySource(t *testing.T) {
+	_, d := statsRig(t)
+	run := finishedImplementerRun(d, 1)
+	run.Engine = "codex"
+	run.IdentitySource = "profile:primary"
+
+	st := mustStatFromRun(t, d, run)
+	if st.Engine != "codex" || st.IdentitySource != "profile:primary" {
+		t.Fatalf("engine/identitySource = %q/%q", st.Engine, st.IdentitySource)
+	}
+	blob, _ := json.Marshal(st)
+	for _, want := range []string{`"engine":"codex"`, `"identitySource":"profile:primary"`} {
+		if !strings.Contains(string(blob), want) {
+			t.Fatalf("the wire lost %s: %s", want, blob)
+		}
+	}
+
+	empty := mustStatFromRun(t, d, finishedImplementerRun(d, 2))
+	blob, _ = json.Marshal(empty)
+	for _, absent := range []string{`"engine"`, `"identitySource"`} {
+		if strings.Contains(string(blob), absent) {
+			t.Fatalf("an empty label sent %s: %s", absent, blob)
+		}
+	}
+
+	longRun := finishedImplementerRun(d, 3)
+	longRun.IdentitySource = strings.Repeat("p", maxStatModel+1)
+	long := mustStatFromRun(t, d, longRun)
+	if long.IdentitySource != strings.Repeat("p", maxStatModel) {
+		t.Fatalf("identitySource = %d runes, want the cap %d", utf8.RuneCountInString(long.IdentitySource), maxStatModel)
+	}
+}
+
 // ADR 0007: how clear the briefs were travels with each round's numbers.
 func TestStatFromRunCarriesTheBriefClarity(t *testing.T) {
 	_, d := statsRig(t)
