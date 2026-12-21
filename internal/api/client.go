@@ -399,11 +399,14 @@ func (c *Client) GetSessionMessages(sessionID string, limit int) ([]MessageInfo,
 // Session Reporting
 
 type SessionReport struct {
-	SessionID string `json:"sessionId"`
-	CLIType   string `json:"cliType"`
-	WorkDir   string `json:"workDir"`
-	Status    string `json:"status"`
-	Protocol  string `json:"protocol,omitempty"`
+	SessionID    string `json:"sessionId"`
+	CLIType      string `json:"cliType"`
+	WorkDir      string `json:"workDir"`
+	Status       string `json:"status"`
+	Protocol     string `json:"protocol,omitempty"`
+	Project      string `json:"project,omitempty"`
+	Title        string `json:"title,omitempty"`
+	DelegationID string `json:"delegationId,omitempty"`
 }
 
 func (c *Client) ReportSession(report SessionReport) error {

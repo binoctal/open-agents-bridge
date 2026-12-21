@@ -23,6 +23,7 @@ import (
 	"github.com/binoctal/open-agents-bridge/internal/config"
 	"github.com/binoctal/open-agents-bridge/internal/crypto"
 	"github.com/binoctal/open-agents-bridge/internal/delegation"
+	"github.com/binoctal/open-agents-bridge/internal/delegation/workspace"
 	"github.com/binoctal/open-agents-bridge/internal/logger"
 	"github.com/binoctal/open-agents-bridge/internal/loopdetect"
 	"github.com/binoctal/open-agents-bridge/internal/machinekey"
@@ -129,9 +130,11 @@ type Bridge struct {
 	loopDetectors     map[string]*loopdetect.Detector
 	// G18 per-session status trackers (AgentStatus derivation). Cleaned via
 	// the session manager's removed-callback — see status_tracker.go.
-	statusTrackers   map[string]*statusTracker
-	statusTrackersMu sync.Mutex
-	worktreeManager  *workflows.WorktreeManager
+	statusTrackers        map[string]*statusTracker
+	statusTrackersMu      sync.Mutex
+	sessionTitleReports   map[string]struct{}
+	sessionTitleReportsMu sync.Mutex
+	worktreeManager       *workflows.WorktreeManager
 	// worktreeManagers caches one manager per repository root; jobManagers
 	// remembers which one a job's task was cut from so merge/cleanup/delivery
 	// land in the same repository. worktreeManager stays as the legacy "."
@@ -307,25 +310,26 @@ func New(cfg *config.Config) (*Bridge, error) {
 	}
 
 	b := &Bridge{
-		config:           cfg,
-		sessions:         sessionMgr,
-		profiles:         newProfileStore(),
-		permHandler:      handler,
-		permServer:       permission.NewServer(handler),
-		store:            store,
-		rulesEngine:      rules.NewEngine(cfg.Rules),
-		apiClient:        api.NewClient(cfg),
-		done:             make(chan struct{}),
-		scanner:          scanner.New(),
-		loopDetectors:    make(map[string]*loopdetect.Detector),
-		statusTrackers:   make(map[string]*statusTracker),
-		permSessionMap:   make(map[string]string),
-		permOptionsMap:   make(map[string][]string),
-		permPending:      make(map[string]Message),
-		specs:            newSpecTracker(),
-		pendingQuestions: make(map[string]chan string),
-		lineBoundary:     make(map[string]bool),
-		sessionDisp:      make(map[string]chan protocol.Message),
+		config:              cfg,
+		sessions:            sessionMgr,
+		profiles:            newProfileStore(),
+		permHandler:         handler,
+		permServer:          permission.NewServer(handler),
+		store:               store,
+		rulesEngine:         rules.NewEngine(cfg.Rules),
+		apiClient:           api.NewClient(cfg),
+		done:                make(chan struct{}),
+		scanner:             scanner.New(),
+		loopDetectors:       make(map[string]*loopdetect.Detector),
+		statusTrackers:      make(map[string]*statusTracker),
+		sessionTitleReports: make(map[string]struct{}),
+		permSessionMap:      make(map[string]string),
+		permOptionsMap:      make(map[string][]string),
+		permPending:         make(map[string]Message),
+		specs:               newSpecTracker(),
+		pendingQuestions:    make(map[string]chan string),
+		lineBoundary:        make(map[string]bool),
+		sessionDisp:         make(map[string]chan protocol.Message),
 		// Watchdog window from TASK_IDLE_TIMEOUT (default 5m — below the
 		// platform's 10m stuck threshold so the bridge fires first and the
 		// re-dispatch lands on a healthy generation). armTaskWatchdog is a
@@ -481,7 +485,11 @@ func (b *Bridge) Start() error {
 	// sessionDisp field comment). The callback itself was already set at the
 	// top of Start(), before the delegation side started.
 	// Session removal (all six delete paths) drops the G18 status tracker.
-	b.sessions.SetRemovedCallback(func(id string) { b.removeStatusTracker(id); b.specTracker().forget(id) })
+	b.sessions.SetRemovedCallback(func(id string) {
+		b.removeStatusTracker(id)
+		b.specTracker().forget(id)
+		b.forgetSessionTitleReport(id)
+	})
 	b.sessions.SetEnvResolver(func(id string) map[string]string { return b.profileStore().resolve(id) })
 	// engine-explicit-auth: creation-time claude credential verdict →
 	// auth_required pre-warning.
@@ -1766,13 +1774,22 @@ func (b *Bridge) handleSessionStart(msg Message) {
 
 	metrics.StartSession(sess.ID)
 
-	// Report session to API with actual protocol
-	go b.ReportSessionToAPI(sess.ID, cliType, workDir, "active", sess.Protocol.GetProtocolName())
+	protocolName := sess.Protocol.GetProtocolName()
+	title := ""
+	reportInitialTitle := false
 
 	// Send initial command if provided
-	if initialCommand != "" {
-		sess.Send(initialCommand)
+	if initialCommand != "" && sess.Send(initialCommand) == nil {
+		title, reportInitialTitle = b.prepareSessionTitleReport(sess.ID, initialCommand)
 	}
+
+	// Report session to API with actual protocol
+	go func() {
+		b.ReportSessionToAPI(sess.ID, cliType, workDir, "active", protocolName)
+		if reportInitialTitle {
+			b.sendSessionTitleReport(sess.ID, cliType, workDir, protocolName, title)
+		}
+	}()
 }
 
 // handleSessionResume handles session resume after WebSocket reconnection
@@ -2038,6 +2055,7 @@ func (b *Bridge) handleSessionSend(msg Message) {
 		b.logError("[%s] content missing or invalid type", logger.ModSession)
 		return
 	}
+	userContent := content
 	b.bindSessionProfile(sessionID, payload)
 	b.logDebug("[%s] Parameters extracted: sessionID=%s, contentLength=%d, content=%s",
 		logger.ModSession, sessionID, len(content), logger.Truncate(content, logger.MaxPayload))
@@ -2147,6 +2165,7 @@ func (b *Bridge) handleSessionSend(msg Message) {
 		b.logDebug("[%s] Message sent successfully to CLI", logger.ModSession)
 		// G18: server-side "thinking" fact — the web no longer fakes it.
 		b.notePromptSent(sessionID, sess.GetProtocolName())
+		b.reportSessionTitle(sessionID, sess.CLIType, sess.WorkDir, sess.GetProtocolName(), userContent)
 	}
 }
 
@@ -2178,6 +2197,7 @@ func (b *Bridge) handleSessionStop(msg Message) {
 	b.reclaimIsolatedSession(sessionID)
 	b.quotaResume.Forget(sessionID)
 	b.clearPromptLane(sessionID)
+	b.forgetSessionTitleReport(sessionID)
 
 	// Send session stopped notification
 	b.sendMessage(Message{
@@ -3356,17 +3376,163 @@ func (b *Bridge) syncRulesFromAPI() {
 	b.logInfo("[%s] Synced %d rules from API", logger.ModBridge, len(configRules))
 }
 
-// ReportSessionToAPI reports session status to API
-func (b *Bridge) ReportSessionToAPI(sessionID, cliType, workDir, status, protocol string) {
-	if b.apiClient == nil {
+type sessionReportMetadata struct {
+	project      string
+	title        string
+	delegationID string
+}
+
+func (b *Bridge) sessionReportMetadata(workDir string) sessionReportMetadata {
+	metadata := sessionReportMetadata{project: workspace.ProjectNameForWorkDir(workDir)}
+	if b.delegation == nil {
+		return metadata
+	}
+	store := delegation.NewStore(config.ConfigDir())
+	records, err := store.List()
+	if err != nil {
+		return metadata
+	}
+	for _, record := range records {
+		if !delegationRecordContains(record, workDir) {
+			continue
+		}
+		metadata.delegationID = record.ID
+		if record.Project != "" {
+			metadata.project = record.Project
+		}
+		metadata.title = record.Title
+		if metadata.title == "" {
+			metadata.title = record.Name
+		}
+		break
+	}
+	return metadata
+}
+
+func delegationRecordContains(record delegation.Delegation, workDir string) bool {
+	if sessionPathWithin(workDir, record.Workspace) || sessionPathWithin(workDir, record.Root) {
+		return true
+	}
+	for _, repo := range record.Repos {
+		if sessionPathWithin(workDir, repo.Path) {
+			return true
+		}
+	}
+	return false
+}
+
+func sessionPathWithin(dir, root string) bool {
+	if dir == "" || root == "" {
+		return false
+	}
+	dir = sessionReportPath(dir)
+	root = sessionReportPath(root)
+	rel, err := filepath.Rel(root, dir)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func sessionReportPath(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	return filepath.Clean(path)
+}
+
+func sessionTitleFromMessage(content string) string {
+	title := strings.Join(strings.Fields(content), " ")
+	runes := []rune(title)
+	if len(runes) > 30 {
+		return string(runes[:30])
+	}
+	return title
+}
+
+func (b *Bridge) claimSessionTitleReport(sessionID string) bool {
+	b.sessionTitleReportsMu.Lock()
+	defer b.sessionTitleReportsMu.Unlock()
+	if b.sessionTitleReports == nil {
+		b.sessionTitleReports = make(map[string]struct{})
+	}
+	if _, claimed := b.sessionTitleReports[sessionID]; claimed {
+		return false
+	}
+	b.sessionTitleReports[sessionID] = struct{}{}
+	return true
+}
+
+func (b *Bridge) forgetSessionTitleReport(sessionID string) {
+	b.sessionTitleReportsMu.Lock()
+	defer b.sessionTitleReportsMu.Unlock()
+	delete(b.sessionTitleReports, sessionID)
+}
+
+func (b *Bridge) reportableCloudSession(sessionID string) bool {
+	if b.sessions == nil {
+		return false
+	}
+	sess := b.sessions.Get(sessionID)
+	return sess != nil && !sess.IsLocalOnly()
+}
+
+func (b *Bridge) prepareSessionTitleReport(sessionID, content string) (string, bool) {
+	title := sessionTitleFromMessage(content)
+	if title == "" || b.apiClient == nil || !b.reportableCloudSession(sessionID) || !b.claimSessionTitleReport(sessionID) {
+		return "", false
+	}
+	return title, true
+}
+
+func (b *Bridge) reportSessionTitle(sessionID, cliType, workDir, protocol, content string) {
+	title, ok := b.prepareSessionTitleReport(sessionID, content)
+	if !ok {
+		return
+	}
+	go b.sendSessionTitleReport(sessionID, cliType, workDir, protocol, title)
+}
+
+func (b *Bridge) sendSessionTitleReport(sessionID, cliType, workDir, protocol, title string) {
+	if !b.reportableCloudSession(sessionID) {
+		return
+	}
+	metadata := b.sessionReportMetadata(workDir)
+	if metadata.delegationID != "" {
+		return
+	}
+	if !b.reportableCloudSession(sessionID) {
 		return
 	}
 	err := b.apiClient.ReportSession(api.SessionReport{
 		SessionID: sessionID,
 		CLIType:   cliType,
 		WorkDir:   workDir,
-		Status:    status,
+		Status:    "active",
 		Protocol:  protocol,
+		Project:   metadata.project,
+		Title:     title,
+	})
+	if err != nil {
+		b.logDebug("[%s] Failed to report session title to API: %v", logger.ModSession, err)
+	}
+}
+
+// ReportSessionToAPI reports session status to API
+func (b *Bridge) ReportSessionToAPI(sessionID, cliType, workDir, status, protocol string) {
+	if b.apiClient == nil {
+		return
+	}
+	metadata := b.sessionReportMetadata(workDir)
+	err := b.apiClient.ReportSession(api.SessionReport{
+		SessionID:    sessionID,
+		CLIType:      cliType,
+		WorkDir:      workDir,
+		Status:       status,
+		Protocol:     protocol,
+		Project:      metadata.project,
+		Title:        metadata.title,
+		DelegationID: metadata.delegationID,
 	})
 	if err != nil {
 		b.logDebug("[%s] Failed to report session to API: %v", logger.ModSession, err)
