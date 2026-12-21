@@ -539,7 +539,8 @@ func (r *runner) loadConfig() {
 		r.raise(StatusRefused, "引擎不认识权限「"+r.preset+"」，这一轮不开始")
 	}
 	r.mode = mode
-	r.limit = time.Duration(cfg.Settings.TimeoutMinutes) * timeoutUnit
+	limitMinutes, _ := EffectiveLimit(cfg.Settings, r.req.Role, r.req.TimeoutMinutes)
+	r.limit = time.Duration(limitMinutes) * timeoutUnit
 	r.deadline = r.started.Add(r.limit + r.pausedFor)
 	list := r.m.models.list(r.ctx, r.eng, cfg, r.req.Role, nil, true)
 	change, refusal := resolveModel(r.eng, row, list)
@@ -707,7 +708,8 @@ func (r *runner) loadLocalSource(source string) {
 		return
 	}
 	// The token must outlast the round: nothing refreshes it in between.
-	need := time.Duration(r.cfg.Settings.TimeoutMinutes)*timeoutUnit + hostLoginMargin
+	limitMinutes, _ := EffectiveLimit(r.cfg.Settings, r.req.Role, r.req.TimeoutMinutes)
+	need := time.Duration(limitMinutes)*timeoutUnit + hostLoginMargin
 	vars, problem := hl.HostLoginVars(r.snapshot, need)
 	if problem != "" {
 		r.raise(StatusRefused, "「"+RoleName(r.req.Role)+"」"+problem)

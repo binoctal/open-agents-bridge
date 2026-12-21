@@ -146,6 +146,9 @@ type EntryRequest struct {
 	Explore      bool   `json:"explore,omitempty"`
 	Readback     bool   `json:"readback,omitempty"`
 	KeepRunning  bool   `json:"keepRunning,omitempty"`
+	// TimeoutMinutes is this round's own limit; zero uses the effective
+	// limit of the role's settings. A bridge older than the field ignores it.
+	TimeoutMinutes int `json:"timeoutMinutes,omitempty"`
 	// Detach makes start and send answer as soon as the round is accepted,
 	// with an Acceptance, and keeps the round running without its caller:
 	// the MCP tools hand a round over and follow it with wait (ADR 0010).
@@ -245,6 +248,8 @@ func (r EntryRequest) problem() (code, message string) {
 			return ErrCodeBadRequest, fmt.Sprintf("「%s」不是可以委托的角色", role)
 		case strings.TrimSpace(r.Message) == "":
 			return ErrCodeBadRequest, ErrNoMessage.Error()
+		case r.TimeoutMinutes != 0 && r.TimeoutMinutes < MinTimeoutMinutes:
+			return ErrCodeBadRequest, ErrTimeoutOverride.Error()
 		case r.Fresh && role != RoleImplementer:
 			return ErrCodeBadRequest, ErrFreshRole.Error()
 		case r.Explore && role != RoleImplementer:

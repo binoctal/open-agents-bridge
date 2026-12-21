@@ -214,6 +214,42 @@ func TestStartAndSendHandTheRoundOver(t *testing.T) {
 	}
 }
 
+// delegate_start and delegate_send expose timeout and forward it as the
+// one-round override of the command line call.
+func TestStartAndSendTimeoutIsForwarded(t *testing.T) {
+	for _, name := range []string{"delegate_start", "delegate_send"} {
+		tool, ok := toolNamed(name)
+		if !ok {
+			t.Fatalf("no tool %s", name)
+		}
+		found := false
+		for _, prop := range tool.props {
+			found = found || prop == "timeout"
+		}
+		if !found || propSchemas["timeout"]["type"] != "integer" {
+			t.Errorf("%s timeout prop = %v, schema %+v", name, found, propSchemas["timeout"])
+		}
+	}
+
+	s := newSession(t, ok)
+	if tr := s.tool(1, "delegate_start", map[string]any{"id": "dl-a1b2c3", "message": "任务书", "timeout": 45}); tr.IsError {
+		t.Fatalf("start with timeout = %+v", tr)
+	}
+	if tr := s.tool(2, "delegate_send", map[string]any{"id": "dl-a1b2c3", "role": "reviewer", "message": "看一下", "timeout": 30}); tr.IsError {
+		t.Fatalf("send with timeout = %+v", tr)
+	}
+	s.mu.Lock()
+	calls := append([]delegation.Call(nil), s.calls...)
+	s.mu.Unlock()
+	if len(calls) != 2 || calls[0].TimeoutMinutes != 45 || calls[1].TimeoutMinutes != 30 {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if tr := s.tool(3, "delegate_start", map[string]any{"id": "dl-a1b2c3", "message": "任务书", "timeout": 3}); !tr.IsError ||
+		!strings.Contains(tr.Content[0].Text, "不小于 5 分钟") {
+		t.Fatalf("start with timeout 3 = %+v", tr)
+	}
+}
+
 // delegate_init passes the group to the command line call.
 func TestInitToolCarriesTheGroup(t *testing.T) {
 	s := newSession(t, ok)

@@ -104,6 +104,29 @@ func TestEntryRefusesWhatItCannotRead(t *testing.T) {
 	}
 }
 
+// A timeout override rides the entry request into the round itself: the
+// opening line and the record carry it rather than the configured setting.
+func TestEntryRoundUsesTimeoutOverride(t *testing.T) {
+	er := newEntryRig(t)
+	r := er.rig
+	r.proc(RoleImplementer, "auth=api_key")
+	r.plan(RoleImplementer, script("task-timeout", "text 做完了"))
+	req := startRequest("req-timeout", r.id, "task-timeout")
+	req.TimeoutMinutes = 10
+
+	lines, blob := dialEntry(t, er.entry).round(req)
+	var res Result
+	decode(t, blob, &res)
+	assertStatus(t, res, StatusCompleted)
+	limit := 10 * 200 * time.Millisecond
+	if len(lines) == 0 || lines[0] != HeadLine(r.id, 1, RoleImplementer, "glm-x", limit) {
+		t.Fatalf("the round does not open with the override:\n%s", strings.Join(lines, "\n"))
+	}
+	if run := r.run(1); run.LimitMs != limit.Milliseconds() {
+		t.Fatalf("record LimitMs = %d, want the override's %d", run.LimitMs, limit.Milliseconds())
+	}
+}
+
 // A round's lines come as the round goes on, not at the end; the result is
 // the last line; and cancel from another connection ends it.
 func TestEntryRoundShowsItsLinesWhileItRuns(t *testing.T) {

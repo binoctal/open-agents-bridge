@@ -241,9 +241,9 @@ func TestDelegateCommandsTakeOnlyTheirOwnFlags(t *testing.T) {
 		"plan":         {"clear", "help", "json", "machine", "set"},
 		"prune":        {"help", "machine", "yes"},
 		"regroup":      {"group", "help", "id", "machine"},
-		"send":         {"explore", "fresh", "help", "id", "keep-running", "machine", "message", "readback", "role"},
+		"send":         {"explore", "fresh", "help", "id", "keep-running", "machine", "message", "readback", "role", "timeout"},
 		"setup":        {"help", "off", "repo"},
-		"start":        {"explore", "help", "id", "keep-running", "machine", "message", "readback"},
+		"start":        {"explore", "help", "id", "keep-running", "machine", "message", "readback", "timeout"},
 		"status":       {"help", "id", "machine"},
 		"statusline":   {"help", "install", "machine"},
 		"unlock":       {"help", "id", "machine", "user-said"},
@@ -629,6 +629,57 @@ func TestDelegateTalksToTheBridgeOfTheMachine(t *testing.T) {
 	}
 	if len(c.dials) != 4 {
 		t.Errorf("%d commands reached a socket", len(c.dials))
+	}
+}
+
+// start and send take a one-round --timeout: too small or not an integer is
+// a wrong command line, one beyond the maximum is passed on capped, and no
+// flag leaves the usual setting in force.
+func TestDelegateTimeoutFlag(t *testing.T) {
+	for _, value := range []string{"3", "abc"} {
+		c := newCLI(t)
+		c.stdin = strings.NewReader("做点什么")
+		code := c.run(t, "delegate", "start", "-d", testMachineName, "--id", testDelegation, "--message", "-", "--timeout", value)
+		if code != delegation.ExitUsage || len(c.dials) != 0 {
+			t.Fatalf("--timeout %s: exit code %d, dialled %q", value, code, c.dials)
+		}
+		if !strings.Contains(c.errs.String(), "不小于 5 分钟") || !strings.Contains(c.errs.String(), "180") {
+			t.Errorf("--timeout %s does not explain the range:\n%s", value, c.errs.String())
+		}
+	}
+
+	run := func(args ...string) (*cli, *fakeBridge, int) {
+		c := newCLI(t)
+		b := listenFakeBridge(t, c, answering)
+		c.stdin = strings.NewReader("做点什么")
+		return c, b, c.run(t, args...)
+	}
+	c, b, code := run("delegate", "start", "-d", testMachineName, "--id", testDelegation, "--message", "-", "--timeout", "200")
+	if code != delegation.ExitOK {
+		t.Fatalf("--timeout 200: exit code %d, output:\n%s%s", code, c.out.String(), c.errs.String())
+	}
+	if !strings.Contains(c.errs.String(), "已封顶为 180 分钟") {
+		t.Errorf("--timeout 200 does not say it was capped:\n%s", c.errs.String())
+	}
+	asked := b.asked(t)
+	if len(asked) != 1 || asked[0].TimeoutMinutes != 200 {
+		t.Fatalf("--timeout 200 request = %+v", asked)
+	}
+
+	_, b, code = run("delegate", "send", "-d", testMachineName, "--id", testDelegation, "--role", "implementer", "--message", "-", "--timeout", "45")
+	if code != delegation.ExitOK {
+		t.Fatalf("send --timeout 45: exit code %d", code)
+	}
+	if asked = b.asked(t); len(asked) != 1 || asked[0].TimeoutMinutes != 45 {
+		t.Fatalf("send --timeout 45 request = %+v", asked)
+	}
+
+	_, b, code = run("delegate", "send", "-d", testMachineName, "--id", testDelegation, "--role", "implementer", "--message", "-")
+	if code != delegation.ExitOK {
+		t.Fatalf("send without --timeout: exit code %d", code)
+	}
+	if asked = b.asked(t); len(asked) != 1 || asked[0].TimeoutMinutes != 0 {
+		t.Fatalf("send without --timeout request = %+v", asked)
 	}
 }
 

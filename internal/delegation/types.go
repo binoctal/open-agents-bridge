@@ -77,11 +77,12 @@ const (
 
 // Limits of the settings, the same the cloud enforces when they are saved.
 const (
-	MinTimeoutMinutes = 5
-	MaxTimeoutMinutes = 120
-	MaxModelLength    = 120
-	MaxInstallCommand = 500
-	MaxTemplateLength = 20000
+	MinTimeoutMinutes     = 5
+	MaxTimeoutMinutes     = 120
+	MaxRoleTimeoutMinutes = 180
+	MaxModelLength        = 120
+	MaxInstallCommand     = 500
+	MaxTemplateLength     = 20000
 	// QueueLimit is how many rounds of one lane (delegation) may wait for its running round.
 	QueueLimit = 8
 )
@@ -113,13 +114,16 @@ type Identity struct {
 	ProfileID string `json:"profileId,omitempty"`
 }
 
-// RoleConfig is one row of the card: engine, identity and model. All four
-// roles have the same shape.
+// RoleConfig is one row of the card: engine, identity, model and the role's
+// own time limit. All four roles have the same shape.
 type RoleConfig struct {
 	Engine      string   `json:"engine"`
 	Identity    Identity `json:"identity"`
 	Model       string   `json:"model"`
 	TrackLatest bool     `json:"trackLatest,omitempty"`
+	// TimeoutMinutes is this role's own round limit; zero falls back to the
+	// settings' single TimeoutMinutes.
+	TimeoutMinutes int `json:"timeoutMinutes,omitempty"`
 }
 
 // Templates are the three prompts the cloud holds. Each must carry exactly
@@ -459,6 +463,9 @@ func CardChanges(last *PinnedCard, cfg *Config) []string {
 		if a.TrackLatest != b.TrackLatest {
 			out = append(out, name+"的跟最新设置改了")
 		}
+		if a.TimeoutMinutes != b.TimeoutMinutes {
+			out = append(out, fmt.Sprintf("%s单轮时限：%s → %s", name, roleTimeoutText(a.TimeoutMinutes), roleTimeoutText(b.TimeoutMinutes)))
+		}
 	}
 	if old.TimeoutMinutes != cur.TimeoutMinutes {
 		out = append(out, fmt.Sprintf("单轮时限：%d 分钟 → %d 分钟", old.TimeoutMinutes, cur.TimeoutMinutes))
@@ -476,6 +483,13 @@ func CardChanges(last *PinnedCard, cfg *Config) []string {
 		out = append(out, "验收模板改了")
 	}
 	return out
+}
+
+func roleTimeoutText(minutes int) string {
+	if minutes == 0 {
+		return "未设"
+	}
+	return fmt.Sprintf("%d 分钟", minutes)
 }
 
 func cardSourceName(source string) string {

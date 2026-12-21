@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -236,8 +237,11 @@ the file is -.
 It is the same as delegate send --role implementer.
 
 The bridge checks the task's sections before the round starts (ADR 0007);
-a task that lacks one is refused with exit code 2 and the reason.`,
-			"machine", "id", "message", "keep-running", "explore", "readback"),
+a task that lacks one is refused with exit code 2 and the reason.
+
+--timeout <minutes> overrides the round's time limit only this once; a
+value above 180 minutes is capped at 180.`,
+			"machine", "id", "message", "keep-running", "explore", "readback", "timeout"),
 		delegateCommand("send --id <id> --role <role> --message <file>",
 			"Give a task to the implementer, a reviewer or the acceptor",
 			`Gives a task to one role: the implementer, a reviewer or the
@@ -245,8 +249,11 @@ acceptor. The task is read from a file, or from the standard input when
 the file is -.
 
 The bridge checks the task's sections before the round starts (ADR 0007);
-a task that lacks one is refused with exit code 2 and the reason.`,
-			"machine", "id", "role", "message", "keep-running", "fresh", "explore", "readback"),
+a task that lacks one is refused with exit code 2 and the reason.
+
+--timeout <minutes> overrides the round's time limit only this once; a
+value above 180 minutes is capped at 180.`,
+			"machine", "id", "role", "message", "keep-running", "fresh", "explore", "readback", "timeout"),
 		delegateCommand("status [--id <id>]",
 			"Show a delegation, or whether this machine can start one",
 			`Shows a delegation: whether a round is running, and how its rounds
@@ -789,7 +796,7 @@ func delegateCommand(use, short, long string, flags ...string) *cobra.Command {
 // delegateFlags are the flags of one delegation command.
 type delegateFlags struct {
 	machine, id, name, title, group, repo, message, role string
-	verifyCmd                                            string
+	timeout, verifyCmd                                   string
 	keepRunning, fresh, explore, follow, readback        bool
 	noVerifyCmd, refresh                                 bool
 	force, yes, self                                     bool
@@ -838,6 +845,8 @@ func (f *delegateFlags) define(cmd *cobra.Command, name string) {
 		flags.BoolVar(&f.explore, "explore", false, "Explore round: the implementer reads the code and reports back without changing any file (implementer only)")
 	case "readback":
 		flags.BoolVar(&f.readback, "readback", false, "Readback: the implementer reads the code and says what it understood, its plan and its questions, changing no file (implementer only); on init, the first implementation round must follow one")
+	case "timeout":
+		flags.StringVar(&f.timeout, "timeout", "", "Time limit of this round in minutes (5 or more; values above 180 are capped at 180)")
 	case "verify-cmd":
 		flags.StringVar(&f.verifyCmd, "verify-cmd", "", "Command the bridge runs in the workspace after every round of the implementer, e.g. \"go test ./...\"")
 	case "no-verify-cmd":
@@ -968,6 +977,13 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 			return f.usage(cmd, "--json and --line do not go together")
 		}
 	case delegation.CmdStart, delegation.CmdSend:
+		if cmd.Flags().Changed("timeout") {
+			minutes, err := strconv.Atoi(f.timeout)
+			if err != nil || minutes < delegation.MinTimeoutMinutes {
+				return f.usage(cmd, "%s", delegation.ErrTimeoutOverride.Error())
+			}
+			call.TimeoutMinutes = minutes
+		}
 		switch {
 		case f.id == "":
 			return f.usage(cmd, "--id is required: the id printed by delegate init")

@@ -70,6 +70,9 @@ var (
 	ErrReadbackExplore = errors.New("--readback 和 --explore 不能同时带：复述是为了开工，调研只是为了回答问题")
 	// ErrExploreRole: an explore round is a mode of the implementer.
 	ErrExploreRole = errors.New("只有执行者可以带 --explore：调研轮是执行者只读代码、交回报告的一种运行方式")
+	// ErrTimeoutOverride: a per-round limit may not be shorter than the
+	// settings minimum; one beyond the maximum is capped instead.
+	ErrTimeoutOverride = errors.New("单轮覆盖时限必须是不小于 5 分钟的整数；大于 180 分钟时按 180 分钟执行")
 	// ErrVerifyBoth: the two say opposite things.
 	ErrVerifyBoth = errors.New("--verify-cmd 和 --no-verify-cmd 不能同时给")
 	// ErrVerifyMultiLine: the verify command is one line.
@@ -167,6 +170,9 @@ type Request struct {
 	Readback bool
 	// KeepRunning lets the round finish when the caller goes away.
 	KeepRunning bool
+	// TimeoutMinutes is this round's own limit; zero uses the effective
+	// limit of the role's settings.
+	TimeoutMinutes int
 	// RequestID is minted by the caller; the same id gets the same round.
 	RequestID string
 	// Source is set when the command came in online — the cloud session and
@@ -208,6 +214,8 @@ func (r Request) problem() error {
 		return ErrNoRequestID
 	case r.Message == "":
 		return ErrNoMessage
+	case r.TimeoutMinutes != 0 && r.TimeoutMinutes < MinTimeoutMinutes:
+		return ErrTimeoutOverride
 	case r.Fresh && r.Role != RoleImplementer:
 		return ErrFreshRole
 	case r.Explore && r.Role != RoleImplementer:

@@ -12,6 +12,63 @@ func TestCheckSettingsAcceptsAValidBlock(t *testing.T) {
 	}
 }
 
+func TestCheckSettingsRoleTimeout(t *testing.T) {
+	eng := newFakeEngine(t)
+	for _, minutes := range []int{0, 5, 180} {
+		s := validSettings()
+		row := s.Roles[RoleImplementer]
+		row.TimeoutMinutes = minutes
+		s.Roles[RoleImplementer] = row
+		if problems := CheckSettings(s, registryOf(eng)); len(problems) != 0 {
+			t.Errorf("role timeout %d: problems = %+v", minutes, problems)
+		}
+	}
+	for _, minutes := range []int{4, 181} {
+		s := validSettings()
+		row := s.Roles[RoleImplementer]
+		row.TimeoutMinutes = minutes
+		s.Roles[RoleImplementer] = row
+		problems := CheckSettings(s, registryOf(eng))
+		found := false
+		for _, p := range problems {
+			if p.Field == "roles.implementer.timeoutMinutes" {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("role timeout %d: want a problem on roles.implementer.timeoutMinutes, got %+v", minutes, problems)
+		}
+	}
+}
+
+func TestEffectiveLimit(t *testing.T) {
+	settings := validSettings()
+	row := settings.Roles[RoleReviewer]
+	row.TimeoutMinutes = 20
+	settings.Roles[RoleReviewer] = row
+	settings.TimeoutMinutes = 30
+	cases := []struct {
+		name        string
+		role        string
+		override    int
+		wantMinutes int
+		wantCapped  bool
+	}{
+		{"override wins over the role and the single setting", RoleReviewer, 25, 25, false},
+		{"an override beyond the maximum is capped", RoleReviewer, 200, 180, true},
+		{"the role's own setting is used without an override", RoleReviewer, 0, 20, false},
+		{"a role without one falls back to the single setting", RoleImplementer, 0, 30, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			minutes, capped := EffectiveLimit(settings, tc.role, tc.override)
+			if minutes != tc.wantMinutes || capped != tc.wantCapped {
+				t.Fatalf("EffectiveLimit = %d, %v; want %d, %v", minutes, capped, tc.wantMinutes, tc.wantCapped)
+			}
+		})
+	}
+}
+
 func TestCheckSettingsNamesWhatIsWrong(t *testing.T) {
 	long := strings.Repeat("x", MaxModelLength+1)
 	cases := []struct {

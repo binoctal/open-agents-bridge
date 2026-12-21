@@ -26,6 +26,7 @@ type Arguments struct {
 	Fresh         bool   `json:"fresh,omitempty"`
 	Explore       bool   `json:"explore,omitempty"`
 	Readback      bool   `json:"readback,omitempty"`
+	Timeout       int    `json:"timeout,omitempty"`
 	Repo          string `json:"repo,omitempty"`
 	Name          string `json:"name,omitempty"`
 	Title         string `json:"title,omitempty"`
@@ -48,11 +49,12 @@ type Arguments struct {
 	Scope         string `json:"scope,omitempty"`
 	groupGiven    bool
 	setGiven      bool
+	timeoutGiven  bool
 }
 
-// UnmarshalJSON remembers whether group and set were present: an empty group
-// is a value of its own for regroup, and an empty set is a missing plan text
-// rather than a read.
+// UnmarshalJSON remembers whether group, set and timeout were present: an
+// empty group is a value of its own for regroup, an empty set is a missing
+// plan text rather than a read, and a zero timeout is still a value to check.
 func (a *Arguments) UnmarshalJSON(data []byte) error {
 	type wire Arguments
 	var decoded wire
@@ -68,6 +70,7 @@ func (a *Arguments) UnmarshalJSON(data []byte) error {
 	}
 	_, a.groupGiven = present["group"]
 	_, a.setGiven = present["set"]
+	_, a.timeoutGiven = present["timeout"]
 	return nil
 }
 
@@ -90,6 +93,7 @@ var propSchemas = map[string]map[string]any{
 	"fresh":          {"type": "boolean", "description": "执行者开一个新会话，不接着上一轮"},
 	"explore":        {"type": "boolean", "description": "执行者只读探索，不改文件"},
 	"readback":       {"type": "boolean", "description": "执行者先复述任务、等你确认再动手"},
+	"timeout":        {"type": "integer", "description": "只覆盖这一轮的单轮时限（分钟）；小于 5 拒绝，大于 180 按 180 执行"},
 	"repo":           {"type": "string", "description": "源仓库路径；不给就用当前目录"},
 	"name":           {"type": "string", "description": "工作区名（英文短名）"},
 	"title":          {"type": "string", "description": "给人看的标题，≤40 字"},
@@ -133,10 +137,10 @@ var tools = []tool{
 		props:       []string{"id", "group", "machine"}, required: []string{"id", "group"}},
 	{name: "delegate_start", command: delegation.CmdStart,
 		description: "开始第一轮：任务书交给执行者。交出去就返回（排队或已在跑），用 delegate_wait 等结果。等同 delegate_send 角色 implementer。",
-		props:       []string{"id", "message", "explore", "readback", "machine"}, required: []string{"id", "message"}},
+		props:       []string{"id", "message", "explore", "readback", "timeout", "machine"}, required: []string{"id", "message"}},
 	{name: "delegate_send", command: delegation.CmdSend,
 		description: "把一轮任务交给执行者、评审者或验收者。交出去就返回（排队或已在跑），用 delegate_wait 等结果。",
-		props:       []string{"id", "role", "message", "fresh", "explore", "readback", "machine"}, required: []string{"id", "role", "message"}},
+		props:       []string{"id", "role", "message", "fresh", "explore", "readback", "timeout", "machine"}, required: []string{"id", "role", "message"}},
 	{name: "delegate_wait", command: delegation.CmdWait,
 		description: "等这个委托当前这一轮结束（或因额度暂停），返回这一轮的结果；没有轮次在跑时返回最近一轮的结果。可能要很久；它从不停止这一轮。结果里的 problems 是这一轮遇到的问题（额度、排队、被拒、失败、超时等），每条都要告诉用户。",
 		props:       []string{"id", "machine"}, required: []string{"id"}},
@@ -198,7 +202,7 @@ func toolList() []map[string]any {
 func (t tool) call(a Arguments) (delegation.Call, string, string) {
 	given := map[string]bool{
 		"machine": a.Machine != "", "id": a.ID != "", "role": a.Role != "", "message": a.Message != "",
-		"fresh": a.Fresh, "explore": a.Explore, "readback": a.Readback, "repo": a.Repo != "",
+		"fresh": a.Fresh, "explore": a.Explore, "readback": a.Readback, "timeout": a.timeoutGiven, "repo": a.Repo != "",
 		"name": a.Name != "", "title": a.Title != "", "group": a.Group != "" || a.groupGiven, "verify_cmd": a.VerifyCommand != "",
 		"no_verify_cmd": a.NoVerify, "refresh": a.Refresh, "only": a.Only != "",
 		"commit_message": a.CommitMessage != "", "force": a.Force,
@@ -225,35 +229,39 @@ func (t tool) call(a Arguments) (delegation.Call, string, string) {
 			return delegation.Call{}, "", t.name + " 缺少参数：" + r
 		}
 	}
+	if a.timeoutGiven && a.Timeout < delegation.MinTimeoutMinutes {
+		return delegation.Call{}, "", delegation.ErrTimeoutOverride.Error()
+	}
 	call := delegation.Call{
-		Command:       t.command,
-		DelegationID:  a.ID,
-		Role:          a.Role,
-		Fresh:         a.Fresh,
-		Explore:       a.Explore,
-		Readback:      a.Readback,
-		Repo:          a.Repo,
-		Name:          a.Name,
-		Title:         a.Title,
-		Group:         a.Group,
-		VerifyCommand: a.VerifyCommand,
-		NoVerify:      a.NoVerify,
-		Refresh:       a.Refresh,
-		Only:          a.Only,
-		CommitMessage: a.CommitMessage,
-		Force:         a.Force,
-		ReasonKind:    a.ReasonKind,
-		Reason:        a.Reason,
-		Decision:      a.Decision,
-		Machine:       a.Machine,
-		All:           a.All,
-		PlanSet:       a.setGiven,
-		PlanClear:     a.Clear,
-		PlanText:      a.Set,
-		AuthAdd:       a.Add,
-		AuthRemove:    a.Remove,
-		AuthID:        a.ID,
-		Scope:         a.Scope,
+		Command:        t.command,
+		DelegationID:   a.ID,
+		Role:           a.Role,
+		Fresh:          a.Fresh,
+		Explore:        a.Explore,
+		Readback:       a.Readback,
+		TimeoutMinutes: a.Timeout,
+		Repo:           a.Repo,
+		Name:           a.Name,
+		Title:          a.Title,
+		Group:          a.Group,
+		VerifyCommand:  a.VerifyCommand,
+		NoVerify:       a.NoVerify,
+		Refresh:        a.Refresh,
+		Only:           a.Only,
+		CommitMessage:  a.CommitMessage,
+		Force:          a.Force,
+		ReasonKind:     a.ReasonKind,
+		Reason:         a.Reason,
+		Decision:       a.Decision,
+		Machine:        a.Machine,
+		All:            a.All,
+		PlanSet:        a.setGiven,
+		PlanClear:      a.Clear,
+		PlanText:       a.Set,
+		AuthAdd:        a.Add,
+		AuthRemove:     a.Remove,
+		AuthID:         a.ID,
+		Scope:          a.Scope,
 	}
 	if t.command == delegation.CmdUnlock || t.command == delegation.CmdLockRelease || t.command == delegation.CmdAuth {
 		call.Reason = a.UserSaid

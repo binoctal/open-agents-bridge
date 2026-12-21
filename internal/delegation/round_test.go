@@ -3,6 +3,7 @@ package delegation
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // One implementer's round from end to end: the first-use check on a session
@@ -135,4 +136,32 @@ func localSessions(r *rig) []string {
 		out = append(out, s.ID)
 	}
 	return out
+}
+
+// A role with a time limit of its own runs by it rather than by the settings'
+// single one.
+func TestRoundUsesRoleTimeout(t *testing.T) {
+	r := newRig(t)
+	cfg := r.copyConfig()
+	roles := make(map[string]RoleConfig, len(cfg.Settings.Roles))
+	for role, row := range cfg.Settings.Roles {
+		roles[role] = row
+	}
+	row := roles[RoleReviewer]
+	row.TimeoutMinutes = 20
+	roles[RoleReviewer] = row
+	cfg.Settings.Roles = roles
+	cfg.Settings.TimeoutMinutes = 30
+	r.setConfig(cfg)
+	r.plan(RoleReviewer, script("评审", "text 看完了"))
+
+	res := r.wait(r.submit(RoleReviewer, "评审"))
+	assertStatus(t, res, StatusCompleted)
+	limit := 20 * 200 * time.Millisecond
+	if run := r.run(1); run.LimitMs != limit.Milliseconds() {
+		t.Fatalf("record LimitMs = %d, want the role's %d", run.LimitMs, limit.Milliseconds())
+	}
+	if bodies := rrBodies(r.lines(1)); len(bodies) == 0 || bodies[0] != HeadLine(r.id, 1, RoleReviewer, "opus", limit) {
+		t.Fatalf("the round does not open with the role's limit:\n%s", strings.Join(bodies, "\n"))
+	}
 }

@@ -37,6 +37,22 @@ func TemplateName(kind string) string {
 	return kind + " 模板"
 }
 
+// EffectiveLimit is the time limit of one round: a positive per-round
+// override first, capped at the role maximum; then the role's own setting;
+// then the settings' single time limit.
+func EffectiveLimit(settings Settings, role string, override int) (minutes int, capped bool) {
+	if override > 0 {
+		if override > MaxRoleTimeoutMinutes {
+			return MaxRoleTimeoutMinutes, true
+		}
+		return override, false
+	}
+	if row, ok := settings.Role(role); ok && row.TimeoutMinutes != 0 {
+		return row.TimeoutMinutes, false
+	}
+	return settings.TimeoutMinutes, false
+}
+
 // CheckSettings re-checks what the cloud validated when the settings were
 // saved. A cloud and a bridge can be different versions, and a round must not
 // start on settings this bridge cannot read. The list is empty when all is
@@ -60,6 +76,9 @@ func CheckSettings(s Settings, engines map[string]engine.Engine) []SettingsProbl
 		followsConfig := row.Model == "" && IsLocalSource(row.Identity.Kind)
 		if problem := modelProblem(row.Model); problem != "" && !followsConfig {
 			add(field+".model", "「%s」的模型%s", RoleName(role), problem)
+		}
+		if row.TimeoutMinutes != 0 && (row.TimeoutMinutes < MinTimeoutMinutes || row.TimeoutMinutes > MaxRoleTimeoutMinutes) {
+			add(field+".timeoutMinutes", "「%s」的单轮时限必须是 %d–%d 分钟的整数", RoleName(role), MinTimeoutMinutes, MaxRoleTimeoutMinutes)
 		}
 		switch row.Identity.Kind {
 		case IdentityProfile:

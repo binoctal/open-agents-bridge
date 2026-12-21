@@ -36,6 +36,7 @@ func (e *Entry) round(ctx context.Context, req EntryRequest, out replyWriter, bu
 		Explore:                     req.Explore,
 		Readback:                    req.Readback,
 		KeepRunning:                 req.KeepRunning || req.Detach,
+		TimeoutMinutes:              req.TimeoutMinutes,
 		RequestID:                   req.RequestID,
 		CommanderHost:               req.CommanderHost,
 		CommanderModel:              req.CommanderModel,

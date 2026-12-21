@@ -104,6 +104,9 @@ type Call struct {
 	Detach  bool
 	Fresh   bool
 	Explore bool
+	// TimeoutMinutes is start's and send's --timeout, this round only; zero
+	// uses the effective limit of the role's settings.
+	TimeoutMinutes int
 	// Readback is start's and send's --readback, and init's.
 	Readback bool
 	// VerifyCommand and NoVerify are init's --verify-cmd and --no-verify-cmd.
@@ -198,47 +201,48 @@ func (c *Client) Run(call Call) error {
 		}
 	}
 	req := EntryRequest{
-		V:             EntryVersion,
-		RequestID:     c.requestID(),
-		Command:       call.Command,
-		DelegationID:  call.DelegationID,
-		Role:          call.Role,
-		Fresh:         call.Fresh,
-		Explore:       call.Explore,
-		Readback:      call.Readback,
-		KeepRunning:   call.KeepRunning || call.Detach,
-		Detach:        call.Detach,
-		Run:           call.Run,
-		Follow:        call.Follow,
-		Repo:          call.Repo,
-		Name:          call.Name,
-		Title:         call.Title,
-		Group:         call.Group,
-		Cwd:           dir,
-		VerifyCommand: call.VerifyCommand,
-		NoVerify:      call.NoVerify,
-		Refresh:       call.Refresh,
-		Only:          call.Only,
-		CommitMessage: call.CommitMessage,
-		Force:         call.Force,
-		Confirm:       call.Confirm,
-		All:           call.All,
-		ReasonKind:    call.ReasonKind,
-		Reason:        call.Reason,
-		Decision:      call.Decision,
-		Paths:         call.Paths,
-		Guards:        call.Guards,
-		Pins:          call.Pins,
-		Mode:          call.Mode,
-		ReviewBy:      call.ReviewBy,
-		Source:        call.Source,
-		PlanSet:       call.PlanSet,
-		PlanClear:     call.PlanClear,
-		PlanText:      call.PlanText,
-		AuthAdd:       call.AuthAdd,
-		AuthRemove:    call.AuthRemove,
-		AuthID:        call.AuthID,
-		Scope:         call.Scope,
+		V:              EntryVersion,
+		RequestID:      c.requestID(),
+		Command:        call.Command,
+		DelegationID:   call.DelegationID,
+		Role:           call.Role,
+		Fresh:          call.Fresh,
+		Explore:        call.Explore,
+		Readback:       call.Readback,
+		TimeoutMinutes: call.TimeoutMinutes,
+		KeepRunning:    call.KeepRunning || call.Detach,
+		Detach:         call.Detach,
+		Run:            call.Run,
+		Follow:         call.Follow,
+		Repo:           call.Repo,
+		Name:           call.Name,
+		Title:          call.Title,
+		Group:          call.Group,
+		Cwd:            dir,
+		VerifyCommand:  call.VerifyCommand,
+		NoVerify:       call.NoVerify,
+		Refresh:        call.Refresh,
+		Only:           call.Only,
+		CommitMessage:  call.CommitMessage,
+		Force:          call.Force,
+		Confirm:        call.Confirm,
+		All:            call.All,
+		ReasonKind:     call.ReasonKind,
+		Reason:         call.Reason,
+		Decision:       call.Decision,
+		Paths:          call.Paths,
+		Guards:         call.Guards,
+		Pins:           call.Pins,
+		Mode:           call.Mode,
+		ReviewBy:       call.ReviewBy,
+		Source:         call.Source,
+		PlanSet:        call.PlanSet,
+		PlanClear:      call.PlanClear,
+		PlanText:       call.PlanText,
+		AuthAdd:        call.AuthAdd,
+		AuthRemove:     call.AuthRemove,
+		AuthID:         call.AuthID,
+		Scope:          call.Scope,
 	}
 	// The platform and model the command's environment points at are the ones
 	// the main session inherited: the bridge cannot see them, the command
@@ -266,6 +270,9 @@ func (c *Client) Run(call Call) error {
 			exit = ExitNoBridge
 		}
 		return fail(exit, "%s", message)
+	}
+	if (call.Command == CmdStart || call.Command == CmdSend) && call.TimeoutMinutes > MaxRoleTimeoutMinutes {
+		fmt.Fprintf(errw, "提示：单轮时限已封顶为 %d 分钟\n", MaxRoleTimeoutMinutes)
 	}
 	machine, err := c.ResolveMachine(call.Machine)
 	if err != nil {

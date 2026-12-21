@@ -108,6 +108,55 @@ func TestRoundTakesTheNewProfile(t *testing.T) {
 	}
 }
 
+func TestCardChangesNamesRoleTimeoutOnlyWhenItChanges(t *testing.T) {
+	base := validSettings()
+	last := &PinnedCard{Settings: base, Source: "account"}
+	cur := base
+	roles := make(map[string]RoleConfig, len(base.Roles))
+	for role, row := range base.Roles {
+		roles[role] = row
+	}
+	row := roles[RoleReviewer]
+	row.TimeoutMinutes = 30
+	roles[RoleReviewer] = row
+	cur.Roles = roles
+	got := CardChanges(last, &Config{Settings: cur, Source: "account"})
+	if !slices.Contains(got, "评审者单轮时限：未设 → 30 分钟") {
+		t.Fatalf("CardChanges with a new role timeout = %q", got)
+	}
+
+	last = &PinnedCard{Settings: cur, Source: "account"}
+	again := cur
+	roles = make(map[string]RoleConfig, len(cur.Roles))
+	for role, row := range cur.Roles {
+		roles[role] = row
+	}
+	row = roles[RoleReviewer]
+	row.TimeoutMinutes = 30
+	roles[RoleReviewer] = row
+	again.Roles = roles
+	got = CardChanges(last, &Config{Settings: again, Source: "account"})
+	for _, line := range got {
+		if strings.Contains(line, "评审者单轮时限") {
+			t.Fatalf("unchanged role timeout was reported: %q", got)
+		}
+	}
+
+	changed := again
+	roles = make(map[string]RoleConfig, len(again.Roles))
+	for role, row := range again.Roles {
+		roles[role] = row
+	}
+	row = roles[RoleReviewer]
+	row.TimeoutMinutes = 20
+	roles[RoleReviewer] = row
+	changed.Roles = roles
+	got = CardChanges(last, &Config{Settings: changed, Source: "account"})
+	if !slices.Contains(got, "评审者单轮时限：30 分钟 → 20 分钟") {
+		t.Fatalf("CardChanges with a changed role timeout = %q", got)
+	}
+}
+
 func TestCardChangesNamesEachChange(t *testing.T) {
 	base := Settings{
 		Roles: map[string]RoleConfig{
