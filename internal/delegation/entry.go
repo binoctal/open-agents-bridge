@@ -83,10 +83,14 @@ const (
 	CmdDecisionAdd    = "decision-add"
 	CmdDecisionList   = "decision-list"
 	CmdDecisionRetire = "decision-retire"
+	// CmdConfig exports the effective delegation configuration into the
+	// repository's local file (init), or shows it with the source of every
+	// field (show) (ADR 0019).
+	CmdConfig = "config"
 )
 
 // EntryCommands lists the commands in the order the help shows them.
-var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdWait, CmdStatus, CmdList, CmdCriteria, CmdPlan, CmdAuth, CmdLog, CmdCancel, CmdUnlock, CmdLockRelease, CmdDecide, CmdOpen, CmdMerge, CmdArchive, CmdPrune, CmdRegroup}
+var EntryCommands = []string{CmdInit, CmdStart, CmdSend, CmdWait, CmdStatus, CmdList, CmdCriteria, CmdPlan, CmdAuth, CmdLog, CmdCancel, CmdUnlock, CmdLockRelease, CmdDecide, CmdOpen, CmdMerge, CmdArchive, CmdPrune, CmdRegroup, CmdConfig}
 
 // Codes of an error reply. UNSUPPORTED means the command and the bridge do
 // not speak the same protocol.
@@ -218,6 +222,8 @@ type EntryRequest struct {
 	AuthRemove bool   `json:"authRemove,omitempty"`
 	AuthID     string `json:"authId,omitempty"`
 	Scope      string `json:"scope,omitempty"`
+	// ConfigAction is config's operation: "init" or "show" (ADR 0019).
+	ConfigAction string `json:"configAction,omitempty"`
 }
 
 // problem says why a request cannot be served, with the code of the error
@@ -334,6 +340,15 @@ func (r EntryRequest) problem() (code, message string) {
 			}
 		}
 	case CmdPrune:
+	case CmdConfig:
+		if r.ConfigAction != "" && r.ConfigAction != ConfigActionInit && r.ConfigAction != ConfigActionShow {
+			return ErrCodeBadRequest, "config 的动作只有 init 和 show"
+		}
+		for _, where := range []struct{ flag, value string }{{"--repo", r.Repo}, {"cwd", r.Cwd}} {
+			if where.value != "" && !filepath.IsAbs(where.value) {
+				return ErrCodeBadRequest, where.flag + " 必须是绝对路径：" + where.value
+			}
+		}
 	case CmdList:
 		if r.Cwd != "" && !filepath.IsAbs(r.Cwd) {
 			return ErrCodeBadRequest, "cwd 必须是绝对路径：" + r.Cwd
@@ -532,8 +547,9 @@ type EntryOptions struct {
 	Rounds RoundSource
 	// Records keeps the delegations.
 	Records *Store
-	// PullConfig fetches the config from the cloud.
-	PullConfig func(ctx context.Context, project string) (*Config, error)
+	// PullConfig fetches the config from the cloud. profileNames ask the
+	// cloud for the profiles of those names (ADR 0019).
+	PullConfig func(ctx context.Context, project string, profileNames ...string) (*Config, error)
 	// ReportProject runs asynchronously, independently of the command's result.
 	ReportProject func(project string)
 	// Engines are the engines this bridge knows, by id.
@@ -901,6 +917,8 @@ func (e *Entry) dispatch(ctx context.Context, req EntryRequest, out replyWriter,
 		e.regroup(req, out)
 	case CmdList:
 		e.list(ctx, req, out)
+	case CmdConfig:
+		e.config(ctx, req, out)
 	case CmdCriteria:
 		e.criteria(req, out)
 	case CmdPlan:
@@ -1121,6 +1139,28 @@ func (e *Entry) requestProject(req EntryRequest) string {
 	return projectOf(dir)
 }
 
+// requestRepoRoot is the root of the source repository a command works in —
+// where the local delegation configuration file lives (ADR 0019): the
+// delegation's recorded source repository when the command names one, else
+// the root of the repository (or working directory) it was run for. Empty
+// means no root could be inferred and there is no local file.
+func (e *Entry) requestRepoRoot(req EntryRequest) string {
+	if req.DelegationID != "" {
+		if d, err := e.opt.Records.Load(req.DelegationID); err == nil {
+			return sourceRepoRoot(d.SourceRepo)
+		}
+		return ""
+	}
+	dir := req.Repo
+	if dir == "" {
+		dir = req.Cwd
+	}
+	if dir == "" {
+		return ""
+	}
+	return repoRootOf(dir)
+}
+
 func (e *Entry) reportProject(project string, now time.Time) {
 	if project == "" || e.opt.ReportProject == nil {
 		return
@@ -1146,14 +1186,32 @@ func (e *Entry) reportProject(project string, now time.Time) {
 func (e *Entry) projectConfig(ctx context.Context, req EntryRequest, line *string) (*Config, error) {
 	project := e.requestProject(req)
 	e.reportProject(project, time.Now())
-	cfg, err := e.opt.PullConfig(ctx, project)
+	// The local file of the source repository takes the card over field by
+	// field (ADR 0019); a file that cannot be used refuses the command, it
+	// never falls back to the cloud card in silence.
+	cfg, _, _, err := pullEffectiveConfig(ctx, e.opt.PullConfig, project, e.requestRepoRoot(req))
+	if err == nil && cfg != nil {
+		// The gate-check hook reads the effective setting — after the local
+		// file's field-level takeover — never the cloud card alone.
+		_ = WriteGateEnabled(e.opt.Records.ConfigDir(), cfg.Settings.GateOn())
+	}
 	if project != "" {
 		label := strings.NewReplacer("\r", " ", "\n", " ").Replace(project)
 		message := "configuration unavailable"
 		if err == nil && cfg != nil {
 			message = "no match, using account default members"
-			if cfg.Source == "project" {
+			if cfg.ConfigSource == ConfigSourceLocalFile {
+				message = "local file takes over"
+			} else if cfg.Source == "project" {
 				message = "matched project card"
+			}
+		} else {
+			// A local file that cannot be used is never fallen back from in
+			// silence: its reason — the file's path and the field at fault,
+			// never a value of it — is what the user is told.
+			var ce *ConfigError
+			if errors.As(err, &ce) && (ce.Kind == ErrLocalFile || ce.Kind == ErrProfileMissing) {
+				message = ce.Message
 			}
 		}
 		*line = "Project " + label + " -> " + message

@@ -573,7 +573,11 @@ func (r *runner) openRow() Run {
 // loadConfig pulls the config, re-checks it, and settles everything the
 // round runs with.
 func (r *runner) loadConfig() {
-	cfg, err := r.m.opt.PullConfig(r.ctx, delegationProject(r.d))
+	// Every round reads the local file of the source repository again and
+	// overlays it on the cloud card field by field (ADR 0019); a file that
+	// exists but cannot be used refuses the round — there is no silent
+	// fallback to the cloud card.
+	cfg, _, _, err := pullEffectiveConfig(r.ctx, r.m.opt.PullConfig, delegationProject(r.d), sourceRepoRoot(r.d.SourceRepo))
 	if err != nil {
 		r.stopping()
 		r.raise(StatusRefused, "拉不到委托配置："+err.Error())
@@ -584,6 +588,10 @@ func (r *runner) loadConfig() {
 	r.recordCard(cfg)
 	r.cfg = cfg
 	r.m.rememberConfig(cfg)
+	// The gate-check hook must never wait on a network, so it reads the
+	// cached word on the gate; the effective settings — the local file's
+	// override included — are what a round runs with.
+	_ = WriteGateEnabled(r.m.opt.Store.ConfigDir(), cfg.Settings.GateOn())
 	if problems := RoundProblems(CheckSettings(cfg.Settings, r.m.opt.Engines)); len(problems) > 0 {
 		r.raise(StatusRefused, DescribeProblems(problems))
 	}
@@ -639,7 +647,7 @@ func (r *runner) loadConfig() {
 // record that cannot be written only loses the note for the next round.
 func (r *runner) recordCard(cfg *Config) {
 	r.cardChanged = CardChanges(r.d.Pinned, cfg)
-	if r.d.Pinned != nil && len(r.cardChanged) == 0 && r.d.Pinned.Source == cfg.Source {
+	if r.d.Pinned != nil && len(r.cardChanged) == 0 && r.d.Pinned.Source == EffectiveConfigSource(cfg) {
 		return
 	}
 	pin := PinCard(cfg, time.Now())
@@ -1810,6 +1818,7 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 	}
 	res.CardChanged = r.cardChanged
 	res.ModelChange = r.modelChange
+	res.ConfigSource = EffectiveConfigSource(r.cfg)
 	if len(res.CommandsDenied) > MaxDeniedCommands {
 		res.CommandsDenied = res.CommandsDenied[:MaxDeniedCommands]
 		res.CommandsDeniedTruncated = true
@@ -1879,6 +1888,7 @@ func (r *runner) collect(status, reason string, now time.Time) (Result, Run) {
 		Model:                 r.modelNow,
 		ConfiguredModel:       configuredModel,
 		Engine:                r.row.Engine,
+		ConfigSource:          EffectiveConfigSource(r.cfg),
 		IdentitySource:        r.identitySource(),
 		ModelChange:           res.ModelChange,
 		AuthKind:              r.authKind,

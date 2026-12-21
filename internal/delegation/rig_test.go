@@ -53,9 +53,11 @@ type rig struct {
 	cfgMu sync.Mutex
 	// pulledFor are the projects the config was pulled for, in order.
 	pulledFor []string
-	cfg       *Config
-	pullErr   error
-	pulls     atomic.Int32
+	// pulledNames are the profile names each pull asked for, in order.
+	pulledNames [][]string
+	cfg         *Config
+	pullErr     error
+	pulls       atomic.Int32
 
 	seq      int
 	restores []func()
@@ -215,11 +217,12 @@ func (r *rig) newRepo() string {
 	return repo
 }
 
-func (r *rig) pull(_ context.Context, project string) (*Config, error) {
+func (r *rig) pull(_ context.Context, project string, profileNames ...string) (*Config, error) {
 	r.pulls.Add(1)
 	r.cfgMu.Lock()
 	defer r.cfgMu.Unlock()
 	r.pulledFor = append(r.pulledFor, project)
+	r.pulledNames = append(r.pulledNames, append([]string{}, profileNames...))
 	return r.cfg, r.pullErr
 }
 

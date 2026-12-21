@@ -47,6 +47,18 @@ func TestProjectNameUsesOriginThenTheDirectory(t *testing.T) {
 	}
 }
 
+func TestRepoRootTracesALinkedWorktreeToTheSourceCheckout(t *testing.T) {
+	isolateGit(t)
+	repo := newRepo(t, map[string]string{"a.txt": "a"})
+	worktree := filepath.Join(t.TempDir(), "linked-worktree")
+	gitIn(t, repo, "worktree", "add", "--detach", worktree)
+	child := filepath.Join(worktree, "child")
+	writeFile(t, filepath.Join(child, "x.txt"), "x")
+	if got, want := RepoRoot(child), filepath.Clean(repo); got != want {
+		t.Fatalf("RepoRoot of a linked worktree child = %q, want the source checkout %q", got, want)
+	}
+}
+
 func TestProjectNameForWorkDir(t *testing.T) {
 	isolateGit(t)
 

@@ -341,6 +341,7 @@ decisions: --user-said carries their words, kept with the release and shown
 in delegate list. This is not the rework gate's unlock.`,
 			"machine", "id", "decision", "user-said"),
 		newDelegateDecisionCmd(),
+		newDelegateConfigCmd(),
 		delegateCommand("open [--id <id>] [-- <argument>...]",
 			"Start a main session the way the commander's row says",
 			`Starts a Claude Code main session in this directory, with the
@@ -937,6 +938,10 @@ func (f *delegateFlags) perform(cmd *cobra.Command, args []string) error {
 		case "retire":
 			call.Command = delegation.CmdDecisionRetire
 		}
+	}
+	if cmd.Parent() != nil && cmd.Parent().Name() == "config" {
+		call.Command = delegation.CmdConfig
+		call.ConfigAction = cmd.Name()
 	}
 	// No command takes a word of its own. `open` takes what follows --.
 	switch atDash := cmd.ArgsLenAtDash(); {

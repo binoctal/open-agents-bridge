@@ -159,6 +159,8 @@ type Call struct {
 	AuthRemove bool
 	AuthID     string
 	Scope      string
+	// ConfigAction is config's operation: "init" or "show" (empty is show).
+	ConfigAction string
 }
 
 // How `delegate list` prints its answer.
@@ -243,6 +245,7 @@ func (c *Client) Run(call Call) error {
 		AuthRemove:     call.AuthRemove,
 		AuthID:         call.AuthID,
 		Scope:          call.Scope,
+		ConfigAction:   call.ConfigAction,
 	}
 	// The platform and model the command's environment points at are the ones
 	// the main session inherited: the bridge cannot see them, the command
@@ -401,6 +404,9 @@ func (c *Client) finish(call Call, blob json.RawMessage, out, errw io.Writer, fa
 	if call.Command == CmdDecisionList {
 		return printDecisionList(blob, out, fail)
 	}
+	if call.Command == CmdConfig {
+		return printConfig(call, blob, out, fail)
+	}
 	fmt.Fprintln(out, string(blob))
 	var head answerHead
 	if err := json.Unmarshal(blob, &head); err != nil {
@@ -488,6 +494,31 @@ func printList(call Call, blob json.RawMessage, out io.Writer, fail func(int, st
 		return &ExitError{Code: ExitFailed, Message: "list 没有成功：" + orEmpty(res.Reason, "状态是 "+res.Status)}
 	}
 	return nil
+}
+
+// printConfig prints the answer of `delegate config`: the human text first,
+// the JSON result last — as every delegate command prints one JSON line for
+// the main session to read. init's refusal for a file already there ends
+// with exit code 2, and nothing was written.
+func printConfig(call Call, blob json.RawMessage, out io.Writer, fail func(int, string, ...any) error) error {
+	var res ConfigResult
+	if err := json.Unmarshal(blob, &res); err != nil {
+		return fail(ExitFailed, "bridge 的结果读不懂：%s", strings.TrimSpace(string(blob)))
+	}
+	if res.Text != "" {
+		fmt.Fprintln(out, res.Text)
+	}
+	fmt.Fprintln(out, string(blob))
+	if res.Status == "ok" {
+		return nil
+	}
+	if res.Exists {
+		return &ExitError{Code: ExitUsage, Message: "config init 没有成功：" + orEmpty(res.Reason, "文件已经存在")}
+	}
+	if res.SettingsProblem {
+		return &ExitError{Code: ExitUsage, Message: "config init 没有成功：" + orEmpty(res.Reason, "云端委托卡本身的配置有问题")}
+	}
+	return &ExitError{Code: ExitFailed, Message: "config " + res.Action + " 没有成功：" + orEmpty(res.Reason, "状态是 "+res.Status)}
 }
 
 // openMainSession replaces the command line with the main session, started

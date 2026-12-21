@@ -112,6 +112,10 @@ const (
 type Identity struct {
 	Kind      string `json:"kind"`
 	ProfileID string `json:"profileId,omitempty"`
+	// Name is the profile's name when a local configuration file selects a
+	// profile by name. It is never a credential and never replaces ProfileID
+	// in what an old cloud sends.
+	Name string `json:"name,omitempty"`
 }
 
 // RoleConfig is one row of the card: engine, identity, model and the role's
@@ -170,9 +174,19 @@ type Profile struct {
 type Config struct {
 	Settings Settings           `json:"settings"`
 	Profiles map[string]Profile `json:"profiles"`
-	// Source says whose card this is: "project" (the project's own) or
-	// "account". Empty from a cloud before per-project cards (ADR 0005).
+	// NamedProfiles are plaintext profiles the cloud returned for profile
+	// names a valid local configuration file asked about. Like Profiles, this
+	// map is memory-only: it is never written to a round record.
+	NamedProfiles map[string]Profile `json:"namedProfiles,omitempty"`
+	// Source says whose cloud card this is: "project" (the project's own) or
+	// "account". Empty from a cloud before per-project cards (ADR 0005). It
+	// stays the cloud's wire field even when a local file takes over.
 	Source string `json:"source,omitempty"`
+	// ConfigSource is the effective source after local takeover: "local-file",
+	// or the cloud card's "project"/"account" when no file is in effect.
+	ConfigSource string `json:"configSource,omitempty"`
+	// LocalFile is the absolute path of the file in effect; empty otherwise.
+	LocalFile string `json:"localFile,omitempty"`
 	// Project is the label the config was pulled for, when one was given.
 	Project string `json:"project,omitempty"`
 	// Repos are the sibling repositories added to the project by hand.
@@ -428,9 +442,22 @@ type PinnedCard struct {
 	PinnedAt time.Time `json:"pinnedAt"`
 }
 
+// EffectiveConfigSource is the canonical source of a config. ConfigSource is
+// the field new code writes; Source alone is what a cloud answer or an old
+// test fixture may carry.
+func EffectiveConfigSource(cfg *Config) string {
+	if cfg == nil {
+		return ""
+	}
+	if cfg.ConfigSource != "" {
+		return cfg.ConfigSource
+	}
+	return cfg.Source
+}
+
 // PinCard records the card of a config as the one the delegation runs with.
 func PinCard(cfg *Config, now time.Time) *PinnedCard {
-	return &PinnedCard{Settings: cfg.Settings, Source: cfg.Source, PinnedAt: now}
+	return &PinnedCard{Settings: cfg.Settings, Source: EffectiveConfigSource(cfg), PinnedAt: now}
 }
 
 // CardChanges lists, one line each, what of the card differs from the one the
@@ -443,8 +470,13 @@ func CardChanges(last *PinnedCard, cfg *Config) []string {
 		return nil
 	}
 	var out []string
-	if last.Source != cfg.Source && last.Source != "" {
-		out = append(out, "成员配置的来源："+cardSourceName(last.Source)+" → "+cardSourceName(cfg.Source))
+	currentSource := EffectiveConfigSource(cfg)
+	if last.Source != currentSource && last.Source != "" {
+		if last.Source == "local-file" || currentSource == "local-file" {
+			out = append(out, "配置来源："+configSourceName(last.Source)+" → "+configSourceName(currentSource))
+		} else {
+			out = append(out, "成员配置的来源："+cardSourceName(last.Source)+" → "+cardSourceName(currentSource))
+		}
 	}
 	old, cur := last.Settings, cfg.Settings
 	for _, role := range DelegatedRoles {
@@ -499,7 +531,21 @@ func cardSourceName(source string) string {
 	return "账号默认"
 }
 
+func configSourceName(source string) string {
+	switch source {
+	case "local-file":
+		return "本地文件"
+	case "project":
+		return "项目卡"
+	default:
+		return "账号卡"
+	}
+}
+
 func identityName(id Identity) string {
+	if id.Name != "" {
+		return id.Kind + " " + id.Name
+	}
 	if id.ProfileID != "" {
 		return id.Kind + " " + id.ProfileID
 	}
@@ -646,6 +692,9 @@ type Run struct {
 	Session         string `json:"session,omitempty"`
 	Model           string `json:"model,omitempty"`
 	ConfiguredModel string `json:"configuredModel,omitempty"`
+	// ConfigSource is the effective configuration source of this round:
+	// "local-file", "project" or "account".
+	ConfigSource string `json:"configSource,omitempty"`
 	// Engine is the engine of the role's card row this round ran with.
 	Engine string `json:"engine,omitempty"`
 	// IdentitySource is where the role's configuration came from: project,
@@ -737,6 +786,9 @@ type Result struct {
 	// Readback marks a readback round: its answer is what the implementer
 	// understood, its plan and its questions (in Escalations).
 	Readback bool `json:"readback,omitempty"`
+	// ConfigSource is the effective configuration source of this round:
+	// "local-file", "project" or "account".
+	ConfigSource string `json:"configSource,omitempty"`
 	// Verify is the delegation's verify command as the bridge ran it after
 	// the round: objective evidence for the acceptor and the commander. Its
 	// failure does not change Status; the round did what it did.

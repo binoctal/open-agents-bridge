@@ -38,10 +38,15 @@ type ListResult struct {
 	ChangeOverlaps []ChangeOverlap `json:"changeOverlaps,omitempty"`
 	// Text is the stage view, for a person; Line is one line, for a status
 	// bar — empty when the project has no delegation.
-	Text   string `json:"text"`
-	Line   string `json:"line"`
-	Next   string `json:"next"`
-	Reason string `json:"reason,omitempty"`
+	Text string `json:"text"`
+	Line string `json:"line"`
+	// ConfigNotice warns when the repository's local delegation
+	// configuration file exists but cannot be used (ADR 0019): list never
+	// pulls the cloud, but a file that would refuse every round is said
+	// here too.
+	ConfigNotice string `json:"configNotice,omitempty"`
+	Next         string `json:"next"`
+	Reason       string `json:"reason,omitempty"`
 }
 
 // ListGroup is how the delegations of one group stand.
@@ -150,7 +155,17 @@ func (e *Entry) list(_ context.Context, req EntryRequest, out replyWriter) {
 	}
 	res.ChangeOverlaps = computeChangeOverlaps(e.opt.Records, visible)
 	res.Groups = summarizeGroups(res.Delegations)
+	// No cloud pull here — but a local file that would refuse every round
+	// of this repository is read cheaply and said.
+	if root := repoRootOf(dir); root != "" {
+		if _, err := ReadLocalFile(root); err != nil {
+			res.ConfigNotice = "本地委托配置不能用：" + err.Error()
+		}
+	}
 	res.Text = listText(res)
+	if res.ConfigNotice != "" {
+		res.Text = "⚠ " + res.ConfigNotice + "\n" + res.Text
+	}
 	res.Line = listLine(res)
 	switch {
 	case res.Project == "":

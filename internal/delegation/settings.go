@@ -82,7 +82,9 @@ func CheckSettings(s Settings, engines map[string]engine.Engine) []SettingsProbl
 		}
 		switch row.Identity.Kind {
 		case IdentityProfile:
-			if row.Identity.ProfileID == "" {
+			// The cloud card selects a profile by id; a local file selects
+			// one by name (ADR 0019). Either is a selection.
+			if row.Identity.ProfileID == "" && row.Identity.Name == "" {
 				add(field+".identity", "「%s」还没有选身份档案", RoleName(role))
 			}
 		case IdentityHostLogin:

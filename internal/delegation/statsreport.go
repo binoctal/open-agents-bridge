@@ -469,6 +469,11 @@ func (r *StatsReporter) RunStats() (*RunStatsSnapshot, error) {
 // projectOf names the project of a source repository; tests replace it.
 var projectOf = workspace.ProjectName
 
+// repoRootOf is the root of the repository a directory belongs to; tests
+// replace it. A linked worktree is traced back to the source checkout, the
+// place the local delegation configuration file lives (ADR 0019).
+var repoRootOf = workspace.RepoRoot
+
 // delegationProject is the project label of a delegation: the one recorded
 // at init, or for a record made before projects were named, its source
 // repository's.

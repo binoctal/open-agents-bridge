@@ -178,7 +178,7 @@ func TestInitializeAnswersTheClientsVersionAndTools(t *testing.T) {
 			}
 		}
 	}
-	want := "delegate_list delegate_plan delegate_auth delegate_status delegate_init delegate_regroup delegate_start delegate_send delegate_wait delegate_criteria delegate_cancel delegate_unlock delegate_lock_release delegate_merge delegate_archive delegate_decide"
+	want := "delegate_list delegate_plan delegate_auth delegate_status delegate_init delegate_regroup delegate_start delegate_send delegate_wait delegate_criteria delegate_cancel delegate_unlock delegate_lock_release delegate_merge delegate_archive delegate_decide delegate_config"
 	if strings.Join(names, " ") != want {
 		t.Fatalf("tools = %v", names)
 	}

@@ -58,6 +58,27 @@ func ProjectNameForWorkDir(dir string) string {
 	return capProject(filepath.Base(filepath.Clean(root)))
 }
 
+// RepoRoot is the root of the repository dir belongs to; "" when dir is in
+// no repository. A linked worktree is traced back to the source checkout
+// through the shared git directory, so a file kept at the source repository's
+// root is found from a worktree of it too.
+func RepoRoot(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	root, err := projectGitOutput(dir, "rev-parse", "--show-toplevel")
+	if err != nil || root == "" {
+		return ""
+	}
+	if common, err := projectGitOutput(dir, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil && common != "" {
+		common = filepath.Clean(common)
+		if filepath.Base(common) == ".git" {
+			root = filepath.Dir(common)
+		}
+	}
+	return filepath.Clean(root)
+}
+
 // projectGitOutput is a git lookup bounded to three seconds: session
 // reporting runs off the request path, but an unbounded git child could still
 // pin a reporting goroutine forever.

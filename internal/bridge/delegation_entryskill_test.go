@@ -35,7 +35,7 @@ func TestSyncEntrySkillAtStart(t *testing.T) {
 			claude, bridgeDir := t.TempDir(), t.TempDir()
 			t.Setenv("CLAUDE_CONFIG_DIR", claude)
 			calls := 0
-			pull := func(context.Context, string) (*delegation.Config, error) {
+			pull := func(context.Context, string, ...string) (*delegation.Config, error) {
 				err := tc.answers[min(calls, len(tc.answers)-1)]
 				calls++
 				if err == nil {

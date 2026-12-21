@@ -260,8 +260,9 @@ func gateNow(now func() time.Time) time.Time {
 	return time.Now()
 }
 
-// The cloud setting of the gate, cached on this machine: the hook must never
-// wait on a network. The bridge refreshes the cache whenever it pulls the
+// The effective setting of the gate — the cloud card after the local file's
+// field-level takeover — cached on this machine: the hook must never wait on
+// a network. The bridge refreshes the cache whenever it resolves the
 // delegation config; a missing or unreadable cache means the setting's own
 // default, true.
 
@@ -282,8 +283,8 @@ func WriteGateEnabled(configDir string, enabled bool) error {
 	return os.WriteFile(filepath.Join(configDir, gateConfigFile), append(data, '\n'), 0o644)
 }
 
-// GateEnabled tells whether the gate is on: the cached cloud setting, true
-// when nothing is cached (the setting's own default).
+// GateEnabled tells whether the gate is on: the cached effective setting,
+// true when nothing is cached (the setting's own default).
 func GateEnabled(configDir string) bool {
 	data, err := os.ReadFile(filepath.Join(configDir, gateConfigFile))
 	if err != nil {

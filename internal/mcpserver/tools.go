@@ -47,6 +47,7 @@ type Arguments struct {
 	Add           bool   `json:"add,omitempty"`
 	Remove        bool   `json:"remove,omitempty"`
 	Scope         string `json:"scope,omitempty"`
+	Action        string `json:"action,omitempty"`
 	groupGiven    bool
 	setGiven      bool
 	timeoutGiven  bool
@@ -114,6 +115,7 @@ var propSchemas = map[string]map[string]any{
 	"add":            {"type": "boolean", "description": "新增一条持续授权记录"},
 	"remove":         {"type": "boolean", "description": "删除 id 指出的持续授权记录"},
 	"scope":          {"type": "string", "description": "持续授权覆盖的范围，最多 120 码点"},
+	"action":         {"type": "string", "enum": []string{"init", "show"}, "description": "init 把当前生效配置导出成本地文件；show 看生效配置与各字段来源"},
 }
 
 var tools = []tool{
@@ -165,6 +167,9 @@ var tools = []tool{
 	{name: "delegate_decide", command: delegation.CmdDecide,
 		description: "记一条自做：这个会话自己做了这块工作（事小、只是讨论、用户点名、或委托基础设施本身），此后这个会话在这个仓库改代码不再被闸门拦。说明文字只留在这台机器上。",
 		props:       []string{"reason_kind", "reason", "repo", "machine"}, required: []string{"reason_kind", "reason"}},
+	{name: "delegate_config", command: delegation.CmdConfig,
+		description: "本地委托配置文件（仓库根的 .open-agents/delegation.json）：action=init 把当前生效的云端卡导出成这个文件（全字段写全；档案身份只写名字，绝不写档案内容；文件已存在时拒绝，要先自己改名或移走）；action=show 看生效配置的来源、文件路径、每个角色的引擎/身份/模型/时限，以及哪些字段来自文件、哪些来自云端卡。仓库定位与 delegate_init 相同。",
+		props:       []string{"action", "repo", "machine"}, required: []string{"action"}},
 }
 
 func toolNamed(name string) (tool, bool) {
@@ -209,6 +214,7 @@ func (t tool) call(a Arguments) (delegation.Call, string, string) {
 		"reason_kind": a.ReasonKind != "", "reason": a.Reason != "", "user_said": a.UserSaid != "",
 		"decision": a.Decision != "", "all": a.All,
 		"set": a.setGiven, "clear": a.Clear, "add": a.Add, "remove": a.Remove, "scope": a.Scope != "",
+		"action": a.Action != "",
 	}
 	takes := map[string]bool{}
 	for _, p := range t.props {
@@ -262,6 +268,7 @@ func (t tool) call(a Arguments) (delegation.Call, string, string) {
 		AuthRemove:     a.Remove,
 		AuthID:         a.ID,
 		Scope:          a.Scope,
+		ConfigAction:   a.Action,
 	}
 	if t.command == delegation.CmdUnlock || t.command == delegation.CmdLockRelease || t.command == delegation.CmdAuth {
 		call.Reason = a.UserSaid

@@ -249,3 +249,19 @@ func TestEntryInitPinsAnOldDelegation(t *testing.T) {
 		t.Fatal("the old delegation has no card recorded")
 	}
 }
+
+// Switching the source between the cloud card and the local file says
+// 「配置来源：账号卡 → 本地文件」.
+func TestCardChangesNamesTheSourceSwitchToTheLocalFile(t *testing.T) {
+	base := validSettings()
+	last := &PinnedCard{Settings: base, Source: "account"}
+	cfg := &Config{Settings: base, Source: "account", ConfigSource: "local-file", LocalFile: "/repo/.open-agents/delegation.json"}
+	got := CardChanges(last, cfg)
+	if !slices.Contains(got, "配置来源：账号卡 → 本地文件") {
+		t.Fatalf("switching to the local file: %q", got)
+	}
+	got = CardChanges(&PinnedCard{Settings: base, Source: "local-file"}, &Config{Settings: base, Source: "account"})
+	if !slices.Contains(got, "配置来源：本地文件 → 账号卡") {
+		t.Fatalf("switching back to the cloud card: %q", got)
+	}
+}

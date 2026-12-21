@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/binoctal/open-agents-bridge/internal/delegation/engine"
@@ -45,6 +46,8 @@ const (
 	ErrCloudError = "cloud-error"
 	// ErrInvalid: the answer is not a config this bridge can read.
 	ErrInvalid = "invalid"
+	// ErrLocalFile: the local configuration file exists but cannot be used.
+	ErrLocalFile = "local-file"
 )
 
 // ConfigError says why no usable config could be obtained. A pull never
@@ -68,13 +71,24 @@ func (e *ConfigError) Error() string { return e.Message }
 // A non-empty project asks for that project's card and sibling repositories
 // (ADR 0005); the cloud answers with the account card when the project has
 // none of its own.
-func PullConfig(ctx context.Context, getter StatusGetter, project string) (*Config, error) {
+func PullConfig(ctx context.Context, getter StatusGetter, project string, profileNames ...string) (*Config, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, &ConfigError{Kind: ErrUnreachable, Message: unreachableMessage(err)}
 	}
 	path := ConfigPath
+	var query []string
 	if project != "" {
-		path += "?project=" + url.QueryEscape(project)
+		query = append(query, "project="+url.QueryEscape(project))
+	}
+	if len(profileNames) > 0 {
+		encoded := make([]string, 0, len(profileNames))
+		for _, name := range profileNames {
+			encoded = append(encoded, url.QueryEscape(name))
+		}
+		query = append(query, "profileNames="+strings.Join(encoded, ","))
+	}
+	if len(query) > 0 {
+		path += "?" + strings.Join(query, "&")
 	}
 	body, status, err := getter.GetWithStatusTimeout(path, PullTimeout)
 	if status == 0 {
@@ -104,6 +118,12 @@ func ClassifyAnswer(status int, body []byte) (*Config, *ConfigError) {
 		}
 		if cfg.Profiles == nil {
 			cfg.Profiles = map[string]Profile{}
+		}
+		if cfg.NamedProfiles == nil {
+			cfg.NamedProfiles = map[string]Profile{}
+		}
+		if cfg.ConfigSource == "" {
+			cfg.ConfigSource = cfg.Source
 		}
 		return &cfg, nil
 	}
@@ -187,6 +207,13 @@ func (c *Config) Profile(role string) (Profile, bool) {
 	row, ok := c.Settings.Role(role)
 	if !ok || row.Identity.Kind != IdentityProfile {
 		return Profile{}, false
+	}
+	// A local file selects a profile by name; the cloud answers those in
+	// namedProfiles. The name is the key and needs no id comparison here: the
+	// cloud has already resolved exactly the name the file asked for.
+	if row.Identity.Name != "" {
+		p, ok := c.NamedProfiles[row.Identity.Name]
+		return p, ok
 	}
 	// The cloud sends one profile per role. It must be the one the row
 	// selected; anything else is as good as gone.

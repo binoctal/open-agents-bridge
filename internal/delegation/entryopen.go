@@ -36,11 +36,16 @@ func (e *Entry) open(ctx context.Context, req EntryRequest, out replyWriter) {
 	res := OpenResult{Command: CmdOpen, Status: StatusRefused}
 	refuse := func(reason string) { res.Reason = reason; _ = out.result(res) }
 
-	cfg, err := e.opt.PullConfig(ctx, e.requestProject(req))
+	// The local file of the source repository takes the card over field by
+	// field (ADR 0019); a file that cannot be used refuses the command.
+	cfg, _, _, err := pullEffectiveConfig(ctx, e.opt.PullConfig, e.requestProject(req), e.requestRepoRoot(req))
 	if err != nil {
 		refuse("拉不到委托配置：" + err.Error())
 		return
 	}
+	// The gate-check hook reads the effective setting — after the local
+	// file's field-level takeover — never the cloud card alone.
+	_ = WriteGateEnabled(e.opt.Records.ConfigDir(), cfg.Settings.GateOn())
 	// Only the commander's row is read here; the delegated roles are not this
 	// command's to check.
 	for _, problem := range CheckSettings(cfg.Settings, e.opt.Engines) {

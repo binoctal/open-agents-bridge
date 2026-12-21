@@ -29,6 +29,7 @@ var ReadinessChecks = []string{CheckBridge, CheckCloud, CheckConfig, CheckProces
 // What to do about each kind of problem.
 const (
 	hintSettings   = "到网页的「委托」页改正后保存，再运行一次 open-agents-bridge delegate status"
+	hintLocalFile  = "改正这个本地文件，或把它移走，再运行一次 open-agents-bridge delegate status"
 	hintCloud      = "等云端恢复、网络通了以后再运行一次 open-agents-bridge delegate status"
 	hintProcessEnv = "在不带这些变量的终端里重启 bridge"
 	hintManaged    = "请联系单位的管理员，或换一台没有托管配置的电脑"
@@ -141,6 +142,12 @@ func (e *Entry) readiness(ctx context.Context, req EntryRequest) Readiness {
 		var ce *ConfigError
 		if errors.As(err, &ce) && !cloudFailure(ce.Kind) {
 			check, hint = CheckConfig, hintSettings
+			// Only the local file's own invalidity points at the file: a
+			// profile the cloud cannot find is fixed on the web, as its
+			// message already says.
+			if ce.Kind == ErrLocalFile {
+				hint = hintLocalFile
+			}
 		}
 		fail(check, err.Error(), nil, hint)
 		cfg = &Config{}

@@ -486,7 +486,7 @@ func TestEntryReadinessReportsTheEntrySkill(t *testing.T) {
 		er := newEntryRig(t)
 		var got []bool
 		e := er.listen(t, "m-entry-unsaved", func(o *EntryOptions) {
-			o.PullConfig = func(context.Context, string) (*Config, error) {
+			o.PullConfig = func(context.Context, string, ...string) (*Config, error) {
 				return nil, &ConfigError{Kind: ErrNotConfigured, Message: "还没有委托配置"}
 			}
 			o.EntrySkill = func(configured bool) string { got = append(got, configured); return "missing" }

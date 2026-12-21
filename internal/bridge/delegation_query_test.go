@@ -52,7 +52,7 @@ func queryBridge(store *delegation.Store, configDir, claudeDir string) (*Bridge,
 		Store:    store,
 		Sessions: stubSessions{},
 		Engines:  map[string]engine.Engine{"offwire": offWireEngine{}},
-		PullConfig: func(context.Context, string) (*delegation.Config, error) {
+		PullConfig: func(context.Context, string, ...string) (*delegation.Config, error) {
 			return nil, errors.New("no cloud in a query test")
 		},
 		Decide: stubPolicy{},

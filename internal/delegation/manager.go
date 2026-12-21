@@ -117,8 +117,9 @@ type Options struct {
 	// Engines are the engines by id, as the settings name them.
 	Engines map[string]engine.Engine
 	// PullConfig fetches the delegation config from the cloud and honours
-	// the context it is given.
-	PullConfig func(ctx context.Context, project string) (*Config, error)
+	// the context it is given. profileNames ask the cloud for the profiles
+	// of those names (ADR 0019).
+	PullConfig func(ctx context.Context, project string, profileNames ...string) (*Config, error)
 	// ProcessEnv is the environment the bridge process runs with; a
 	// delegated session starts from it.
 	ProcessEnv []string
@@ -1255,6 +1256,18 @@ func (m *Manager) rememberConfig(cfg *Config) {
 		row, _ := cfg.Settings.Role(role)
 		values = append(values, secretsOf(m.opt.Engines[row.Engine], p.Env)...)
 	}
+	// Named profiles answer a local file's names (ADR 0019); their values
+	// are credentials exactly as a role-keyed profile's. The map is keyed by
+	// name, so the roles that selected a name show which engine's credential
+	// names count.
+	for _, row := range cfg.Settings.Roles {
+		if row.Identity.Kind != IdentityProfile || row.Identity.Name == "" {
+			continue
+		}
+		if p, ok := cfg.NamedProfiles[row.Identity.Name]; ok {
+			values = append(values, secretsOf(m.opt.Engines[row.Engine], p.Env)...)
+		}
+	}
 	m.opt.Store.SetRedactor(NewRedactor(values))
 }
 
@@ -1324,6 +1337,7 @@ func (m *Manager) resultOf(run Run) Result {
 		LockedMergedWarning:     run.LockedMergedWarning,
 		LoopSignals:             run.LoopSignals,
 		CardChanged:             run.CardChanged,
+		ConfigSource:            run.ConfigSource,
 		ModelChange:             run.ModelChange,
 		Reason:                  run.Reason,
 		Record:                  m.opt.Store.RunPath(run.DelegationID, run.Number, run.Role),

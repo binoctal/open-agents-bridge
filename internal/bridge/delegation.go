@@ -89,7 +89,7 @@ func (b *Bridge) wireDelegation() {
 	// own config says — enabled by default, caps derived from the machine.
 	resgroup.Configure(b.config.ResourceCaps())
 
-	pullConfig := func(ctx context.Context, project string) (*delegation.Config, error) {
+	pullConfig := func(ctx context.Context, project string, profileNames ...string) (*delegation.Config, error) {
 		// 5e.1: the pull carries the machine token, and the entry listens
 		// before the control plane has proved its identity. The pull refuses
 		// until it has — the same check connect() makes before the token
@@ -100,13 +100,9 @@ func (b *Bridge) wireDelegation() {
 				Message: "bridge 还没有确认云端的身份，暂时拿不到委托配置：" + err.Error(),
 			}
 		}
-		cfg, err := delegation.PullConfig(ctx, b.apiClient, project)
-		if err == nil && cfg != nil {
-			// The gate-check hook reads the cloud's word on the gate from
-			// the local cache: it must never wait on a network.
-			_ = delegation.WriteGateEnabled(configDir, cfg.Settings.GateOn())
-		}
-		return cfg, err
+		// The gate cache is written by the callers that overlay the local
+		// delegation file: the cloud card alone is not the effective setting.
+		return delegation.PullConfig(ctx, b.apiClient, project, profileNames...)
 	}
 
 	store := delegation.NewStore(configDir)
@@ -203,7 +199,7 @@ var (
 // syncEntrySkillAtStart runs syncEntrySkill once per bridge start with the
 // account's answer. A cloud never reached leaves only the update of an old
 // copy, which needs no answer.
-func syncEntrySkillAtStart(bridgeDir string, pull func(context.Context, string) (*delegation.Config, error)) {
+func syncEntrySkillAtStart(bridgeDir string, pull func(context.Context, string, ...string) (*delegation.Config, error)) {
 	for i := 0; i < entrySkillTries; i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), delegation.PullTimeout)
 		_, err := pull(ctx, "")
