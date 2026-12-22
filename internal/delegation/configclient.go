@@ -71,6 +71,25 @@ func (e *ConfigError) Error() string { return e.Message }
 // A non-empty project asks for that project's card and sibling repositories
 // (ADR 0005); the cloud answers with the account card when the project has
 // none of its own.
+// identityOverridesKey carries, through the context, the roles whose identity a
+// local file already decides (ADR 0019): the cloud then skips the check of the
+// card's own profile for them, so a deleted profile the file replaces cannot
+// block the pull.
+type identityOverridesKey struct{}
+
+// WithIdentityOverrides marks roles whose identity the local file overrides.
+func WithIdentityOverrides(ctx context.Context, roles []string) context.Context {
+	if len(roles) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, identityOverridesKey{}, append([]string(nil), roles...))
+}
+
+func identityOverrideRoles(ctx context.Context) []string {
+	roles, _ := ctx.Value(identityOverridesKey{}).([]string)
+	return roles
+}
+
 func PullConfig(ctx context.Context, getter StatusGetter, project string, profileNames ...string) (*Config, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, &ConfigError{Kind: ErrUnreachable, Message: unreachableMessage(err)}
@@ -86,6 +105,9 @@ func PullConfig(ctx context.Context, getter StatusGetter, project string, profil
 			encoded = append(encoded, url.QueryEscape(name))
 		}
 		query = append(query, "profileNames="+strings.Join(encoded, ","))
+	}
+	if roles := identityOverrideRoles(ctx); len(roles) > 0 {
+		query = append(query, "identityOverrides="+strings.Join(roles, ","))
 	}
 	if len(query) > 0 {
 		path += "?" + strings.Join(query, "&")

@@ -489,3 +489,33 @@ func TestInvalidFilePullsNothing(t *testing.T) {
 		t.Errorf("err %v, want kind %q", err, ErrLocalFile)
 	}
 }
+
+// TestPullConfigSendsIdentityOverrides: roles whose identity the file decides
+// ride in the request; without any, the parameter is absent.
+func TestPullConfigSendsIdentityOverrides(t *testing.T) {
+	file := &LocalFile{Roles: map[string]LocalRole{
+		RoleReviewer:    {Identity: &LocalIdentity{Kind: IdentityProject}},
+		RoleImplementer: {},
+	}}
+	roles := LocalConfigIdentityRoles(file)
+	if len(roles) != 1 || roles[0] != RoleReviewer {
+		t.Fatalf("LocalConfigIdentityRoles = %v, want [reviewer]", roles)
+	}
+	g := &fakeGetter{status: 200, body: []byte(goodConfigBody)}
+	if _, err := PullConfig(WithIdentityOverrides(context.Background(), roles), g, "proj"); err != nil {
+		t.Fatalf("PullConfig: %v", err)
+	}
+	if !strings.Contains(g.paths[0], "identityOverrides=reviewer") {
+		t.Errorf("path %q does not carry identityOverrides", g.paths[0])
+	}
+	g2 := &fakeGetter{status: 200, body: []byte(goodConfigBody)}
+	if _, err := PullConfig(context.Background(), g2, "proj"); err != nil {
+		t.Fatalf("PullConfig: %v", err)
+	}
+	if strings.Contains(g2.paths[0], "identityOverrides") {
+		t.Errorf("path %q carries identityOverrides though none was set", g2.paths[0])
+	}
+	if got := LocalConfigIdentityRoles(nil); got != nil {
+		t.Errorf("nil file gave %v", got)
+	}
+}

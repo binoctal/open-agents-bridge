@@ -466,6 +466,21 @@ func LocalConfigProfileNames(file *LocalFile) []string {
 	return out
 }
 
+// LocalConfigIdentityRoles lists the roles whose identity the file sets, in
+// whatever kind: the cloud card's own identity for them is never used.
+func LocalConfigIdentityRoles(file *LocalFile) []string {
+	if file == nil {
+		return nil
+	}
+	var out []string
+	for _, role := range append([]string{RoleCommander}, DelegatedRoles...) {
+		if row, ok := file.Roles[role]; ok && row.Identity != nil {
+			out = append(out, role)
+		}
+	}
+	return out
+}
+
 // ApplyLocalConfig overlays file on cloud field by field. Neither input is
 // changed; the result's cloud Source stays as it arrived, while ConfigSource
 // and LocalFile describe the effective configuration.
@@ -567,7 +582,7 @@ func pullEffectiveConfig(ctx context.Context, pull pullConfigFunc, project, repo
 			return nil, nil, path, &ConfigError{Kind: ErrLocalFile, Message: err.Error()}
 		}
 	}
-	cfg, err := pull(ctx, project, LocalConfigProfileNames(file)...)
+	cfg, err := pull(WithIdentityOverrides(ctx, LocalConfigIdentityRoles(file)), project, LocalConfigProfileNames(file)...)
 	if err != nil {
 		return nil, nil, path, err
 	}

@@ -121,7 +121,7 @@ func ReadLocalConfigForRemote(ctx context.Context, pull pullConfigFunc, project,
 	}
 	pulled := make(chan pullOutcome, 1)
 	go func() {
-		cfg, err := pull(ctx, project, LocalConfigProfileNames(file)...)
+		cfg, err := pull(WithIdentityOverrides(ctx, LocalConfigIdentityRoles(file)), project, LocalConfigProfileNames(file)...)
 		pulled <- pullOutcome{cfg: cfg, err: err}
 	}()
 
