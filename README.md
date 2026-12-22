@@ -1,104 +1,120 @@
 # OpenAgents Bridge
 
-[中文](README.zh-CN.md)
+[English](README.en.md)
 
-Local Bridge CLI that connects AI coding tools with the OpenAgents cloud platform — orchestrate Claude Code, Codex and Gemini CLI from your browser at [openagents.top](https://openagents.top).
+> [!IMPORTANT]
+> **由 [ModelSite](https://modelsite.ai) 赞助** —— 一个 key 用 DeepSeek、Claude、GPT 等 79+ 模型。
 
-## Features
+本地 Bridge CLI，连接 AI 编程工具与 OpenAgents 云平台——在浏览器中编排 Claude Code、Codex、Gemini CLI，详见 [openagents.top](https://openagents.top)。
 
-- Connect AI CLIs: Claude Code, Gemini CLI, Goose, Cline, Codex
-- Real-time WebSocket communication
-- End-to-end encryption
-- Permission request forwarding
-- Multi-session management
-- **Multi-machine support** — run multiple bridge instances on one machine
-- **I/O logging** — record user input and AI responses for debugging
-- **Delegation** — a local Claude Code session hands work to other models; the settings come from the cloud, the work stays on the machine
-- Cross-platform: Windows, Linux, macOS
+## 功能
 
-## Install
+- 连接 AI CLI：Claude Code、Gemini CLI、Goose、Cline、Codex
+- WebSocket 实时通信
+- 端到端加密
+- 权限请求转发
+- 多会话管理
+- **多电脑支持** — 一台电脑可运行多个 bridge 实例
+- **I/O 日志** — 记录用户输入和 AI 响应用于调试和审计
+- **委托** — 本机的 Claude Code 会话把活交给别的模型；配置来自云端，工作留在本机
+- 跨平台：Windows、Linux、macOS
+
+## 安装
 
 ```bash
 npm i -g @binoctal/open-agents-bridge
 ```
 
-### Build from source
+### 从源码构建
 
 ```bash
 make build
 ```
 
-### Install to system
+### 安装到系统
 
 ```bash
 make install
 ```
 
-## Quick Start
+## 模型服务：ModelSite（赞助方，推荐，可选）
 
-### Pair a machine
+[ModelSite](https://modelsite.ai) 提供 Anthropic 兼容端点，Claude Code 可以直接接：
 
 ```bash
-# Interactive pairing
+export ANTHROPIC_BASE_URL=https://api.modelsite.ai
+export ANTHROPIC_AUTH_TOKEN=sk-ms-...       # 到 https://modelsite.ai 领取
+export ANTHROPIC_DEFAULT_HAIKU_MODEL=glm-5.3-flash    # 模型 ID 见 https://modelsite.ai/en/models
+export ANTHROPIC_DEFAULT_SONNET_MODEL=glm-5.3-flash
+export ANTHROPIC_DEFAULT_OPUS_MODEL=glm-5.3-flash
+```
+
+接入细节见 [ModelSite 文档](https://docs.modelsite.ai/docs/integrations/claude-code)。用不用 ModelSite 完全可选，任何兼容服务都可以。
+
+## 快速开始
+
+### 配对电脑
+
+```bash
+# 交互式配对
 open-agents-bridge pair
 
-# With machine name
+# 指定电脑名称
 open-agents-bridge pair --name work-pc
 ```
 
-### Start the bridge
+### 启动 Bridge
 
 ```bash
-# Start a machine
+# 启动电脑
 open-agents-bridge start --machine work-pc
 
-# With debug logging
+# 指定日志级别
 open-agents-bridge start --machine work-pc --log-level debug
 ```
 
-### Manage machines
+### 管理电脑
 
 ```bash
-# List all machines
+# 列出所有电脑
 open-agents-bridge machines
 
-# View machine details
+# 查看电脑详情
 open-agents-bridge machine work-pc
 ```
 
-### System service
+### 安装为系统服务
 
 ```bash
-open-agents-bridge service install   # Install as system service
-open-agents-bridge service start     # Start service
-open-agents-bridge service stop      # Stop service
-open-agents-bridge service uninstall # Uninstall service
+open-agents-bridge service install   # 安装服务
+open-agents-bridge service start     # 启动服务
+open-agents-bridge service stop      # 停止服务
+open-agents-bridge service uninstall # 卸载服务
 ```
 
-### Delegate: hand work to other models
+### 委托：把活交给别的模型
 
-`open-agents-bridge delegate …` lets a Claude Code main session on this machine give a task to another model — one implements, others review and accept. Who does what (the engine, the identity profile and the model of each role) is saved in the cloud. Prompts, answers, events and records stay on this machine: a delegated session has no connection to the cloud. Only the numbers and labels of ended rounds go up (see **Stats** below).
+`open-agents-bridge delegate …` 让本机的 Claude Code 主会话把任务交给另一个模型——一个执行，其余评审和验收。谁做什么（每个角色的引擎、身份档案和模型）保存在云端；提示词、答复、事件和记录都留在本机：委托会话没有通往云端的连接。
 
-The commands talk to the bridge that is already running and never start one. A main session runs `start` and `send` as a background command of its shell tool, since they return when the round ends.
+这些命令找的是已经在运行的 bridge，从不代为启动。`start` 和 `send` 要等一轮结束才返回，主会话把它们放在后台运行。
 
-| Command | Does |
-|---------|------|
-| `delegate init [--repo <path>] [--name <name>] [--id <id>] [--verify-cmd <cmd> \| --no-verify-cmd] [--only <names>]` | Makes the workspace of a delegation — a worktree on its own branch `delegate/<name>-<timestamp>`, with the saved install command run in it and the skill of the main session installed — and prints `delegation_id=<id>` first. A new delegation needs `--verify-cmd`: the command the bridge runs in the workspace after every completed implementer round, its exit code and output tail going into the result as `verify` (a failing verify does not change the round's status); `--no-verify-cmd` makes one without. With `--id` nothing is made: the install command and the skill run again in that workspace, and a verify flag replaces the saved command. The project spans the repository, all its submodules and the sibling repositories added on the delegation page: each gets a worktree on the same branch, laid out as in the source (`root` and `repos` in the result); `--only <name,...>` keeps some of them. Each sibling installs its dependencies too, with the command set for it on the delegation page or else the one its lock file names (`repoInstalls` in the result; one without a lock file is a notice). |
-| `delegate start --id <id> --message <file>` | Starts the first round: the task goes to the implementer. |
-| `delegate send --id <id> --role <role> --message <file>` | Gives a task to the `implementer`, a `reviewer` or the `acceptor`. `--fresh` starts from a new implementer session instead of its last one. `--explore` (implementer only, also on `start`) makes it an explore round: the implementer reads the code and reports back read-only, on a session of its own; the round fails if the workspace changed. |
-| `delegate status [--id <id>]` | Shows a delegation, or — without `--id` — whether this machine can start a delegation at all. |
-| `delegate log --id <id> [--run <n>]` | Shows what was recorded of a round. `--follow` keeps showing its lines until it ends. |
-| `delegate criteria --id <id> [--json]` | Prints the completion criteria frozen at the first implementation round, withdrawn ones included, as the 【完成标准】 section to paste into the next message that carries criteria. Read-only. A message whose frozen criterion differs is refused with the frozen text and what differs. |
-| `delegate cancel --id <id>` | Cancels the round that is running, or waiting to run. |
-| `delegate merge --id <id> --commit-message <text>` | Commits what the rounds changed in each repository of the delegation on its own delegation branch — submodules first, then siblings, then the main repository, whose commit records the submodules' new pointers. The source checkouts are not touched; the result lists the commits and how to merge each branch. Refused while a round runs or waits. Local only. |
-| `delegate archive --id <id> [--force]` | Archives a delegation: its worktrees are removed, its branch and records stay, and it takes no more rounds. Refused when a worktree holds uncommitted changes or a branch that no other branch of the source repository contains, unless `--force`; always refused while a round runs or waits. |
-| `delegate prune [--yes]` | Lists every unarchived delegation and whether it can be archived without losing work; `--yes` archives the safe ones. |
-| `delegate decide --self --reason-kind <kind> --reason "<text>"` | Records that this session will do this piece of work itself (ADR 0011). `--reason-kind` is one of `small`, `discussion`, `user_asked`, `delegation_infra`, `other`; `--reason` is one line of at most 500 characters that stays on this machine — only the kind ever leaves it, and only when the platform asks (ADR 0016). The decision holds for this session (read from the environment the engine sets) in `--repo` (default: the repository of this directory). |
-| `delegate open [--id <id>] [-- <argument>...]` | Starts a Claude Code main session with the commander's identity and model; the process becomes that session. Optional: started by hand, every other command behaves the same. |
+| 命令 | 作用 |
+|------|------|
+| `delegate init [--repo <path>] [--name <name>] [--id <id>] [--verify-cmd <cmd> \| --no-verify-cmd] [--only <names>]` | 建委托工作区——一个 worktree，在自己的分支 `delegate/<name>-<timestamp>` 上，在里面跑保存的安装命令、装上主会话的 skill——先打印 `delegation_id=<id>`。新委托必须给 `--verify-cmd`：执行者每轮完成后 bridge 在工作区里跑它，退出码和输出尾部以 `verify` 字段附在结果里（验证失败不改变这一轮的状态）；确实没有时用 `--no-verify-cmd`。带 `--id` 时不新建：在该工作区里再跑一次安装命令和 skill，带验证参数时同时替换保存的验证命令。项目包含仓库本身、全部子模块和在委托页加入的兄弟仓库：每个各开一个工作树、在同名分支上、布局与原项目一致（结果里的 `root` 与 `repos`）；`--only <名字,...>` 只开其中几个。每个兄弟仓库也装依赖：用委托页给它单独填的命令，没填就按它的锁文件识别（结果里的 `repoInstalls`；没有锁文件的只在 notices 里说明）。 |
+| `delegate start --id <id> --message <file>` | 开始第一轮：任务交给执行者。 |
+| `delegate send --id <id> --role <role> --message <file>` | 给 `implementer`（执行者）、`reviewer`（评审者）或 `acceptor`（验收者）一个任务。`--fresh` 从新的执行者会话开始，不接着上一个。`--explore`（仅执行者，`start` 也可用）是调研轮：执行者只读代码、交回报告，用单独的会话；工作区有改动则这一轮判失败。 |
+| `delegate status [--id <id>]` | 查看一个委托；不带 `--id` 时查看这台电脑现在能不能开始委托。 |
+| `delegate log --id <id> [--run <n>]` | 查看一轮的记录。`--follow` 一直显示到这一轮结束。 |
+| `delegate criteria --id <id> [--json]` | 只读：打印第一轮实现时冻结的完成标准原文（作废的也在），已是【完成标准】一段，原样贴进下一条带完成标准的任务书。冻结标准的原文被改了，任务书会被拒，拒绝说明给出冻结时原文和差别。 |
+| `delegate cancel --id <id>` | 取消正在跑或排队等待的一轮。 |
+| `delegate merge --id <id> --commit-message <text>` | 合回：把各仓库的改动分别提交到各自的委托分支——先子模块、再兄弟仓库、最后主仓库（带上子模块的新指针）。不动原检出；结果列出各仓库的提交和合进原仓库的命令。有轮次在跑或排队时拒绝。仅限本机。 |
+| `delegate archive --id <id> [--force]` | 归档：删掉这个委托的工作树，分支和记录保留，之后不再接新的轮次。工作树里有没提交的改动、或分支没被原仓库别的分支包含时拒绝，`--force` 强制；有轮次在跑或排队时一律拒绝。 |
+| `delegate prune [--yes]` | 列出所有未归档的委托和能不能安全归档；`--yes` 归档其中安全的那些。 |
+| `delegate open [--id <id>] [-- <argument>...]` | 按指挥者的身份和模型启动 Claude Code 主会话；这个进程成为那个会话。可选：手动启动也一样，其余命令的行为不变。 |
 
-A task is read from a file, or from the standard input when the file is `-`. Every command takes `-d/--machine`: the machine whose bridge runs it (default: `OPEN_AGENTS_MACHINE`). `start` and `send` take `--keep-running`: the round runs to its end when the command goes away before it.
+任务从一个文件读，文件写 `-` 时从标准输入读。每条命令都接受 `-d/--machine`：由哪台电脑的 bridge 来跑（默认取 `OPEN_AGENTS_MACHINE`；云端会话的容器里取会话环境里的电脑编号）。`start` 和 `send` 另有 `--keep-running`：这条命令先退出时，让这一轮跑到结束。
 
-**Output.** Progress goes to standard error, one line per event. The result is one line of JSON: the last line of the standard output, also when the command was refused. The messages inside are Chinese, like the event lines:
+**输出约定。** 进度走标准错误，一个事件一行。结果是一行 JSON：标准输出的最后一行，命令被拒时也一样。里面的文字和事件行一样是中文：
 
 ```
 委托 dl-a1b2c3  第 1 轮  执行者 glm-5.4    时限 45 分钟
@@ -106,59 +122,53 @@ A task is read from a file, or from the standard input when the file is `-`. Eve
 00:05 读      src/app.ts
 00:41 改      src/app.ts
 01:02 跑      npm test   通过
-01:40 执行者   The parser no longer reads past the end of the buffer…
+01:40 执行者   解析器不再越过缓冲区末尾读取…
 45:00 原因    到了 45 分钟 的时限，这一轮被停下；已经改动的文件留在工作区
 第 1 轮结束：超时，用时 45 分 0 秒
 ```
 
-A line is the elapsed time and a type: `读` a read, `改` an edit, `跑` a command, `被拒` a request the local policy refused, `探活` the first-use check of a role, `原因` why the round ended as it did (only when it did not complete), the role's name (`执行者` / `评审者` / `验收者`) the first line of a block of the answer. After two minutes of silence the last line is repeated as `仍在进行，最近：…`.
+一行是已用时间加一个类型：`读` 读取，`改` 修改，`跑` 命令，`被拒` 被本机策略拒绝的请求，`探活` 某类角色首次使用时的检查，`原因` 这一轮为何这样结束（没有完成时才有），角色名（`执行者` / `评审者` / `验收者`）是答复一段的首行。静默两分钟后重复最后一行：`仍在进行，最近：…`。
 
-A round's result carries `delegationId`, `run`, `role`, `status`, `model`, `authKind` (what the session reported of its own identity), `session` (`fresh` or `continued`), `finalMessage` and `finalMessageTruncated`, `filesChanged` (relative to the workspace, cut at 200) with `filesChangedCount` and `filesChangedTruncated`, `commandsDenied` (`command`, `reason`) with `commandsDeniedCount` and `commandsDeniedTruncated`, `usage`, `verdict` (`PASS`, `FAIL` or `unknown`; acceptance rounds only), `explore` (true on an explore round), `reason` (how the round ended whenever it did not complete), `record` (the round's record file) and `elapsedMs`. Statuses are `queued`, `running`, `completed`, `refused`, `failed`, `cancelled`, `timed_out`, `stalled` and `interrupted`.
+一轮的结果带 `delegationId`、`run`、`role`、`status`、`model`、`authKind`（会话自己报的身份）、`session`（`fresh` 或 `continued`）、`finalMessage` 与 `finalMessageTruncated`、`filesChanged`（相对工作区，最多 200 条）与 `filesChangedCount`、`filesChangedTruncated`、`commandsDenied`（`command`、`reason`）与 `commandsDeniedCount`、`commandsDeniedTruncated`、`usage`、`verdict`（`PASS`、`FAIL` 或 `unknown`，仅验收轮次）、`explore`（调研轮为 true）、`reason`（没有完成时：怎么结束的）、`record`（这一轮的记录文件）和 `elapsedMs`。状态取值：`queued`、`running`、`completed`、`refused`、`failed`、`cancelled`、`timed_out`、`stalled`、`interrupted`。
 
-`delegate status --id <id>` prints a snapshot: `delegationId`, `workspace`, `branch`, `recordDir`, `current` (`run`, `role`, `status`, `elapsedMs`, `limitMs` — or `null` when no round is running), `recentEvents` (the last ten lines), `filesChanged` with `filesChangedCount` and `filesChangedTruncated`, `commandsDenied`, `lastAssistantText`, and `rounds` (`run`, `role`, `status`, `elapsedMs`, `verdict`, `filesChangedCount`, `deniedCount`). Without `--id` it prints a readiness check: `ready`, `checks` (`bridge`, `cloud`, `config`, `processEnv`, `managedConfig`, `toolchain`), `problems` (`check`, `message`, `hint`), `notices`, `commander`, `models` per role, `delegations` and `next`.
+`delegate status --id <id>` 打印一份快照：`delegationId`、`workspace`、`branch`、`recordDir`、`current`（`run`、`role`、`status`、`elapsedMs`、`limitMs`；没有轮次在跑时为 `null`）、`recentEvents`（最近十行）、`filesChanged` 与 `filesChangedCount`、`filesChangedTruncated`、`commandsDenied`、`lastAssistantText`、`rounds`（`run`、`role`、`status`、`elapsedMs`、`verdict`、`filesChangedCount`、`deniedCount`）。不带 `--id` 时打印一份就绪检查：`ready`、`checks`（`bridge`、`cloud`、`config`、`processEnv`、`managedConfig`、`toolchain`）、`problems`（`check`、`message`、`hint`）、`notices`、`commander`、每个角色的 `models`、`delegations` 和 `next`。
 
-**Exit codes.**
+**退出码。**
 
-| Code | Meaning |
-|------|---------|
-| 0 | The round completed (for the other commands: they did what was asked) |
-| 1 | The round ended another way, or the command was refused |
-| 2 | The command line is wrong |
-| 3 | The bridge is not running, or is of another version |
+| 码 | 含义 |
+|----|------|
+| 0 | 这一轮完成（其余命令：做到了要做的事） |
+| 1 | 这一轮以别的方式结束，或命令被拒 |
+| 2 | 命令行写错了 |
+| 3 | bridge 没有在运行，或版本不一致 |
 
-**MCP.** `open-agents-bridge mcp` serves the same commands as tools of an MCP server on stdio, for the main session: `delegate_list`, `delegate_status`, `delegate_init`, `delegate_start`, `delegate_send`, `delegate_wait`, `delegate_criteria`, `delegate_cancel`, `delegate_merge`, `delegate_archive` and `delegate_decide`. Each runs the command of the same name, with the same checks; its answer is what the command printed, its exit code when not 0, and the last 40 progress lines. `delegate_start` and `delegate_send` hand the round over and answer at once with `{"command","delegationId","run","role","status":"queued"|"running"}`; `delegate_wait` follows the round to its end (Claude Code moves a call that runs past two minutes to the background and tells the session when it ends). Like the commands, the tools never start a bridge. Add it to Claude Code with `claude mcp add open-agents -- open-agents-bridge mcp`. A bridge older than the tools follows the round on `delegate_start` instead of answering at once.
+**MCP。** `open-agents-bridge mcp` 在标准输入输出上提供一个 MCP 服务，把同样的命令作为工具交给主会话：`delegate_list`、`delegate_status`、`delegate_init`、`delegate_start`、`delegate_send`、`delegate_wait`、`delegate_criteria`、`delegate_cancel`、`delegate_merge`、`delegate_archive`、`delegate_decide`。每个工具跑同名命令，检查完全相同；答复是命令打印的内容、非 0 时的退出码和最后 40 行进度。`delegate_start` 与 `delegate_send` 交出这一轮就返回 `{"command","delegationId","run","role","status":"queued"|"running"}`；`delegate_wait` 跟到这一轮结束（Claude Code 会把超过两分钟的调用转到后台，结束时通知会话）。和命令一样，这些工具不会代为启动 bridge。接到 Claude Code：`claude mcp add open-agents -- open-agents-bridge mcp`。比这些工具旧的 bridge 收到 `delegate_start` 会一直跟到这一轮结束，而不是立即返回。
 
-**The delegate-or-self gate.** `open-agents-bridge delegate setup` also writes a marked `PreToolUse` hook (matcher `Edit|Write|MultiEdit|NotebookEdit`) into the user-level Claude Code settings (`$CLAUDE_CONFIG_DIR/settings.json`, else `~/.claude/settings.json`): before a session edits the code of a repository that can delegate, it must have said how — delegated the work (`delegate init`, or `delegate_init`) or recorded a self-decision (`delegate decide --self`, or the `delegate_decide` tool). The hook runs the hidden command `open-agents-bridge delegate gate-check`, which reads the hook input from its standard input and answers locally: exit code 2 refuses the edit with the two ways out on stderr. Always passing: markdown files, the Claude configuration directory, files inside a delegation workspace, a repository without the delegate-entry skill, a session that made a delegation or recorded a self-decision, and any check that itself fails. The gate's on/off switch is on the cloud (the Delegation page of the web app, `settings.gateEnabled`; off by nothing — the default is on): the bridge caches the setting for the hook, which never waits on a network — the cache is refreshed when the bridge starts, at every `init`, and at the start of every round. While the gate is off, undeclared edits are counted per (date, project) on this machine and answered with the spans. `delegate setup --off` takes exactly the marked hook entry out again; nothing else in the settings file is touched, and a file that is not valid JSON is refused, never overwritten.
+**已知取舍。**
 
-**Stats.** The bridge does not upload the numbers of its rounds — it answers when the page asks (ADR 0016, [docs/adr/0016-bridge-answers-when-asked-no-proactive-upload.md](../docs/adr/0016-bridge-answers-when-asked-no-proactive-upload.md) in the main repository): a `delegation:query` over the WebSocket works out, on this machine, the rounds that ended and the ones under way — the project (the source repository's origin as `owner/repo`, or its directory name), role, model, status, token counts (input, output, cache read, cache write — from the engine's own per-turn counts; `estimated` where none came), elapsed time, how many files changed and commands were refused, and the acceptance verdict. Never a prompt, an answer, a reason, a file name or a command; the API relays the answer to the web without storing it. `open-agents-bridge experiment-report --file <json> [-d <machine>]` is a command run by hand that uploads the results of a delegation-vs-baseline experiment (at most 100 per file); the web shows both under Delegations → Stats & experiments.
+- 同一个项目同一时刻只跑一轮，每个项目最多八轮排队等待；不同项目的轮次并行。
+- 装进工作区的 skill 靠仓库共享的 `info/exclude` 里的一条规则不进 `git status`。worktree 共用这个文件，所以这条规则对主检出同样生效。规则前有一行注释说明是谁加的；这个文件只追加。
+- 某类角色的会话启动前，引擎自己的设置若能让它绕过本机策略，bridge 拒绝这一轮：bridge 私有 `settings.json` 里的 `permissions` 或 `hooks` 项、其 `.claude.json` 里工作区的信任记录、工作区 `.claude/settings.local.json` 里的这些项、工作区已提交的 `.claude/settings.json` 里的 `hooks.PreToolUse`。会话存活期间同一检查每 500 毫秒跑一次，有变化就停下这一轮。这是守卫，不是沙箱。
+- 委托会话起的进程在会话结束时被结束。bridge 自己起的跑在独立的进程组里；引擎自己起的靠环境里的 `OPEN_AGENTS_SESSION_MARK` 找到。只在 Linux 上生效；去掉这个变量的进程找不到，bridge 被 SIGKILL 时什么也不清。
 
-**Commander spans.** What a delegation saved — or a self-done piece cost — is measured from the commander's own Claude Code session records (ADR 0011), and answered the same way as the stats: asked for over the WebSocket, never pushed to the cloud (ADR 0016). The entry commands note the session they run in; a delegation's span runs from its init to its merge or archive, a self-decision's from its record to the session's next word on how work is done or to its session's end, and both add up the usage of the assistant replies inside (input, output, cache read, cache write), the person's turns, the files edited and the model. A span whose record cannot be found says `missing` with zeros — never an estimate — and an open stretch waits: it is answered once, complete, after it closes. A `delegation:query` about spans answers with the closed spans and the gate's (date, project) counts; nothing free-text — no reason, no file name, no path — is ever in it.
+## 配置文件
 
-**Known trade-offs.**
-
-- One round runs at a time per project; up to eight per project wait in the queue. Rounds of different projects run side by side.
-- The skill installed in a workspace is kept out of `git status` by one entry in the repository's shared `info/exclude`. Worktrees share that file, so the rule holds for the main checkout too. The entry carries a comment naming what added it, and the file is only appended to.
-- Before a role's session starts, the bridge refuses the round when the engine's own settings could let it bypass the local policy: `permissions` or `hooks` keys in the bridge's private `settings.json`, a workspace trust record in its `.claude.json`, those keys in the workspace's `.claude/settings.local.json`, or a `hooks.PreToolUse` in the workspace's committed `.claude/settings.json`. While a session is live the same check runs every 500 ms and a change stops the round. It is a guard, not a sandbox.
-- Processes a delegated session starts are ended when the session ends. Those the bridge starts itself run in a process group of their own; those the engine starts are found by `OPEN_AGENTS_SESSION_MARK` in their environment. That works on Linux only; a process that drops the variable escapes, and a bridge killed with SIGKILL sweeps nothing.
-
-## Configuration
-
-Config files are stored in `~/.open-agents-bridge/`:
+配置文件存储在 `~/.open-agents-bridge/`：
 
 ```
 ~/.open-agents-bridge/
-├── config.json           # Global config
-├── machines/              # Machine configs
+├── config.json           # 全局配置
+├── machines/              # 电脑配置
 │   ├── work-pc.json
 │   └── laptop.json
-├── logs/                 # Log files
-├── sessions/             # Session data
-├── local/                # Socket of the running bridge (delegate commands)
-├── delegations/          # Delegation records; never sent anywhere
-└── worktrees/            # Delegation workspaces
+├── logs/                 # 日志文件
+├── sessions/             # 会话数据
+├── local/                # 运行中的 bridge 的套接字（delegate 命令）
+├── delegations/          # 委托记录；不发往任何地方
+└── worktrees/            # 委托工作区
 ```
 
-### Global config example
+### 全局配置示例
 
 ```json
 {
@@ -173,29 +183,29 @@ Config files are stored in `~/.open-agents-bridge/`:
 }
 ```
 
-## Supported CLI Tools
+## 支持的 CLI 工具
 
-| CLI | Status |
-|-----|--------|
-| Claude Code | Supported |
-| Gemini CLI | Supported |
-| Goose | Supported |
-| Cline | Supported |
-| Codex | Supported |
+| CLI | 状态 |
+|-----|------|
+| Claude Code | 支持 |
+| Gemini CLI | 支持 |
+| Goose | 支持 |
+| Cline | 支持 |
+| Codex | 支持 |
 
-## Development
+## 开发
 
 ```bash
-make deps      # Download dependencies
-make build     # Build binary
-make test      # Run tests
-make build-all # Build for all platforms
+make deps      # 下载依赖
+make build     # 构建
+make test      # 运行测试
+make build-all # 构建所有平台
 ```
 
-## License
+## 许可证
 
-GNU Affero General Public License v3.0 (AGPL-3.0). See [LICENSE](LICENSE).
+GNU Affero General Public License v3.0 (AGPL-3.0)。详见 [LICENSE](LICENSE)。
 
-## Trademark and contributing
+## 商标与贡献
 
-The Open Agents name and logo are covered by the [Trademark Policy](TRADEMARK.md). Contributions require agreeing to the CLA described in [CONTRIBUTING.md](CONTRIBUTING.md). Release signing is described in [docs/release-signing.md](docs/release-signing.md).
+Open Agents 的名称与 logo 受[商标政策](TRADEMARK.md)约束。贡献须同意 [CONTRIBUTING.md](CONTRIBUTING.md) 中的 CLA。发布物签名见 [docs/release-signing.md](docs/release-signing.md)。
